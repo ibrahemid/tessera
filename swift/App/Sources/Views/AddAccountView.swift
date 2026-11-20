@@ -222,9 +222,8 @@ struct ImportReportView: View {
                         ForEach(report.failures) { f in
                             HStack(alignment: .firstTextBaseline, spacing: 6) {
                                 Text(f.source).font(Typo.label(11, .medium)).foregroundStyle(Palette.textSecondary)
-                                Text(f.display.isEmpty ? f.reason : "\(f.display): \(f.reason)")
+                                Text(f.reason)
                                     .font(Typo.label(11)).foregroundStyle(Palette.textSecondary)
-                                    .lineLimit(2).truncationMode(.middle)
                                     .fixedSize(horizontal: false, vertical: true)
                                 Spacer(minLength: 0)
                             }

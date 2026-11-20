@@ -134,10 +134,9 @@ enum Screenshots {
 
     static var sampleReport: ImportSummary {
         ImportSummary(added: 2, duplicates: 1, failures: [
-            ImportItemFailure(source: "Line 3", display: "otpauth://totp/Acme:dev?secret=…",
-                              reason: "base32x: invalid base32 input"),
-            ImportItemFailure(source: "Line 5", display: "", reason: "missing secret"),
-            ImportItemFailure(source: "scan.png", display: "", reason: "No QR code found", kind: .noQR),
+            ImportItemFailure(source: "Line 3", reason: UserMessage.importReason(for: .invalidLink)),
+            ImportItemFailure(source: "Line 5", reason: UserMessage.importReason(for: .encryptedExport(.aegis))),
+            ImportItemFailure(source: "scan.png", reason: "No QR code found.", kind: .noQR),
         ])
     }
 

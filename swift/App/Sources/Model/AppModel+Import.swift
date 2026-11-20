@@ -3,36 +3,91 @@ import AppKit
 import UniformTypeIdentifiers
 import TesseraCore
 
-/// One item that did not import, for the per-item result surface. `display` is a
-/// redacted preview and never a full secret.
+/// One item that did not import, for the per-item result surface.
 struct ImportItemFailure: Identifiable, Sendable {
     enum Kind: Sendable { case noQR, item }
     let id = UUID()
     var source: String    // "Line 3", a file name, or an issuer/account label
-    var display: String    // redacted preview, may be empty
     var reason: String
     var kind: Kind = .item
+}
+
+extension ImportItemFailure {
+    /// An item the core couldn’t import, in the app’s words.
+    init(source: String, item: InputDetect.ItemError) {
+        self.init(source: source, reason: UserMessage.importReason(for: item.kind))
+    }
+}
+
+/// The problems of one import: the first `InputDetect.maxItemErrors` in order,
+/// and a count of the rest.
+struct ImportProblems: Sendable {
+    private(set) var listed: [ImportItemFailure] = []
+    private(set) var unlistedNoQR = 0
+    private(set) var unlistedItems = 0
+
+    init() {}
+
+    init(_ failures: [ImportItemFailure]) {
+        for f in failures { add(f) }
+    }
+
+    var unlisted: Int { unlistedNoQR + unlistedItems }
+    var isEmpty: Bool { listed.isEmpty && unlisted == 0 }
+    var noQRCount: Int { listed.lazy.filter { $0.kind == .noQR }.count + unlistedNoQR }
+    var itemCount: Int { listed.lazy.filter { $0.kind == .item }.count + unlistedItems }
+
+    mutating func add(_ failure: ImportItemFailure) {
+        if listed.count < InputDetect.maxItemErrors {
+            listed.append(failure)
+            return
+        }
+        switch failure.kind {
+        case .noQR: unlistedNoQR += 1
+        case .item: unlistedItems += 1
+        }
+    }
+
+    /// The item errors of one parse, each named by `source`, and the number of
+    /// errors the parse counted without keeping.
+    mutating func add(_ errors: [InputDetect.ItemError], omitted: Int, source: (InputDetect.ItemError) -> String) {
+        for e in errors { add(ImportItemFailure(source: source(e), item: e)) }
+        unlistedItems += omitted
+    }
 }
 
 /// Combined result of a bulk import across text, images, and files.
 struct ImportSummary: Sendable {
     var added: Int
     var duplicates: Int
-    var failures: [ImportItemFailure]
+    var problems: ImportProblems
 
-    var noQRCount: Int { failures.lazy.filter { $0.kind == .noQR }.count }
-    var itemFailCount: Int { failures.lazy.filter { $0.kind == .item }.count }
-    var hasDetail: Bool { !failures.isEmpty }
-    var isEmpty: Bool { added == 0 && duplicates == 0 && failures.isEmpty }
+    init(added: Int, duplicates: Int, problems: ImportProblems) {
+        self.added = added
+        self.duplicates = duplicates
+        self.problems = problems
+    }
+
+    init(added: Int, duplicates: Int, failures: [ImportItemFailure]) {
+        self.init(added: added, duplicates: duplicates, problems: ImportProblems(failures))
+    }
+
+    /// The problems the report lists.
+    var failures: [ImportItemFailure] { problems.listed }
+    var noQRCount: Int { problems.noQRCount }
+    var itemFailCount: Int { problems.itemCount }
+    var hasDetail: Bool { !problems.isEmpty }
+    var isEmpty: Bool { added == 0 && duplicates == 0 && problems.isEmpty }
     /// Something failed or nothing came in: the per-item report should open
     /// rather than a one-line notice.
-    var needsReview: Bool { !failures.isEmpty || (added == 0 && duplicates == 0) }
+    var needsReview: Bool { !problems.isEmpty || (added == 0 && duplicates == 0) }
 
     var line: String {
         var parts = ["Added \(added)"]
         if duplicates > 0 { parts.append("\(duplicates) duplicate\(duplicates == 1 ? "" : "s") skipped") }
         if noQRCount > 0 { parts.append("\(noQRCount) image\(noQRCount == 1 ? "" : "s") had no QR code") }
         if itemFailCount > 0 { parts.append("\(itemFailCount) not imported") }
+        if problems.unlisted > 0 { parts.append("first \(InputDetect.maxItemErrors) listed") }
         return parts.joined(separator: " · ")
     }
 }
@@ -55,11 +110,10 @@ extension AppModel {
     /// per-line failure for anything that doesn't. Never aborts on a bad line.
     @discardableResult
     func importReporting(_ text: String) -> Bool {
-        let (accounts, errors) = InputDetect.parseText(text)
-        let failures = errors.map {
-            ImportItemFailure(source: "Line \($0.line)", display: $0.display, reason: $0.reason)
-        }
-        return finishImport(accounts: accounts, failures: failures) > 0
+        let (accounts, errors, omitted) = InputDetect.parseTextReport(text)
+        var problems = ImportProblems()
+        problems.add(errors, omitted: omitted) { "Line \($0.line)" }
+        return finishImport(accounts: accounts, problems: problems) > 0
     }
 
     /// Ask for images or export files to import. Empty when the user cancels.
@@ -94,24 +148,24 @@ extension AppModel {
             }
         }.value
 
-        var failures = scan.failures
-        failures.append(contentsOf: scan.backups.dropFirst().map {
-            ImportItemFailure(source: $0.lastPathComponent, display: "",
-                              reason: "Tessera backup. Restore one backup at a time from Settings > Backup.")
-        })
+        var problems = scan.problems
+        for extra in scan.backups.dropFirst() {
+            problems.add(ImportItemFailure(source: extra.lastPathComponent,
+                                           reason: "Tessera backup. Restore one backup at a time from Settings > Backup."))
+        }
         let backup = scan.backups.first
-        if backup != nil && scan.accounts.isEmpty && failures.isEmpty {
+        if backup != nil && scan.accounts.isEmpty && problems.isEmpty {
             importReport = nil
             return ImportResult(backup: backup)
         }
-        let added = finishImport(accounts: scan.accounts, failures: failures)
+        let added = finishImport(accounts: scan.accounts, problems: problems)
         return ImportResult(added: added, backup: backup, failed: errorMessage != nil)
     }
 
     /// Merge parsed accounts once, then publish the combined per-item report.
     /// Returns the number of accounts added.
     @discardableResult
-    private func finishImport(accounts: [Account], failures inputFailures: [ImportItemFailure]) -> Int {
+    private func finishImport(accounts: [Account], problems inputProblems: ImportProblems) -> Int {
         errorMessage = nil
         if blocksAccountChanges {
             errorMessage = UserMessage.unknownTypeBlocksChanges
@@ -119,10 +173,11 @@ extension AppModel {
         }
         let (added, duplicates, mergeFailures) = mergeReporting(accounts)
         if errorMessage != nil { return 0 }   // a hard persist failure, already surfaced
-        let summary = ImportSummary(added: added, duplicates: duplicates,
-                                    failures: inputFailures + mergeFailures)
+        var problems = inputProblems
+        for f in mergeFailures { problems.add(f) }
+        let summary = ImportSummary(added: added, duplicates: duplicates, problems: problems)
         importReport = summary
-        if added > 0 && summary.failures.isEmpty { present(.info(summary.line)) }
+        if added > 0 && problems.isEmpty { present(.info(summary.line)) }
         return added
     }
 
@@ -141,7 +196,7 @@ extension AppModel {
             do { try a.validate() }
             catch {
                 let label = a0.issuer.isEmpty ? (a0.account.isEmpty ? "setup key" : a0.account) : a0.issuer
-                failures.append(ImportItemFailure(source: label, display: "", reason: reasonText(error)))
+                failures.append(ImportItemFailure(source: label, reason: reasonText(error)))
                 continue
             }
             seen.insert(key)

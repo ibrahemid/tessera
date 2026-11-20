@@ -25,7 +25,7 @@ enum UserMessage {
         if let t = unknownTypeText(for: error) { return t }
         if let e = error as? TrashError { return text(for: e) }
         if let e = error as? AccountError { return text(for: e) }
-        if let e = error as? Importers.ImporterError { return sentence(e.description) }
+        if let e = error as? Importers.ImporterError { return importReason(for: e) }
         if let e = error as? InputLimitError { return text(for: e) }
         if error is XChaCha.CryptoError || error is DecodingError { return damagedFile(context) }
         if let e = error as? VaultEditError { return text(for: e) }

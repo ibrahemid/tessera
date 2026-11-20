@@ -14,22 +14,37 @@ struct ImportProgress: Equatable, Sendable {
 /// instead of importing.
 struct ImportScan: Sendable {
     var accounts: [Account] = []
-    var failures: [ImportItemFailure] = []
+    var problems = ImportProblems()
     var backups: [URL] = []
+
+    /// The problems the report lists.
+    var failures: [ImportItemFailure] { problems.listed }
 }
 
 /// Reads and classifies dropped or picked files. Pure file work with no app
 /// state, so it runs off the main thread.
 enum ImportScanner {
     /// Scan every file in order, calling `progress` with the count done after
-    /// each one. One unreadable file never stops the batch.
-    static func scan(_ urls: [URL], progress: @Sendable (Int) -> Void = { _ in }) -> ImportScan {
+    /// each one. One unreadable file never stops the batch. A batch that would
+    /// yield more than `accountLimit` accounts, in one file or image or in all
+    /// of them, stops there and yields nothing but that one problem.
+    static func scan(_ urls: [URL], accountLimit: Int = Account.maxPerInput,
+                     progress: @Sendable (Int) -> Void = { _ in }) -> ImportScan {
         var result = ImportScan()
         for (i, url) in urls.enumerated() {
-            scanFile(url, into: &result)
+            if let hit = scanFile(url, limit: accountLimit, into: &result) {
+                var problems = ImportProblems()
+                problems.add(ImportItemFailure(source: hit.source, reason: UserMessage.tooManyAccounts))
+                return ImportScan(problems: problems)
+            }
             progress(i + 1)
         }
         return result
+    }
+
+    /// The file or image at which a batch passed its account limit.
+    private struct AccountCapHit {
+        let source: String
     }
 
     static func isTesseraBackup(_ data: Data) -> Bool {
@@ -45,79 +60,90 @@ enum ImportScanner {
         return ["png", "jpg", "jpeg", "heic", "webp", "tiff", "tif", "gif", "bmp"].contains(ext)
     }
 
-    private static func scanFile(_ url: URL, into result: inout ImportScan) {
+    private static func scanFile(_ url: URL, limit: Int, into result: inout ImportScan) -> AccountCapHit? {
         let name = url.lastPathComponent
         let scoped = url.startAccessingSecurityScopedResource()
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
 
         if isImage(url) {
-            scanImage(url, name: name, into: &result)
-            return
+            return scanImage(url, name: name, limit: limit, into: &result)
         }
         let data: Data
         do { data = try InputFile.read(url, limit: .fileBytes) }
         catch {
-            result.failures.append(ImportItemFailure(source: name, display: "", reason: readReason(error, fallback: "Couldn’t read this file.")))
-            return
+            result.problems.add(ImportItemFailure(source: name, reason: readReason(error, fallback: "Couldn’t read this file.")))
+            return nil
         }
         if isTesseraBackup(data) {
             result.backups.append(url)
-            return
+            return nil
         }
         // A recognized app export wins; its error (an encrypted export, say)
         // says more than a generic line-parse failure.
-        do {
-            if let found = try Importers.parse(data) {
-                result.accounts.append(contentsOf: found.accounts)
-                return
-            }
+        let found: (accounts: [Account], source: String)?
+        do { found = try Importers.parse(data) }
+        catch let e as Importers.ImporterError {
+            if e.kind == .tooManyAccounts { return AccountCapHit(source: name) }
+            result.problems.add(ImportItemFailure(source: name, reason: UserMessage.importReason(for: e)))
+            return nil
         } catch {
-            result.failures.append(ImportItemFailure(source: name, display: "", reason: reason(error)))
-            return
+            result.problems.add(ImportItemFailure(source: name, reason: UserMessage.text(for: error, context: .add)))
+            return nil
+        }
+        if let found {
+            return append(found.accounts, from: name, limit: limit, into: &result)
         }
         guard let text = String(data: data, encoding: .utf8) else {
-            result.failures.append(ImportItemFailure(source: name, display: "", reason: "Not a QR image or a file Tessera can import."))
-            return
+            result.problems.add(ImportItemFailure(source: name, reason: "Not a QR image or a file Tessera can import."))
+            return nil
         }
-        let (accounts, errors) = InputDetect.parseText(text)
+        let (accounts, errors, omitted) = InputDetect.parseTextReport(text)
+        if errors.contains(where: { $0.kind == .tooManyAccounts }) { return AccountCapHit(source: name) }
         if accounts.isEmpty && errors.allSatisfy({ $0.kind == .noInput }) {
-            result.failures.append(ImportItemFailure(source: name, display: "", reason: "Nothing to import in this file."))
-            return
+            result.problems.add(ImportItemFailure(source: name, reason: "Nothing to import in this file."))
+            return nil
         }
-        result.accounts.append(contentsOf: accounts)
-        result.failures.append(contentsOf: errors.map {
-            ImportItemFailure(source: "\(name) line \($0.line)", display: $0.display, reason: $0.reason)
-        })
+        if let hit = append(accounts, from: name, limit: limit, into: &result) { return hit }
+        result.problems.add(errors, omitted: omitted) { "\(name) line \($0.line)" }
+        return nil
     }
 
-    private static func scanImage(_ url: URL, name: String, into result: inout ImportScan) {
+    /// Every QR code of an image is one input, named by its number when the
+    /// image holds more than one.
+    private static func scanImage(_ url: URL, name: String, limit: Int, into result: inout ImportScan) -> AccountCapHit? {
         let image: CGImage
         do { image = try InputFile.image(at: url) }
         catch {
-            result.failures.append(ImportItemFailure(source: name, display: "", reason: readReason(error, fallback: "Couldn’t read this image.")))
-            return
+            result.problems.add(ImportItemFailure(source: name, reason: readReason(error, fallback: "Couldn’t read this image.")))
+            return nil
         }
         let payloads: [String]
         do { payloads = try QRCapture.detectAll(in: image) }
         catch {
-            result.failures.append(ImportItemFailure(source: name, display: "", reason: reason(error)))
-            return
+            result.problems.add(ImportItemFailure(source: name, reason: UserMessage.text(for: error, context: .add)))
+            return nil
         }
         if payloads.isEmpty {
-            result.failures.append(ImportItemFailure(source: name, display: "", reason: "No QR code found.", kind: .noQR))
-            return
+            result.problems.add(ImportItemFailure(source: name, reason: "No QR code found.", kind: .noQR))
+            return nil
         }
-        for payload in payloads {
-            let (accounts, errors) = InputDetect.parseText(payload)
-            result.accounts.append(contentsOf: accounts)
-            result.failures.append(contentsOf: errors.map {
-                ImportItemFailure(source: name, display: $0.display, reason: $0.reason)
-            })
+        for (i, payload) in payloads.enumerated() {
+            let (accounts, errors, omitted) = InputDetect.parseTextReport(payload)
+            if errors.contains(where: { $0.kind == .tooManyAccounts }) { return AccountCapHit(source: name) }
+            if let hit = append(accounts, from: name, limit: limit, into: &result) { return hit }
+            let source = payloads.count > 1 ? "\(name) (QR \(i + 1))" : name
+            result.problems.add(errors, omitted: omitted) { _ in source }
         }
+        return nil
     }
 
-    private static func reason(_ error: Error) -> String {
-        UserMessage.text(for: error, context: .add)
+    /// Adds the accounts of one input unless the batch would then hold more
+    /// than `limit`.
+    private static func append(_ accounts: [Account], from source: String, limit: Int,
+                               into result: inout ImportScan) -> AccountCapHit? {
+        if accounts.count > limit - result.accounts.count { return AccountCapHit(source: source) }
+        result.accounts.append(contentsOf: accounts)
+        return nil
     }
 
     private static func readReason(_ error: Error, fallback: String) -> String {

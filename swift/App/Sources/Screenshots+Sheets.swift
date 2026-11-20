@@ -84,6 +84,12 @@ extension Screenshots {
             Shot(screen: "add", variant: "report-limits", afterAppear: { $0.importReport = limitReport }) {
                 AnyView(AddAccountView())
             },
+            Shot(screen: "add", variant: "report-unlisted", afterAppear: { $0.importReport = unlistedReport }) {
+                AnyView(AddAccountView())
+            },
+            Shot(screen: "add", variant: "report-over-cap", afterAppear: { $0.importReport = overCapReport }) {
+                AnyView(AddAccountView())
+            },
             Shot(screen: "add", variant: "drop") {
                 AnyView(AddAccountView().overlay { FileDropHighlight() })
             },
@@ -124,16 +130,31 @@ extension Screenshots {
 
     static var failedReport: ImportSummary {
         ImportSummary(added: 0, duplicates: 0, failures: [
-            ImportItemFailure(source: "screenshot.png", display: "", reason: "No QR code found.", kind: .noQR),
-            ImportItemFailure(source: "notes.pdf", display: "", reason: "Not a QR image or a file Tessera can import."),
+            ImportItemFailure(source: "screenshot.png", reason: "No QR code found.", kind: .noQR),
+            ImportItemFailure(source: "notes.pdf", reason: "Not a QR image or a file Tessera can import."),
         ])
     }
 
     static var limitReport: ImportSummary {
         ImportSummary(added: 1, duplicates: 0, failures: [
-            ImportItemFailure(source: "poster.png", display: "", reason: UserMessage.importReason(for: .imagePixels)),
-            ImportItemFailure(source: "scan.heic", display: "", reason: UserMessage.importReason(for: .imageBytes)),
-            ImportItemFailure(source: "aegis-export.json", display: "", reason: UserMessage.importReason(for: .fileBytes)),
+            ImportItemFailure(source: "poster.png", reason: UserMessage.importReason(for: .imagePixels)),
+            ImportItemFailure(source: "scan.heic", reason: UserMessage.importReason(for: .imageBytes)),
+            ImportItemFailure(source: "aegis-export.json", reason: UserMessage.importReason(for: .fileBytes)),
+        ])
+    }
+
+    static var unlistedReport: ImportSummary {
+        var problems = ImportProblems()
+        for line in 1...137 {
+            problems.add(ImportItemFailure(source: "codes.txt line \(line * 2)",
+                                           reason: UserMessage.importReason(for: .unrecognizedInput)))
+        }
+        return ImportSummary(added: 137, duplicates: 0, problems: problems)
+    }
+
+    static var overCapReport: ImportSummary {
+        ImportSummary(added: 0, duplicates: 0, failures: [
+            ImportItemFailure(source: "accounts.txt", reason: UserMessage.tooManyAccounts),
         ])
     }
 }

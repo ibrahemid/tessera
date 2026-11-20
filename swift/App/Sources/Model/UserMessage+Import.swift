@@ -1,3 +1,74 @@
 import Foundation
+import TesseraCore
 
-extension UserMessage {}
+extension UserMessage {
+    /// An import that would bring in more accounts than one import may hold. It
+    /// adds none of them.
+    static var tooManyAccounts: String {
+        "More than \(Account.maxPerInput.formatted()) accounts in one import. Import them in smaller parts."
+    }
+
+    /// A recognized export that can’t be imported.
+    static func importReason(for error: Importers.ImporterError) -> String {
+        switch error {
+        case .encrypted(let source, _): encryptedExport(source)
+        case .malformed(let kind, _): malformedExport(kind)
+        }
+    }
+
+    /// One item of an import that didn’t come in. The report row names its
+    /// source, so the reason doesn’t repeat it.
+    static func importReason(for kind: InputDetect.ItemError.Kind) -> String {
+        switch kind {
+        case .noInput: "Nothing to import."
+        case .tooLarge: "Over the \(Importers.maxInputBytes >> 20) MiB size limit. Split it and import each part."
+        case .encryptedExport(let source): encryptedExport(source)
+        case .malformedExport(let kind): malformedExport(kind)
+        case .unrecognizedExport: "Not an export from an app Tessera imports from."
+        case .invalidMigrationLink: "This Google Authenticator export link isn’t valid. Copy or scan it again."
+        case .invalidLink: "This otpauth link isn’t valid. Copy or scan it again."
+        case .unrecognizedInput: "Not an otpauth link, an app export or a setup key."
+        case .tooManyAccounts: tooManyAccounts
+        }
+    }
+
+    private static func encryptedExport(_ source: Importers.EncryptedSource) -> String {
+        switch source {
+        case .aegis:
+            "This Aegis export is encrypted. In Aegis, choose Settings > Import/Export > Export with encryption turned off, then import that file."
+        case .twoFAS:
+            "This 2FAS export is encrypted. In 2FAS, turn off the backup password and export again, then import that file."
+        case .enteAuth:
+            "This Ente Auth export is encrypted. In Ente Auth, choose Export > Plain text, then import that file."
+        case .bitwarden:
+            "This Bitwarden export is password protected. In Bitwarden, export again with File format set to .json, then import that file."
+        case .protonAuthenticator:
+            "This Proton Authenticator export is encrypted. In Proton Authenticator, export again without a password, then import that file."
+        case .stratum:
+            "This Stratum backup is encrypted. In Stratum, choose Settings > Backup > Export unencrypted, then import that file."
+        }
+    }
+
+    private static func malformedExport(_ kind: Importers.MalformedKind) -> String {
+        switch kind {
+        case .tooLarge:
+            "This export is over the \(Importers.maxInputBytes >> 20) MiB size limit. Export fewer items, then import that file."
+        case .archive: "This archive isn’t a 1Password export Tessera can read. Export again from 1Password as a .1pux file."
+        case .noEntries: "No accounts with a 2FA code in this export."
+        case .invalidJSON: "This export is damaged or incomplete. Export it again."
+        case .invalidCSV: "This CSV export is damaged. Export it again."
+        case .invalidNumber: badEntry("An entry in this export has a number Tessera can’t read.")
+        case .missingSecret: badEntry("An entry in this export has no setup key.")
+        case .invalidSecret: badEntry("An entry in this export has a setup key that isn’t valid.")
+        case .unsupportedType: badEntry("An entry in this export uses a code type Tessera doesn’t support.")
+        case .unsupportedAlgorithm: badEntry("An entry in this export uses a hash algorithm Tessera doesn’t support.")
+        case .invalidLink: badEntry("An entry in this export has an otpauth link that isn’t valid.")
+        case .invalidEntry: badEntry("An entry in this export isn’t valid.")
+        case .tooManyAccounts: tooManyAccounts
+        }
+    }
+
+    private static func badEntry(_ what: String) -> String {
+        what + " Fix or remove it in the app it came from, then export again."
+    }
+}
