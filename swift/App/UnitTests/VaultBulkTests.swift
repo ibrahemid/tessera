@@ -128,8 +128,8 @@ final class VaultBulkModelTests: XCTestCase {
 
     func testAllTagsReadsTheVault() {
         let model = AppModel(demo: .populated)
-        model.accounts[0].tags = ["ops"]
-        model.accounts[1].tags = ["dev", "ops"]
+        model.vaultAccounts[0].tags = ["ops"]
+        model.vaultAccounts[1].tags = ["dev", "ops"]
         XCTAssertEqual(model.allTags, ["dev", "ops"])
     }
 }

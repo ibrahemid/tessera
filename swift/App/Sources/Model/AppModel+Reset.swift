@@ -49,7 +49,7 @@ extension AppModel {
             try DurableFile.remove(vault)
         } catch {
             let text = UserMessage.text(for: error, context: .settings)
-            if isLocked { errorMessage = text } else { notice = .failure(text) }
+            if isLocked { errorMessage = text } else { present(.failure(text)) }
             return false
         }
         for id in ids { try? keyring.deleteKey(id, for: path) }

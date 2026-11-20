@@ -80,15 +80,15 @@ struct FieldBox<Content: View>: View {
 /// Native prominent action button — the default (Return) action in a dialog.
 /// Replaces the custom fixed-size gold pill, which rendered cramped.
 struct ActionButton: View {
-    let title: String; var enabled: Bool; var action: () -> Void
-    init(_ title: String, enabled: Bool = true, action: @escaping () -> Void) {
-        self.title = title; self.enabled = enabled; self.action = action
+    let title: String; var enabled: Bool; var isDefault: Bool; var action: () -> Void
+    init(_ title: String, enabled: Bool = true, isDefault: Bool = true, action: @escaping () -> Void) {
+        self.title = title; self.enabled = enabled; self.isDefault = isDefault; self.action = action
     }
     var body: some View {
         Button(title, action: action)
             .buttonStyle(.borderedProminent)
             .tint(Palette.accentFill)
-            .keyboardShortcut(.defaultAction)
+            .keyboardShortcut(isDefault ? .defaultAction : nil)
             .disabled(!enabled)
     }
 }
@@ -186,6 +186,12 @@ struct NoticeLine: View {
         switch notice {
         case .info(let text): StatusLine(text)
         case .failure(let text): ErrorLine(text)
+        case .undoable(let text, let action):
+            HStack(spacing: 10) {
+                StatusLine(text)
+                ActionButton(action.title, isDefault: false) { action.perform() }
+                    .controlSize(.small)
+            }
         }
     }
 }

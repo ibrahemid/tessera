@@ -40,7 +40,7 @@ enum SettingsTabHeight {
     static func height(base: CGFloat, showing notices: [AppModel.Notice]) -> CGFloat {
         notices.reduce(base) { total, notice in
             switch notice {
-            case .info: return total + infoLine
+            case .info, .undoable: return total + infoLine
             case .failure: return total + failureLine
             }
         }

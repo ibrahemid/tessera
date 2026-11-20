@@ -83,7 +83,7 @@ extension AppModel {
         guard password.count >= PasswordRule.minLength else {
             return .failed(PasswordRule.text(for: .tooShort, noun: "password"))
         }
-        let accts = accounts
+        let accts = vaultAccounts
         let a = argon2
         do {
             try await Task.detached(priority: .userInitiated) {
@@ -177,9 +177,9 @@ extension AppModel {
     /// Backup accounts not already in the vault, with fresh ids so a restore
     /// never collides, stamped and validated.
     private func restoreCandidates(_ parsed: [Account]) throws -> [Account] {
-        var seen = Set(accounts.map(dedupeKey))
+        var seen = DuplicateKeys.live(in: vaultAccounts)
         var candidates: [Account] = []
-        for var a in parsed where seen.insert(dedupeKey(a)).inserted {
+        for var a in parsed where seen.insert(DuplicateKeys.key(a)).inserted {
             a.id = ""
             a = stamped(a)
             try a.validate()

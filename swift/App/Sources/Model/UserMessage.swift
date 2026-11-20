@@ -34,6 +34,9 @@ enum UserMessage {
         if let e = error as? MigrationRollbackError { return text(for: e) }
         if let e = error as? EnvelopeError { return text(for: e) }
         if let e = error as? QRCapture.CaptureError { return text(for: e) }
+        if let e = error as? AutoBackupError { return text(for: e) }
+        if let e = error as? ExportError { return text(for: e) }
+        if let e = error as? MergeError { return text(for: e) }
         if let e = error as? LAError, let t = text(for: e.code) { return t }
         if let c = error as? CocoaError, fileWriteCodes.contains(c.code),
            let target = url ?? c.url ?? c.filePath.map({ URL(fileURLWithPath: $0) }) {

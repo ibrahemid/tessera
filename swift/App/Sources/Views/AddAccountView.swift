@@ -82,7 +82,7 @@ struct AddAccountView: View {
         .onChange(of: input, initial: true) { _, text in reclassify(text) }
         .sheet(isPresented: Binding(get: { restoreFile != nil }, set: { if !$0 { restoreFile = nil } })) {
             RestoreBackupView(file: restoreFile) { line in
-                model.notice = .info(line)
+                model.present(.info(line))
                 if model.importReport?.hasDetail != true { dismiss() }
             }
         }

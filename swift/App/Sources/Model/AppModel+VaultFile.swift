@@ -133,8 +133,8 @@ extension AppModel {
     /// Clear in-memory state and re-run the open flow after the vault source
     /// changed (external ↔ built-in).
     private func reopenFromStore() {
-        accounts = []; dek = nil; appKey = nil; envelope = nil
-        isLocked = true; errorMessage = nil; notice = nil
+        vaultAccounts = []; dek = nil; appKey = nil; envelope = nil
+        isLocked = true; errorMessage = nil; clearNotice()
         vaultUnreachable = false; needsReset = false; needsPassphrase = false; needsRecovery = false
         passphraseIsRecovery = false
         damagedVault = nil
@@ -156,7 +156,7 @@ extension AppModel {
         guard modified != lastVaultModified else { return }
         guard let env = try? store.load(), let accts = try? env.open(dek: dek) else { return }
         self.envelope = env
-        self.accounts = accts
+        self.vaultAccounts = accts
         self.lastVaultModified = modified
     }
 

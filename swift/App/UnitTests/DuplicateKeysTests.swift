@@ -26,4 +26,66 @@ final class DuplicateKeysTests: XCTestCase {
         XCTAssertTrue(DuplicateKeys.live(in: accounts).contains(DuplicateKeys.key(dropbox)))
         XCTAssertEqual(DuplicateKeys.live(in: accounts).count, 2)
     }
+
+    func testAppendingSkipsLiveDuplicatesOnly() throws {
+        var accounts = TrashFixture.vault()
+        let github = VaultFixture.account("dup", issuer: "GitHub", account: "me")
+        try VaultChange.appendingNew([dropbox, github])(&accounts)
+        XCTAssertEqual(VaultFixture.ids(accounts), ["a", "b", "c", "new"])
+    }
+
+    func testDroppingDuplicatesKeepsTheTrash() {
+        let live = VaultFixture.account("d", issuer: "Dropbox", account: "me")
+        let accounts = TrashFixture.vault() + [live, VaultFixture.account("e", issuer: "GitHub", account: "me")]
+        XCTAssertEqual(VaultFixture.ids(VaultChange.droppingDuplicates(accounts)), ["a", "b", "c", "d"])
+    }
+}
+
+@MainActor
+final class DuplicateKeysModelTests: XCTestCase {
+    private static let link = "otpauth://totp/Dropbox:me?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&issuer=Dropbox"
+
+    private func modelWithTrash(dropboxLive: Bool = false) async throws -> AppModel {
+        let model = try await makeModelRig().openedModel()
+        var accounts = TrashFixture.vault()
+        if dropboxLive { accounts[2].deletedAt = 0 }
+        let seeded = accounts
+        try model.stage { $0 = seeded }
+        await model.settlePendingCommits()
+        return model
+    }
+
+    func testATrashedDuplicateDoesNotBlockAnImport() async throws {
+        let model = try await modelWithTrash()
+        XCTAssertTrue(model.importReporting(Self.link))
+        await model.settlePendingCommits()
+        XCTAssertEqual(model.accounts.map(\.issuer), ["GitHub", "Dropbox"])
+        XCTAssertEqual(VaultFixture.ids(model.trashedAccounts), ["c", "b"])
+    }
+
+    func testALiveDuplicateBlocksAnImport() async throws {
+        let model = try await modelWithTrash(dropboxLive: true)
+        XCTAssertFalse(model.importReporting(Self.link))
+        await model.settlePendingCommits()
+        XCTAssertEqual(VaultFixture.ids(model.accounts), ["a", "c"])
+    }
+
+    func testATrashedDuplicateDoesNotBlockAManualAdd() async throws {
+        let model = try await modelWithTrash()
+        XCTAssertTrue(addDropbox(to: model))
+        await model.settlePendingCommits()
+        XCTAssertEqual(model.accounts.map(\.issuer), ["GitHub", "Dropbox"])
+        XCTAssertNil(model.errorMessage)
+    }
+
+    func testALiveDuplicateBlocksAManualAdd() async throws {
+        let model = try await modelWithTrash(dropboxLive: true)
+        XCTAssertFalse(addDropbox(to: model))
+        XCTAssertEqual(model.errorMessage, UserMessage.text(for: AccountEntryError.duplicate, context: .add))
+    }
+
+    private func addDropbox(to model: AppModel) -> Bool {
+        model.addManual(type: .totp, issuer: "Dropbox", account: "me", secretBase32: "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ",
+                        algorithm: "SHA1", digits: 6, period: 30, counter: 0)
+    }
 }

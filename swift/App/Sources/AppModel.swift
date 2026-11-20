@@ -19,13 +19,9 @@ final class AppModel: ObservableObject {
     /// because the vault came from the CLI. Only the wording differs.
     @Published var passphraseIsRecovery = false
     @Published var vaultUnreachable = false  // external vault is configured but missing/unreadable
-    @Published var accounts: [Account] = [] {
-        didSet {
-            let f = Array(Set(accounts.map(\.folder).filter { !$0.isEmpty })).sorted()
-            if f != folders { folders = f }
-            codeCache.removeAll(keepingCapacity: true)
-        }
-    }
+    @Published var vaultAccounts: [Account] = [] { didSet { deriveAccountLists() } }
+    @Published private(set) var accounts: [Account] = []
+    @Published private(set) var trashedAccounts: [Account] = []
     /// Distinct non-empty folder names; derived on account changes, not per render tick.
     @Published private(set) var folders: [String] = []
     @Published var errorMessage: String?
@@ -33,8 +29,15 @@ final class AppModel: ObservableObject {
     enum Notice: Equatable {
         case info(String)
         case failure(String)
+        case undoable(String, NoticeAction)
     }
-    @Published var notice: Notice? { didSet { noticeToken = UUID() } }
+    @Published var notice: Notice? {
+        didSet {
+            noticeToken = UUID()
+            if notice == nil { showPendingNotice() }
+        }
+    }
+    var pendingNotice: Notice?
     /// Bumped on every assignment to `notice` so a repeated identical message
     /// restarts its auto-dismiss timer instead of being coalesced away.
     @Published private(set) var noticeToken = UUID()
@@ -87,12 +90,6 @@ final class AppModel: ObservableObject {
         isDemo = false
         vaultExists = store.exists
         requireBiometrics = dependencies.defaults.bool(forKey: AppModel.biometricsPrefKey)
-        // Lock on sleep only when Touch ID is required; otherwise the macOS login
-        // session is the gate and the vault reopens automatically.
-        let workspace = NSWorkspace.shared.notificationCenter
-        observers.add(workspace, workspace.addObserver(
-            forName: NSWorkspace.willSleepNotification, object: nil, queue: .main
-        ) { [weak self] _ in Task { @MainActor in if self?.requireBiometrics == true { self?.lock(reason: .sleep) } } })
         // Pick up edits the tess CLI made to a shared external vault when the app
         // returns to the foreground.
         let center = NotificationCenter.default
@@ -104,6 +101,16 @@ final class AppModel: ObservableObject {
     private static func makeStore(_ dependencies: AppDependencies) -> VaultStore {
         VaultStore(defaults: dependencies.defaults, environment: dependencies.environment,
                    containerVaultURL: dependencies.containerVaultURL)
+    }
+
+    private func deriveAccountLists() {
+        let live = Account.live(vaultAccounts)
+        if live != accounts { accounts = live }
+        let trashed = TrashOrder.newestFirst(vaultAccounts)
+        if trashed != trashedAccounts { trashedAccounts = trashed }
+        let f = Array(Set(live.map(\.folder).filter { !$0.isEmpty })).sorted()
+        if f != folders { folders = f }
+        codeCache.removeAll(keepingCapacity: true)
     }
 
     private func refreshRecoveryState() {
@@ -128,15 +135,16 @@ final class AppModel: ObservableObject {
             vaultExists = true; isLocked = false
             var demo = AppModel.sampleAccounts
             Handles.assign(&demo)
-            accounts = demo
+            vaultAccounts = demo
         case .empty:
-            vaultExists = true; isLocked = false; accounts = []
+            vaultExists = true; isLocked = false; vaultAccounts = []
         case .locked:
             vaultExists = true; isLocked = true
         case .fresh:
             vaultExists = false; isLocked = true
         }
-        // Property observers don't fire during init, so start the clock by hand.
+        // Property observers don't fire during init, so derive and start the clock by hand.
+        deriveAccountLists()
         ticker.setEnabled(!isLocked)
     }
 

@@ -12,19 +12,19 @@ extension AppModel {
     /// Copy an account's otpauth setup link (cleartext secret) to the clipboard.
     func copySetupLink(_ account: Account, to pasteboard: any SecretPasteboard = NSPasteboard.general) {
         guard copyToPasteboard(otpauthURI(for: account), kind: .secret, to: pasteboard) else {
-            notice = .failure(UserMessage.copyFailed)
+            present(.failure(UserMessage.copyFailed))
             return
         }
-        notice = .info("Copied setup link for \(account.displayName)")
+        present(.info("Copied setup link for \(account.displayName)"))
     }
 
     /// Copy an account's base32 setup key (cleartext secret) to the clipboard.
     func copySecretKey(_ account: Account, to pasteboard: any SecretPasteboard = NSPasteboard.general) {
         guard copyToPasteboard(secretBase32(for: account), kind: .secret, to: pasteboard) else {
-            notice = .failure(UserMessage.copyFailed)
+            present(.failure(UserMessage.copyFailed))
             return
         }
-        notice = .info("Copied setup key for \(account.displayName)")
+        present(.info("Copied setup key for \(account.displayName)"))
     }
 }
 

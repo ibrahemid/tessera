@@ -58,7 +58,7 @@ struct FileDropImport: ViewModifier {
                 AddAccountView(keepReport: true, pendingBackup: reviewBackup)
             }
             .sheet(isPresented: Binding(get: { restoreFile != nil }, set: { if !$0 { restoreFile = nil } })) {
-                RestoreBackupView(file: restoreFile) { line in model.notice = .info(line) }
+                RestoreBackupView(file: restoreFile) { line in model.present(.info(line)) }
             }
     }
 
@@ -67,7 +67,7 @@ struct FileDropImport: ViewModifier {
         let result = await model.importFiles(urls)
         if let e = model.errorMessage {
             model.errorMessage = nil
-            model.notice = .failure(e)
+            model.present(.failure(e))
             return
         }
         if let report = model.importReport, report.needsReview {
@@ -76,7 +76,7 @@ struct FileDropImport: ViewModifier {
             return
         }
         if let report = model.importReport, report.added == 0 {
-            model.notice = .info(report.line)
+            model.present(.info(report.line))
         }
         if let backup = result.backup { restoreFile = backup }
     }

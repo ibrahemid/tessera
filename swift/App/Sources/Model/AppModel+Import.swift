@@ -114,7 +114,7 @@ extension AppModel {
         let summary = ImportSummary(added: added, duplicates: duplicates,
                                     failures: inputFailures + mergeFailures)
         importReport = summary
-        if added > 0 && summary.failures.isEmpty { notice = .info(summary.line) }
+        if added > 0 && summary.failures.isEmpty { present(.info(summary.line)) }
         return added
     }
 
@@ -122,12 +122,12 @@ extension AppModel {
     /// validation failures are collected (never a full secret), and the batch
     /// persists once. A persist failure surfaces via `errorMessage`.
     private func mergeReporting(_ parsed: [Account]) -> (added: Int, duplicates: Int, failures: [ImportItemFailure]) {
-        var seen = Set(accounts.map(dedupeKey))
+        var seen = DuplicateKeys.live(in: vaultAccounts)
         var candidates: [Account] = []
         var duplicates = 0
         var failures: [ImportItemFailure] = []
         for a0 in parsed {
-            let key = dedupeKey(a0)
+            let key = DuplicateKeys.key(a0)
             if seen.contains(key) { duplicates += 1; continue }
             let a = stamped(a0)
             do { try a.validate() }

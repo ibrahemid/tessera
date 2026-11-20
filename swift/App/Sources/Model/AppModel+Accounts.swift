@@ -34,13 +34,13 @@ extension AppModel {
             if type == .hotp { a.counter = counter }
             a = stamped(a)
             try a.validate()
-            let key = VaultChange.dedupeKey(a), added = a
+            let key = DuplicateKeys.key(a), added = a
             try stage { accounts in
-                if accounts.contains(where: { VaultChange.dedupeKey($0) == key }) { throw AccountEntryError.duplicate }
+                if DuplicateKeys.live(in: accounts).contains(key) { throw AccountEntryError.duplicate }
                 accounts.append(added)
             }
             errorMessage = nil
-            notice = .info("Added \(a.displayName)")   // same feedback as link / scan import
+            present(.info("Added \(a.displayName)"))   // same feedback as link / scan import
             return true
         } catch {
             errorMessage = UserMessage.textUnlessCancelled(for: error, context: .add)
@@ -67,7 +67,7 @@ extension AppModel {
     /// The cleartext otpauth:// URI for an account (for QR export / move to phone).
     func otpauthURI(for account: Account) -> String { OTPAuth.format(account) }
 
-    func dedupeKey(_ a: Account) -> Merge.ContentKey { VaultChange.dedupeKey(a) }
+    func dedupeKey(_ a: Account) -> Merge.ContentKey { DuplicateKeys.key(a) }
 
     func remove(_ account: Account) {
         let id = account.id
@@ -134,7 +134,7 @@ extension AppModel {
         var probe = accounts
         let changed = change(&probe, stamp)
         guard changed > 0, mutate({ _ = change(&$0, stamp) }) else { return }
-        notice = .info(text(changed))
+        present(.info(text(changed)))
     }
 
     private func subject(count: Int, ids: Set<String>) -> String {
@@ -152,7 +152,7 @@ extension AppModel {
         guard Handles.isValid(h) else {
             return "Aliases are 1-12 characters: a lowercase letter first, then letters or digits."
         }
-        if let other = accounts.first(where: { $0.id != account.id && $0.handle == h }) {
+        if let other = vaultAccounts.first(where: { $0.id != account.id && $0.handle == h }) {
             return "\(h) is already used by \(other.displayName)."
         }
         guard accounts.contains(where: { $0.id == account.id }) else { return nil }
@@ -183,7 +183,7 @@ extension AppModel {
         guard Handles.isValid(h) else {
             return "Aliases are 1-12 characters: a lowercase letter first, then letters or digits."
         }
-        if let other = accounts.first(where: { $0.id != account.id && $0.handle == h }) {
+        if let other = vaultAccounts.first(where: { $0.id != account.id && $0.handle == h }) {
             return "\(h) is already used by \(other.displayName)."
         }
         let fold = rawFolder.trimmingCharacters(in: .whitespaces)
@@ -203,7 +203,7 @@ extension AppModel {
     }
 
     func announce(_ text: String) {
-        notice = .info(text)
+        present(.info(text))
         AccessibilityNotification.Announcement(text).post()
     }
 
@@ -271,13 +271,14 @@ extension VaultPersisting {
         return Task { @MainActor in
             guard case .committed(let committed) = await commit.value, generation == self.lockGeneration,
                   let fresh = committed.accounts.first(where: { $0.id == id }) else { return false }
-            if let i = self.accounts.firstIndex(where: { $0.id == id }), self.accounts[i].counter < fresh.counter {
-                self.accounts[i].counter = fresh.counter
-                self.accounts[i].updatedAt = fresh.updatedAt
+            if let i = self.vaultAccounts.firstIndex(where: { $0.id == id }),
+               self.vaultAccounts[i].counter < fresh.counter {
+                self.vaultAccounts[i].counter = fresh.counter
+                self.vaultAccounts[i].updatedAt = fresh.updatedAt
             }
             guard let code = try? OTP.code(for: fresh, at: Date()) else { return false }
             guard self.copyToPasteboard(code, kind: .code, to: pasteboard) else {
-                self.notice = .failure(UserMessage.copyFailed)
+                self.present(.failure(UserMessage.copyFailed), source: .action)
                 return false
             }
             self.announce("Copied \(name)")
@@ -293,11 +294,11 @@ extension VaultPersisting {
         do {
             value = try OTP.code(for: account, at: next ? CodeTiming.windowEnd(account, at: time) : time)
         } catch {
-            notice = .failure(UserMessage.text(for: error, context: .save))
+            present(.failure(UserMessage.text(for: error, context: .save)), source: .action)
             return nil
         }
         guard copyToPasteboard(value, kind: .code, to: pasteboard) else {
-            notice = .failure(UserMessage.copyFailed)
+            present(.failure(UserMessage.copyFailed), source: .action)
             return nil
         }
         announce(next ? "Copied the next code for \(account.displayName)" : "Copied \(account.displayName)")

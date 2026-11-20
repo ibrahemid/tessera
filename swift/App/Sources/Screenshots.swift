@@ -46,8 +46,12 @@ enum Screenshots {
 
     static let mainSize = CGSize(width: 920, height: 620)
     static let compactSize = CGSize(width: 480, height: 620)
+    static let narrowSize = CGSize(width: 380, height: 620)
+    static let tightSize = CGSize(width: 720, height: 620)
 
-    static var shots: [Shot] { baseShots + vaultShots + sheetShots + featureShots }
+    static var shots: [Shot] {
+        baseShots + vaultShots + sheetShots + featureShots + trashShots + notesShots + backupShots + transferShots
+    }
 
     static var baseShots: [Shot] {
         let root = { AnyView(RootView()) }
@@ -74,9 +78,12 @@ enum Screenshots {
             Shot(screen: "vault", variant: "compact", size: compactSize, chrome: .window, compact: true, view: root),
             Shot(screen: "vault", variant: "contrast", size: mainSize, chrome: .window, highContrast: true, view: root),
             Shot(screen: "notice", variant: "info", size: mainSize, chrome: .window,
-                 setUp: { $0.notice = .info("Copied GitHub") }, view: root),
+                 setUp: { $0.present(.info("Copied GitHub")) }, view: root),
             Shot(screen: "notice", variant: "failure", size: mainSize, chrome: .window,
-                 setUp: { $0.notice = .failure(saveFailure) }, view: root),
+                 setUp: { $0.present(.failure(saveFailure)) }, view: root),
+            Shot(screen: "notice", variant: "undoable", size: mainSize, chrome: .window,
+                 setUp: { $0.present(.undoable("Moved GitHub to the Trash", NoticeAction(title: "Undo") {})) },
+                 view: root),
             Shot(screen: "add", variant: "empty") { AnyView(AddAccountView()) },
             Shot(screen: "add", variant: "uri") { AnyView(AddAccountView(input: uri)) },
             Shot(screen: "add", variant: "manual") { AnyView(AddAccountView(input: "JBSWY3DPEHPK3PXP", manual: true)) },
@@ -159,7 +166,7 @@ enum Screenshots {
 
     private static func model(for shot: Shot) -> AppModel {
         let m = AppModel(demo: shot.state)
-        if shot.state == .populated { m.accounts = accounts }
+        if shot.state == .populated { m.vaultAccounts = accounts }
         m.ticker.freeze(at: frozenNow)
         shot.setUp(m)
         return m

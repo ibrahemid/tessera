@@ -59,7 +59,7 @@ final class FeaturesLinkIntakeTests: XCTestCase {
         let model = AppModel(demo: .populated)
         var account = VaultFixture.account("h", issuer: "Bank", type: .hotp, period: 0)
         account.counter = Account.maxCounter
-        model.accounts = [account]
+        model.vaultAccounts = [account]
 
         model.advanceHOTP(account)
 

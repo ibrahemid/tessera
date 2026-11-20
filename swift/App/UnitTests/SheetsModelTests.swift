@@ -66,7 +66,7 @@ final class SheetsDuplicateScanTests: XCTestCase {
     @MainActor
     func testModelPreviewMatchesRemoval() throws {
         let model = AppModel(demo: .empty)
-        model.accounts = [account("1", "GitHub", "a"), account("2", "GitHub", "A")]
+        model.vaultAccounts = [account("1", "GitHub", "a"), account("2", "GitHub", "A")]
         XCTAssertEqual(model.duplicatesToRemove.map(\.id), ["2"])
     }
 }

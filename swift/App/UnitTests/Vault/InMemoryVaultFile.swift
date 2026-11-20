@@ -126,7 +126,8 @@ final class InMemoryVaultFile: VaultTransaction {
 
 @MainActor
 final class PersistHost: VaultPersisting {
-    var accounts: [Account] = [] { didSet { history.append(accounts) } }
+    var vaultAccounts: [Account] = [] { didSet { history.append(vaultAccounts) } }
+    var accounts: [Account] { vaultAccounts }
     var envelope: Envelope?
     var dek: Data?
     var lastVaultModified: Date?
@@ -144,7 +145,7 @@ final class PersistHost: VaultPersisting {
         self.file = file
         self.dek = dek
         envelope = file.envelope
-        accounts = try file.accounts(dek: dek)
+        vaultAccounts = try file.accounts(dek: dek)
     }
 
     func makeVaultTransaction() -> any VaultTransaction { file }
@@ -153,7 +154,7 @@ final class PersistHost: VaultPersisting {
         lockGeneration &+= 1
         lockReasons.append(reason)
         isLocked = true
-        accounts = []
+        vaultAccounts = []
         envelope = nil
         dek = nil
     }
@@ -162,7 +163,7 @@ final class PersistHost: VaultPersisting {
         isLocked = false
         self.dek = dek
         envelope = file.envelope
-        accounts = (try? file.accounts(dek: dek)) ?? []
+        vaultAccounts = (try? file.accounts(dek: dek)) ?? []
     }
 
     func rotateKey() async -> Data? {
@@ -182,7 +183,9 @@ final class PersistHost: VaultPersisting {
         return true
     }
 
-    func announce(_ text: String) { notice = .info(text) }
+    func present(_ notice: AppModel.Notice, source: NoticeSource) { self.notice = notice }
+
+    func announce(_ text: String) { present(.info(text), source: .action) }
 }
 
 @MainActor

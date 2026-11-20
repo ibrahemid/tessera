@@ -333,7 +333,7 @@ extension AppModel {
         self.envelope = envelope
         self.dek = dek
         self.appKey = appKey
-        self.accounts = accounts
+        self.vaultAccounts = accounts
         lastVaultModified = modifiedAt
         self.isRotationPending = isRotationPending
         if let requiresBiometrics { recordBiometricsPreference(requiresBiometrics) }
@@ -374,7 +374,7 @@ extension AppModel {
         if keyring.isAvailable, let key = try? keyring.localKeys(in: outcome.committed.envelope).first {
             recordBiometricsPreference(key.requiresBiometrics)
         }
-        if let text = UserMessage.removedWrapsNotice(outcome.removedWraps) { notice = .info(text) }
+        if let text = UserMessage.removedWrapsNotice(outcome.removedWraps) { present(.info(text)) }
     }
 
     /// A key change that failed after the vault opened: the vault stays open
@@ -385,7 +385,7 @@ extension AppModel {
             lock(reason: .keyChanged)
             return
         }
-        if let text = UserMessage.textUnlessCancelled(for: error, context: .save) { notice = .failure(text) }
+        if let text = UserMessage.textUnlessCancelled(for: error, context: .save) { present(.failure(text)) }
     }
 
     /// The Touch ID setting follows the key item that opened the vault.
@@ -416,7 +416,7 @@ extension AppModel {
     private func emitSwitchStatusIfPending() {
         guard let m = pendingSwitchMessage else { return }
         pendingSwitchMessage = nil
-        notice = .info(m)
+        present(.info(m))
     }
 
     // MARK: Off the main actor

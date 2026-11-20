@@ -31,7 +31,7 @@ extension AppModel {
         lockSignal.advance()
         if reason.requiresOwnerAuth { isOwnerAuthRequired = true }
         guard !isLocked else { return }
-        accounts = []
+        vaultAccounts = []
         dek = nil
         appKey = nil
         appKeyWrapSalt = nil
@@ -39,7 +39,7 @@ extension AppModel {
         isRotationPending = false
         isLocked = true
         errorMessage = nil
-        notice = nil
+        clearNotice()
         importReport = nil
         codeCache.removeAll()
         NotificationCenter.default.post(name: .tesseraVaultDidLock, object: self,
