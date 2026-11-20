@@ -76,12 +76,14 @@ enum ParameterEdit {
         case .link(let link): a.secret = link.secret
         case .invalid: throw ParameterEditError.invalidSecret
         }
+        guard a.type.isRecognized else { throw ParameterEditError.unknownType }
         try a.validate()
         return a
     }
 
     static func changesCodes(_ account: Account, draft: ParameterDraft) -> Bool {
         if secretInput(draft.secretText) != .keep { return true }
+        guard draft.type.isRecognized else { return false }
         guard let a = try? updated(account, with: draft) else { return true }
         return a.type != account.type || a.algorithm != account.algorithm || a.digits != account.digits
             || (a.type != .hotp && a.period != account.period)
@@ -102,8 +104,14 @@ enum ParameterEdit {
 
 enum ParameterEditError: Error, Equatable {
     case invalidSecret
+    case unknownType
 
-    var text: String { "Paste a setup key or an otpauth link." }
+    var text: String {
+        switch self {
+        case .invalidSecret: return "Paste a setup key or an otpauth link."
+        case .unknownType: return "Update Tessera to save changes to this account."
+        }
+    }
 }
 
 enum TagDraft {
@@ -118,12 +126,18 @@ enum TagDraft {
     }
 }
 
+enum NoteEdit {
+    static func cleaned(_ raw: String) -> String { TextClean.note(raw) }
+}
+
 extension AppModel {
-    func applyDetails(_ account: Account, tags: [String], parameters draft: ParameterDraft) -> String? {
+    func applyDetails(_ account: Account, tags: [String], note: String,
+                      parameters draft: ParameterDraft) -> String? {
         do {
             guard let i = accounts.firstIndex(where: { $0.id == account.id }) else { return nil }
             var a = try ParameterEdit.updated(accounts[i], with: draft)
             a.tags = TagDraft.normalized(tags)
+            a.note = NoteEdit.cleaned(note)
             guard a != accounts[i] else { return nil }
             a.updatedAt = Int64(Date().timeIntervalSince1970)
             try stage(VaultChange.replacing(account.id, from: accounts[i], with: a))

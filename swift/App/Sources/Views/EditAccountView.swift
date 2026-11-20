@@ -15,6 +15,7 @@ struct EditAccountView: View {
     @State private var accountLabel: String
     @State private var alias: String
     @State private var folder: String
+    @State private var note: String
     @State private var tags: [String]
     @State private var tagInput = ""
     @State private var draft: ParameterDraft
@@ -22,6 +23,8 @@ struct EditAccountView: View {
     @State private var confirmingCodes = false
     @State private var error: String?
     @FocusState private var issuerFocused: Bool
+    @FocusState private var noteFocused: Bool
+    @ScaledMetric(relativeTo: .body) private var noteHeight: CGFloat = 54
 
     init(account: Account) {
         self.account = account
@@ -29,6 +32,7 @@ struct EditAccountView: View {
         _accountLabel = State(initialValue: account.account)
         _alias = State(initialValue: account.handle)
         _folder = State(initialValue: account.folder)
+        _note = State(initialValue: account.note)
         _tags = State(initialValue: account.tags)
         _draft = State(initialValue: ParameterDraft(account))
         _showsAdvanced = State(initialValue: false)
@@ -85,6 +89,16 @@ struct EditAccountView: View {
                     .textFieldStyle(.plain).autocorrectionDisabled()
                     .onChange(of: folder) { error = nil }
             }
+            labeledField("Note") {
+                TextEditor(text: $note)
+                    .font(Typo.label(13)).scrollContentBackground(.hidden)
+                    .autocorrectionDisabled()
+                    .focused($noteFocused)
+                    .frame(height: noteHeight)
+                    .padding(.horizontal, -5)
+                    .accessibilityLabel("Note")
+                    .onChange(of: note) { error = nil }
+            }
             tagsField
 
             DisclosureGroup(isExpanded: $showsAdvanced) {
@@ -112,7 +126,8 @@ struct EditAccountView: View {
                 Button("Cancel") { dismiss() }.buttonStyle(.plain).foregroundStyle(Palette.textSecondary)
                     .keyboardShortcut(.cancelAction)
                 Spacer()
-                ActionButton("Save", enabled: canSave) { attemptSave() }
+                // Return in the note inserts a line break instead of saving.
+                ActionButton("Save", enabled: canSave, isDefault: !noteFocused) { attemptSave() }
             }.font(Typo.label(12, .medium))
         }
         .padding(24).frame(width: 360).background(Palette.background)
@@ -172,6 +187,9 @@ struct EditAccountView: View {
                         Text("Time-based (TOTP)").tag(OTPType.totp)
                         Text("Counter (HOTP)").tag(OTPType.hotp)
                         Text("Steam").tag(OTPType.steam)
+                        if !account.type.isRecognized {
+                            Text(RowSpeech.unavailable).tag(account.type)
+                        }
                     }
                     .labelsHidden().fixedSize()
                 }
@@ -259,7 +277,7 @@ struct EditAccountView: View {
                 return
             }
         }
-        if let reason = model.applyDetails(account, tags: pending, parameters: draft) {
+        if let reason = model.applyDetails(account, tags: pending, note: note, parameters: draft) {
             error = reason
             return
         }

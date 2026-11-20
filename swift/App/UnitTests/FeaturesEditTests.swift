@@ -271,4 +271,23 @@ final class FeaturesParameterEditTests: XCTestCase {
         XCTAssertEqual(draft.algorithm, "SHA256")
         XCTAssertEqual(draft.type, .totp)
     }
+
+    func testAnUnknownTypeIsNotSavedAndDoesNotChangeCodes() {
+        let a = VaultFixture.account("u", issuer: "Acme", type: .unrecognized("push"))
+        let draft = ParameterDraft(a)
+        XCTAssertThrowsError(try ParameterEdit.updated(a, with: draft)) { error in
+            XCTAssertEqual(error as? ParameterEditError, .unknownType)
+        }
+        XCTAssertFalse(ParameterEdit.changesCodes(a, draft: draft))
+        XCTAssertFalse(ParameterEdit.needsConfirmation(a, draft: draft))
+    }
+
+    func testAnUnknownTypeCanBeReplacedWithAKnownOne() throws {
+        let a = VaultFixture.account("u", issuer: "Acme", type: .unrecognized("push"))
+        var draft = ParameterDraft(a)
+        draft.setType(.totp)
+        XCTAssertEqual(try ParameterEdit.updated(a, with: draft).type, .totp)
+        XCTAssertTrue(ParameterEdit.changesCodes(a, draft: draft))
+        XCTAssertTrue(ParameterEdit.needsConfirmation(a, draft: draft))
+    }
 }

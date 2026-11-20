@@ -24,10 +24,11 @@ struct LiveAccountRow: View {
 
     var body: some View {
         let now = ticker.now
+        let hasCode = RowCode(account).hasCode
         AccountRowView(account: account,
                        remaining: model.remaining(for: account, at: now),
-                       code: model.code(for: account, at: now),
-                       nextCode: CodeTiming.showsNext(account, at: now, selected: selected)
+                       code: hasCode ? model.code(for: account, at: now) : "",
+                       nextCode: hasCode && CodeTiming.showsNext(account, at: now, selected: selected)
                            ? model.nextCode(for: account, at: now) : nil,
                        copied: copied,
                        copiedNext: copiedNextUntil.map { now < $0 } ?? false,
@@ -81,7 +82,9 @@ struct AccountRowView: View {
         _hovering = State(initialValue: hovering)
     }
 
-    private var isHOTP: Bool { account.type == .hotp }
+    private var kind: RowCode { RowCode(account) }
+    private var isHOTP: Bool { kind == .counter }
+    private var noteLine: String? { RowSpeech.noteLine(account.note) }
     private var period: Int { CodeTiming.period(of: account) }
     private var fraction: Double {
         guard !isHOTP, period > 0 else { return 1 }
@@ -136,9 +139,14 @@ struct AccountRowView: View {
         .onHover { hovering = $0 }
         .accessibilityIdentifier("AccountRow")
         .accessibilityLabel(accessibilityName)
-        .accessibilityValue(accessibilityCode)
-        .accessibilityHint(isHOTP ? "Advances the counter and copies the new code" : "Copies the code")
-        .accessibilityAddTraits(selected ? [.updatesFrequently, .isSelected] : .updatesFrequently)
+        .accessibilityValue(speech.value)
+        .accessibilityHint(speech.hint)
+        .accessibilityAddTraits(traits)
+    }
+
+    private var traits: AccessibilityTraits {
+        let ticking: AccessibilityTraits = kind.hasCode ? .updatesFrequently : []
+        return selected ? ticking.union(.isSelected) : ticking
     }
 
     private var rowContent: some View {
@@ -166,6 +174,15 @@ struct AccountRowView: View {
                             .fixedSize()
                             .layoutPriority(1)
                     }
+                    if let line = noteLine {
+                        Image(systemName: "note.text")
+                            .font(Typo.label(compact ? 10 : 11))
+                            .foregroundStyle(Palette.textFaint)
+                            .help(line)
+                            .fixedSize()
+                            .layoutPriority(1)
+                            .accessibilityHidden(true)
+                    }
                 }
                 if !account.issuer.isEmpty || !account.tags.isEmpty {
                     HStack(spacing: 6) {
@@ -182,12 +199,22 @@ struct AccountRowView: View {
             }
             .frame(minWidth: metrics.nameMinimum, alignment: .leading)
             Spacer(minLength: RowLayout.spacerMinimum)
-            HStack(spacing: metrics.spacing) {
-                codeText
-                if showsNextColumn { nextColumn }
+            if kind.hasCode {
+                HStack(spacing: metrics.spacing) {
+                    codeText
+                    if showsNextColumn { nextColumn }
+                }
+                .layoutPriority(1)
+                trailing
+            } else {
+                Text(RowSpeech.unavailable)
+                    .font(Typo.label(compact ? 11.5 : 12.5, .medium))
+                    .foregroundStyle(Palette.textSecondary)
+                    .lineLimit(1)
+                    .fixedSize()
+                    .layoutPriority(1)
+                    .help(RowSpeech.unavailableHelp)
             }
-            .layoutPriority(1)
-            trailing
         }
         .padding(.horizontal, metrics.padding)
         .padding(.vertical, compact ? 11 : 13)
@@ -229,13 +256,9 @@ struct AccountRowView: View {
         return account.tags.isEmpty ? pinned : "\(pinned), tags \(account.tags.joined(separator: ", "))"
     }
 
-    private var accessibilityCode: String {
-        if masked { return "Code hidden" }
-        let spelled = code.map(String.init).joined(separator: " ")
-        if isHOTP { return "\(spelled), counter \(account.counter)" }
-        let base = "\(spelled), \(remaining) seconds left"
-        guard showsNextColumn, let next = shownNext else { return base }
-        return "\(base), next code \(next.map(String.init).joined(separator: " "))"
+    private var speech: RowSpeech {
+        RowSpeech(kind: kind, code: code, counter: account.counter, remaining: remaining,
+                  next: showsNextColumn ? shownNext : nil, masked: masked, note: account.note)
     }
 
     @ViewBuilder private var trailing: some View {
