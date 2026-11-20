@@ -37,6 +37,7 @@ enum SettingsTabHeight {
     static let infoLine: CGFloat = 40
     static let failureLine: CGFloat = 72
     static let pendingRow: CGFloat = 56
+    static let skipList: CGFloat = 150
 
     static func height(base: CGFloat, showing notices: [AppModel.Notice]) -> CGFloat {
         notices.reduce(base) { total, notice in
@@ -48,6 +49,27 @@ enum SettingsTabHeight {
     }
 }
 
+/// Sizes a settings tab to its form's content, so the tab never scrolls. `estimate` holds until the
+/// form is first laid out, and on macOS 14.
+struct SettingsTabFit: ViewModifier {
+    let estimate: CGFloat
+    @State private var measured: CGFloat?
+
+    func body(content: Content) -> some View {
+        if #available(macOS 15.0, *) {
+            content
+                .onScrollGeometryChange(for: CGFloat.self) { geometry in
+                    (geometry.contentSize.height + geometry.contentInsets.top + geometry.contentInsets.bottom).rounded(.up)
+                } action: { _, height in
+                    measured = height
+                }
+                .frame(height: measured ?? estimate)
+        } else {
+            content.frame(height: estimate)
+        }
+    }
+}
+
 struct SettingsView: View {
     @EnvironmentObject var model: AppModel
     @Environment(\.undoManager) private var undoManager
@@ -55,6 +77,7 @@ struct SettingsView: View {
     @StateObject private var launchAtLogin: LaunchAtLogin
     @State private var tab: SettingsTab
     @State private var feedback: [SettingsFeedbackSlot: AppModel.Notice]
+    @State private var linksLeftOut: [ExportSkip]
     @State private var exporting = false
     @State private var restoring = false
     @State private var exportingAccounts = false
@@ -70,15 +93,17 @@ struct SettingsView: View {
         _launchAtLogin = StateObject(wrappedValue: LaunchAtLogin())
         _tab = State(initialValue: .general)
         _feedback = State(initialValue: [:])
+        _linksLeftOut = State(initialValue: [])
         singleTab = nil
     }
 
     #if DEBUG
-    init(tab: SettingsTab, feedback: [SettingsFeedbackSlot: AppModel.Notice] = [:],
+    init(tab: SettingsTab, feedback: [SettingsFeedbackSlot: AppModel.Notice] = [:], linksLeftOut: [ExportSkip] = [],
          launchAtLogin: LaunchAtLogin = LaunchAtLogin()) {
         _launchAtLogin = StateObject(wrappedValue: launchAtLogin)
         _tab = State(initialValue: tab)
         _feedback = State(initialValue: feedback)
+        _linksLeftOut = State(initialValue: linksLeftOut)
         singleTab = tab
     }
     #endif
@@ -199,7 +224,7 @@ struct SettingsView: View {
                         get: { model.requireBiometrics },
                         set: { on in
                             feedback[.touchID] = nil
-                            Task { showTouchIDChange(await model.setRequireBiometrics(on)) }
+                            Task { showTouchIDResponse(await model.toggleTouchID(on)) }
                         }
                     )).disabled(model.isLocked)
                     thisMacOnlyNote
@@ -233,8 +258,8 @@ struct SettingsView: View {
             }
         }
         .formStyle(.grouped)
-        .frame(height: tabHeight(360 + (pendingKeyChange == nil ? 0 : SettingsTabHeight.pendingRow),
-                                 [.touchID, .passphrase]))
+        .modifier(SettingsTabFit(estimate: tabHeight(360 + (pendingKeyChange == nil ? 0 : SettingsTabHeight.pendingRow),
+                                                     [.touchID, .passphrase])))
     }
 
     private var pendingKeyChange: PendingKeyChangeRow? {
@@ -244,7 +269,11 @@ struct SettingsView: View {
     }
 
     private func showTouchIDChange(_ result: TouchIDChangeResult) {
-        switch TouchIDChangeResponse(result) {
+        showTouchIDResponse(TouchIDChangeResponse(result))
+    }
+
+    private func showTouchIDResponse(_ response: TouchIDChangeResponse) {
+        switch response {
         case .nothing: feedback[.touchID] = nil
         case .recoverySheet: passphraseSheet = .touchID
         case .failure(let text): feedback[.touchID] = .failure(text)
@@ -282,10 +311,13 @@ struct SettingsView: View {
             }
             Section {
                 Button("Reset Tessera…", role: .destructive) { confirmReset = true }
+                    .disabled(!model.canReset)
+                if !model.canReset { hint(UserMessage.resetNeedsUpdate) }
             }
         }
         .formStyle(.grouped)
-        .frame(height: tabHeight(380, [.vaultFile, .duplicates]))
+        .modifier(SettingsTabFit(estimate: tabHeight(380 + (model.canReset ? 0 : SettingsTabHeight.infoLine),
+                                                     [.vaultFile, .duplicates])))
     }
 
     private var backupTab: some View {
@@ -306,18 +338,24 @@ struct SettingsView: View {
             Section("Plain text") {
                 VStack(alignment: .leading, spacing: 6) {
                     Button("Export as otpauth links…") {
-                        Task { feedback[.links] = await model.exportPlaintextLinks() }
+                        Task {
+                            let report = await model.exportPlaintextLinks()
+                            feedback[.links] = report?.notice
+                            linksLeftOut = report?.skipped ?? []
+                        }
                     }
                     .disabled(model.isLocked || model.accounts.isEmpty)
                     hint("Any authenticator app can import these links. The setup keys in the file are readable.")
                 }
                 feedbackLine(.links)
+                if !linksLeftOut.isEmpty { ExportSkipList(skipped: linksLeftOut) }
                 Button("Export for another app…") { exportingAccounts = true }
                     .disabled(model.isLocked || model.accounts.isEmpty)
             }
         }
         .formStyle(.grouped)
-        .frame(height: tabHeight(380, [.export, .restore, .links]))
+        .modifier(SettingsTabFit(estimate: tabHeight(550 + (linksLeftOut.isEmpty ? 0 : SettingsTabHeight.skipList),
+                                                     [.export, .restore, .links])))
     }
 
     // MARK: Pieces
@@ -582,21 +620,26 @@ struct ExportBackupView: View {
     }
 
     private var issue: PasswordRule.Issue? { PasswordRule.issue(password: password, confirm: confirm) }
+    private var blocked: String? { model.backupExportProblem }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             Text("Export encrypted backup").font(Typo.display(18)).foregroundStyle(Palette.textPrimary)
-            Text("Encrypts every account in this vault with a password of at least \(PasswordRule.minLength) characters. You’ll need it to restore.")
-                .font(Typo.label(12)).foregroundStyle(Palette.textSecondary)
-                .fixedSize(horizontal: false, vertical: true)
-            FieldBox { SecureField("Backup password", text: $password).focused($firstFocused) }
-            FieldBox { SecureField("Confirm password", text: $confirm).onSubmit(submit) }
-            if let i = PasswordRule.visibleIssue(password: password, confirm: confirm) {
-                ErrorLine(PasswordRule.text(for: i, noun: "password"))
+            if let blocked {
+                ErrorLine(blocked)
+            } else {
+                Text("Encrypts every account in this vault with a password of at least \(PasswordRule.minLength) characters. You’ll need it to restore.")
+                    .font(Typo.label(12)).foregroundStyle(Palette.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                FieldBox { SecureField("Backup password", text: $password).focused($firstFocused) }
+                FieldBox { SecureField("Confirm password", text: $confirm).onSubmit(submit) }
+                if let i = PasswordRule.visibleIssue(password: password, confirm: confirm) {
+                    ErrorLine(PasswordRule.text(for: i, noun: "password"))
+                }
+                if let e = error { ErrorLine(e) }
             }
-            if let e = error { ErrorLine(e) }
             SheetFooter(busyText: busy ? "Encrypting…" : nil, actionTitle: "Export…",
-                        actionEnabled: issue == nil && !busy,
+                        actionEnabled: issue == nil && !busy && blocked == nil,
                         cancel: { dismiss() }, action: submit)
         }
         .disabled(busy)
@@ -606,7 +649,7 @@ struct ExportBackupView: View {
     }
 
     private func submit() {
-        guard issue == nil, !busy, let url = model.chooseBackupDestination() else { return }
+        guard issue == nil, !busy, blocked == nil, let url = model.chooseBackupDestination() else { return }
         busy = true
         error = nil
         Task {

@@ -47,7 +47,7 @@ final class VaultLocationTests: XCTestCase {
         let store = makeStore(defaults: try makeDefaults(), environment: [VaultStore.environmentKey: vault.path], in: dir)
 
         XCTAssertEqual(store.location, VaultLocation(fileURL: vault, access: .folder))
-        XCTAssertFalse(store.isExternal)
+        XCTAssertTrue(store.isExternal)
         XCTAssertFalse(store.hasBookmark)
     }
 

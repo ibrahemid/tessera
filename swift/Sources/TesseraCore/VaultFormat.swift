@@ -5,21 +5,13 @@ extension Envelope {
     public static let newestVersion = 2
 
     /// Whether `data` is a vault this build can't read because a newer
-    /// Tessera saved it: its version is a whole number above `newestVersion`,
-    /// or it names an AEAD this build doesn't know. False for a vault that
-    /// reads and for a damaged one.
+    /// Tessera saved it: its version is a whole number above `newestVersion`.
+    /// False for a vault that reads and for a damaged one, including one that
+    /// names an unknown AEAD at a version this build knows.
     public static func isNewerFormat(_ data: Data) -> Bool {
-        do {
-            _ = try decode(data)
-            return false
-        } catch VaultError.unsupportedAEAD {
-            return true
-        } catch VaultError.unsupportedVersion {
-            guard let version = versionNumber(in: data) else { return false }
-            return version > newestVersion
-        } catch {
-            return false
-        }
+        if (try? decode(data)) != nil { return false }
+        guard let version = versionNumber(in: data) else { return false }
+        return version > newestVersion
     }
 
     private static let maxVersionDigits = 18

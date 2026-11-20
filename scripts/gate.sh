@@ -163,7 +163,7 @@ check_app_release_build() {
 }
 
 check_app_release_symbols() {
-  doubles="InMemoryKeyItemStore|SoftwareEnclaveKey|UITestOwnerAuthenticator|-uitest|TESSERA_VAULT|TESSERA_UITEST_DIR"
+  doubles="InMemoryKeyItemStore|SoftwareEnclaveKey|UITestOwnerAuthenticator|-uitest|TESSERA_VAULT|TESSERA_UITEST_DIR|--selftest-se|com\.ibrahemid\.tessera\.selftest"
   bin="$(derived_data)-release/Build/Products/Release/Tessera.app/Contents/MacOS/Tessera"
   [ -f "$bin" ] || { printf 'no Release binary at %s\n' "$bin"; return 1; }
   debug="$(derived_data)/Build/Products/Debug/Tessera.app/Contents/MacOS"

@@ -74,6 +74,16 @@ enum BackupExport {
     }
 }
 
+/// The result line of a plain text export and the accounts it left out.
+struct LinkExportReport: Equatable {
+    let notice: AppModel.Notice
+    var skipped: [ExportSkip] = []
+
+    static func noneExported(_ skipped: [ExportSkip]) -> LinkExportReport {
+        LinkExportReport(notice: .failure(ExportSkip.noAccountsExported), skipped: skipped)
+    }
+}
+
 enum LinkExport {
     static func body(for accounts: [Account]) -> String {
         accounts.compactMap { try? OTPAuth.format($0) }.joined(separator: "\n") + "\n"
@@ -87,6 +97,11 @@ enum LinkExport {
 extension AppModel {
     // MARK: Encrypted backup
 
+    /// Why this vault can't be exported as an encrypted backup, or nil when it can.
+    var backupExportProblem: String? {
+        UnknownTypeGuard.blocksChanges(vaultAccounts) ? UserMessage.unknownTypeBlocksBackupExport : nil
+    }
+
     /// Ask where to save a backup. Comes before the password work so a cancel
     /// never pays the argon2 cost.
     func chooseBackupDestination() -> URL? {
@@ -98,6 +113,7 @@ extension AppModel {
     /// `url` once the Mac's owner confirms. Restorable with that password here
     /// and by the tess CLI. The argon2 work runs off the main thread.
     func exportBackup(to url: URL, password: String) async -> BackupExportOutcome {
+        if let problem = backupExportProblem { return .failed(problem) }
         guard password.count >= PasswordRule.minLength else {
             return .failed(PasswordRule.text(for: .tooShort, noun: "password"))
         }
@@ -170,22 +186,36 @@ extension AppModel {
 
     /// Export every account as plaintext otpauth:// links, the format any
     /// authenticator can import, once the Mac's owner confirms. The secrets are
-    /// readable, so the panel says so.
-    func exportPlaintextLinks() async -> Notice? {
+    /// readable, so the panel says so. A lock while the panel is up writes nothing.
+    /// Accounts of a type this version does not support are left out and listed.
+    /// - Parameter chooseFile: asks where to save; the save panel when nil.
+    func exportPlaintextLinks(chooseFile: (@MainActor () -> URL?)? = nil) async -> LinkExportReport? {
         guard !accounts.isEmpty else { return nil }
+        let planned = ExportSkip.withoutUnknownTypes(accounts)
+        guard !planned.supported.isEmpty else { return .noneExported(planned.skipped) }
         switch await confirmOwner(to: .plainTextExport) {
         case .passed: break
         case .cancelled: return nil
-        case .failed(let text): return .failure(text)
+        case .failed(let text): return LinkExportReport(notice: .failure(text))
         }
-        let exported = accounts.filter(\.type.isRecognized)
-        guard let url = promptSave(name: "tessera-accounts.txt", types: [.plainText],
-                                   message: "Plain text. Anyone with this file can read the setup keys and generate your codes.") else { return nil }
+        let generation = lockGeneration
+        let chosen: URL?
+        if let chooseFile {
+            chosen = chooseFile()
+        } else {
+            chosen = promptSave(name: "tessera-accounts.txt", types: [.plainText],
+                                message: "Plain text. Anyone with this file can read the setup keys and generate your codes.")
+        }
+        guard let url = chosen, !isLocked, lockSignal.isCurrent(generation) else { return nil }
+        let (exported, skipped) = ExportSkip.withoutUnknownTypes(accounts)
+        guard !exported.isEmpty else { return .noneExported(skipped) }
         do {
             try LinkExport.write(exported, to: url)
-            return .info("Exported \(exported.count) link\(exported.count == 1 ? "" : "s") to \(url.lastPathComponent)")
+            return LinkExportReport(
+                notice: .info("Exported \(exported.count) link\(exported.count == 1 ? "" : "s") to \(url.lastPathComponent)"),
+                skipped: skipped)
         } catch {
-            return .failure(UserMessage.text(for: error, context: .export, url: url))
+            return LinkExportReport(notice: .failure(UserMessage.text(for: error, context: .export, url: url)))
         }
     }
 

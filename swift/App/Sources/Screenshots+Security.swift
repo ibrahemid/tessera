@@ -44,6 +44,8 @@ extension Screenshots {
                      m.newerFormatVault = damagedInfo(copies: false).vault
                      m.damagedVault = damagedInfo(copies: true)
                  }, view: root),
+            Shot(screen: "settings", variant: "vault-newer", state: .locked,
+                 setUp: { $0.newerFormatVault = damagedInfo(copies: false).vault }) { AnyView(SettingsView(tab: .vault)) },
             Shot(screen: "reset", variant: "copies", size: mainSize, chrome: .window, state: .locked,
                  setUp: { m in
                      m.needsReset = true

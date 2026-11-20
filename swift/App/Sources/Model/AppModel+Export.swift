@@ -18,23 +18,39 @@ extension AppModel {
         return try ExportJob(format: format, accounts: accounts, batchID: batchID)
     }
 
-    /// Asks for the Mac's owner and where to save, then writes the export owner-only.
-    func exportAccounts(_ format: ExportFormat, scope: ExportScope, selectedIDs: Set<String>) async -> ExportResult {
+    func planExport(_ format: ExportFormat, accounts: [Account]) throws -> ExportPlan {
+        guard !accounts.isEmpty else { throw ExportError.nothingToExport }
+        return try ExportPlan(format: format, accounts: accounts)
+    }
+
+    /// Asks for the Mac's owner and where to save, then writes the export
+    /// owner-only. The secrets are rendered only once the owner confirms.
+    /// - Parameter render: renders the export; `prepareExport` when nil.
+    func exportAccounts(_ format: ExportFormat, scope: ExportScope, selectedIDs: Set<String>,
+                        render: ((ExportFormat, [Account]) throws -> ExportJob)? = nil) async -> ExportResult {
         guard !isLocked else { return .cancelled }
         let generation = lockGeneration
-        let job: ExportJob
+        let selected = accountsToExport(scope, selectedIDs: selectedIDs)
+        let plan: ExportPlan
         do {
-            job = try prepareExport(format, accounts: accountsToExport(scope, selectedIDs: selectedIDs))
+            plan = try planExport(format, accounts: selected)
         } catch {
             return .failed(UserMessage.text(for: error, context: .export))
         }
-        guard !job.names.isEmpty else {
-            return .exported(ExportOutcome(written: [], exported: 0, skipped: job.skipped))
+        guard !plan.names.isEmpty else {
+            return .exported(ExportOutcome(written: [], exported: 0, skipped: plan.skipped))
         }
         switch await confirmOwner(to: .exportAccounts) {
         case .passed: break
         case .cancelled: return .cancelled
         case .failed(let text): return .failed(text)
+        }
+        guard !isLocked, lockSignal.isCurrent(generation) else { return .cancelled }
+        let job: ExportJob
+        do {
+            job = try render?(format, selected) ?? prepareExport(format, accounts: selected)
+        } catch {
+            return .failed(UserMessage.text(for: error, context: .export))
         }
         let targets: [ExportTarget]
         switch job.rendered.output {

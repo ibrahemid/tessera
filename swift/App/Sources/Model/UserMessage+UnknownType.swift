@@ -4,6 +4,8 @@ import TesseraCore
 extension UserMessage {
     static let unknownTypeBlocksChanges =
         "This vault has an account type this version of Tessera doesn’t support. Update Tessera to make changes."
+    static let unknownTypeBlocksBackupExport =
+        "This vault has an account type this version of Tessera doesn’t support. Update Tessera to export a backup."
     static let unknownTypeHasNoCode = "This version of Tessera can’t make codes for this account. Update Tessera to see them."
     static let unknownTypeLeftOut = "This version of Tessera doesn’t support its type."
     static let unknownTypeInOtherVault =

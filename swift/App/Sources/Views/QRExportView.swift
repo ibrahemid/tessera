@@ -42,27 +42,41 @@ struct QRExportView: View {
             }
             if gate.isOpen {
                 secrets
+            } else if case .failed(let text) = gate.state {
+                ErrorLine(text)
+                HStack {
+                    Button("Try again") { Task { await showSecrets() } }
+                        .buttonStyle(.plain).foregroundStyle(Palette.accentInk)
+                        .keyboardShortcut(.defaultAction)
+                    Spacer()
+                    Button("Done") { dismiss() }.buttonStyle(.plain).foregroundStyle(Palette.textSecondary)
+                }.font(Typo.label(12, .medium)).frame(maxWidth: 240)
             } else {
-                if case .failed(let text) = gate.state { ErrorLine(text) }
-                Button(gate.state == .checking ? "Cancel" : "Done") { dismiss() }
+                Button("Cancel") { dismiss() }
                     .buttonStyle(.plain).foregroundStyle(Palette.textSecondary)
                     .keyboardShortcut(.defaultAction)
             }
         }
         .padding(24).frame(width: 300).background(Palette.background)
         .background(CaptureShield())
-        .task {
-            guard await gate.open(with: model) else { return dismiss() }
-            if gate.isOpen, qrImage == nil, let link = model.otpauthURI(for: account) {
-                qrImage = QRImage.generate(from: link)
-            }
+        .task { await showSecrets() }
+    }
+
+    private func showSecrets() async {
+        guard await gate.open(with: model) else { return dismiss() }
+        if gate.isOpen, qrImage == nil, let link = model.otpauthURI(for: account) {
+            qrImage = QRImage.generate(from: link)
         }
     }
 
     @ViewBuilder private var secrets: some View {
         // Export copies the SECRET / setup link (for migration), not the
         // rotating code — copying the code here would be useless.
-        copyButton("Copy setup key", field: .secret, value: model.secretBase32(for: account))
+        if let key = model.secretBase32(for: account) {
+            copyButton("Copy setup key", field: .secret, value: key)
+        } else {
+            ErrorLine(UserMessage.unknownTypeLeftOut)
+        }
         if let link = model.otpauthURI(for: account) { copyButton("Copy setup link", field: .link, value: link) }
         if let e = copyError { ErrorLine(e) }
         if hasCopied {

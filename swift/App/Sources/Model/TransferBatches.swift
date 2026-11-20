@@ -22,17 +22,36 @@ struct TransferBatch: Identifiable, Equatable {
 }
 
 /// Google Authenticator transfer codes for one sheet: every batch shares one
-/// random batch id, and the codes are dropped when the vault locks.
+/// random batch id, nothing is rendered until `load`, and the codes are
+/// dropped when the vault locks.
 @MainActor
 final class TransferBatches: ObservableObject {
-    @Published private(set) var batches: [TransferBatch]
-    @Published private(set) var skipped: [ExportSkip]
+    @Published private(set) var batches: [TransferBatch] = []
+    @Published private(set) var skipped: [ExportSkip] = []
     @Published private(set) var position = 0
+    @Published private(set) var isLoaded = false
     let batchID: Int32
     private var lockSubscription: AnyCancellable?
 
-    init(accounts: [Account], batchID: Int32 = Int32.random(in: .min ... .max), center: NotificationCenter = .default) {
+    init(batchID: Int32 = Int32.random(in: .min ... .max), center: NotificationCenter = .default) {
         self.batchID = batchID
+        lockSubscription = center.publisher(for: .tesseraVaultDidLock).sink { [weak self] _ in
+            MainActor.assumeIsolated { self?.clear() }
+        }
+    }
+
+    /// Asks the Mac's owner through `gate`, then renders the codes for `accounts`.
+    /// A failed or cancelled check renders none. False when the sheet should close.
+    func open(_ accounts: [Account], through gate: SecretGate, model: AppModel) async -> Bool {
+        guard await gate.open(with: model) else { return false }
+        if gate.isOpen { load(accounts) }
+        return true
+    }
+
+    /// Renders the codes for `accounts`. Only the first call renders.
+    func load(_ accounts: [Account]) {
+        guard !isLoaded else { return }
+        isLoaded = true
         let (supported, unknown) = ExportSkip.withoutUnknownTypes(accounts)
         let rendered = supported.isEmpty ? nil : try? Exporters.render(.googleMigration, supported, batchID: batchID)
         var made: [TransferBatch] = []
@@ -44,9 +63,7 @@ final class TransferBatches: ObservableObject {
         }
         batches = made
         skipped = (rendered?.skipped ?? []).map { ExportSkip($0, format: .googleMigration) } + unknown
-        lockSubscription = center.publisher(for: .tesseraVaultDidLock).sink { [weak self] _ in
-            MainActor.assumeIsolated { self?.clear() }
-        }
+        position = 0
     }
 
     var current: TransferBatch? { batches.indices.contains(position) ? batches[position] : nil }

@@ -79,8 +79,10 @@ extension ExportSkip {
 
     var isUnknownType: Bool { reason == UserMessage.unknownTypeLeftOut }
 
+    static let noAccountsExported = "Exported no accounts."
+
     static func noneWritten(_ skipped: [ExportSkip], format: ExportFormat) -> String {
-        skipped.contains(where: \.isUnknownType) ? "Exported no accounts." : "\(format.title) can’t store any of these accounts."
+        skipped.contains(where: \.isUnknownType) ? noAccountsExported : "\(format.title) can’t store any of these accounts."
     }
 }
 
@@ -128,6 +130,27 @@ struct ExportJob {
     }
 
     var names: [String] { Self.names(rendered) }
+}
+
+/// What an export writes and leaves out, worked out from the accounts' metadata:
+/// each secret is replaced by zeros of the same length, so nothing secret is rendered.
+struct ExportPlan: Equatable {
+    let names: [String]
+    let exported: Int
+    let skipped: [ExportSkip]
+
+    init(format: ExportFormat, accounts: [Account]) throws {
+        let job = try ExportJob(format: format, accounts: accounts.map(Self.withoutSecret), batchID: 0)
+        names = job.names
+        exported = job.exported
+        skipped = job.skipped
+    }
+
+    private static func withoutSecret(_ account: Account) -> Account {
+        var copy = account
+        copy.secret = Data(count: account.secret.count)
+        return copy
+    }
 }
 
 enum ExportFiles {

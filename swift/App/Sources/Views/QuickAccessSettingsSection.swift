@@ -93,7 +93,7 @@ struct GeneralTabHeight: ViewModifier {
     let base: CGFloat
 
     func body(content: Content) -> some View {
-        content.frame(height: base + (settings.issue == nil ? 0 : SettingsTabHeight.infoLine))
+        content.modifier(SettingsTabFit(estimate: base + (settings.issue == nil ? 0 : SettingsTabHeight.infoLine)))
     }
 }
 

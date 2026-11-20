@@ -218,10 +218,12 @@ final class UnknownTypeExportTests: XCTestCase {
     }
 
     func testTransferCodesLeaveOutAnUnknownTypeAndSaySo() {
-        let batches = TransferBatches(accounts: [UnknownTypeFixture.github, UnknownTypeFixture.unknown], batchID: 1)
+        let batches = TransferBatches(batchID: 1)
+        batches.load([UnknownTypeFixture.github, UnknownTypeFixture.unknown])
         XCTAssertEqual(batches.batches.map(\.names), [["GitHub (me)"]])
         XCTAssertEqual(batches.skipped, [leftOut])
-        let none = TransferBatches(accounts: [UnknownTypeFixture.unknown], batchID: 1)
+        let none = TransferBatches(batchID: 1)
+        none.load([UnknownTypeFixture.unknown])
         XCTAssertNil(none.current)
         XCTAssertEqual(none.skipped, [leftOut])
     }

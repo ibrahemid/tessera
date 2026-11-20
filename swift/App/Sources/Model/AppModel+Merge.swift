@@ -154,7 +154,9 @@ extension AppModel {
         } catch {
             return .failure(.merge(.unreadable(url)))
         }
-        guard let envelope = try? Envelope.decode(data) else { return .failure(.merge(.unreadable(url))) }
+        guard let envelope = try? Envelope.decode(data) else {
+            return .failure(.merge(Envelope.isNewerFormat(data) ? .newerFormat(url) : .unreadable(url)))
+        }
         return .success(envelope)
     }
 
@@ -193,6 +195,8 @@ extension AppModel {
             return UserMessage.text(for: MergeError.sourceChanged)
         case .missingFile?, .unparseable?:
             return UserMessage.text(for: MergeError.unreadable(url))
+        case .newerFormat?:
+            return UserMessage.text(for: MergeError.newerFormat(url))
         default:
             if UserMessage.isInvalidTypeError(error) { return UserMessage.unknownTypeInOtherVault }
             return UserMessage.text(for: error, context: .save, url: url)

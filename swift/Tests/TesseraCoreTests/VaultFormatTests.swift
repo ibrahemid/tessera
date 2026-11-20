@@ -32,12 +32,27 @@ final class VaultFormatTests: XCTestCase {
         }
     }
 
-    func testAnUnknownAEADIsNewer() throws {
-        let data = try replacing("aead", with: "\"aes-256-gcm-siv\"")
-        XCTAssertThrowsError(try Envelope.decode(data)) {
-            guard case VaultError.unsupportedAEAD = $0 else { return XCTFail("\($0)") }
+    func testAnUnknownAEADAtAKnownVersionIsDamaged() throws {
+        for aead in ["\"aes-256-gcm-siv\"", "\"xchacha20poly1304\""] {
+            let text = String(decoding: try replacing("aead", with: aead), as: UTF8.self)
+            for version in 1...Envelope.newestVersion {
+                let data = Data(text.replacingOccurrences(of: #""version"\s*:\s*\d+"#, with: "\"version\":\(version)",
+                                                          options: .regularExpression).utf8)
+                XCTAssertThrowsError(try Envelope.decode(data)) {
+                    guard case VaultError.unsupportedAEAD = $0 else { return XCTFail("\($0)") }
+                }
+                XCTAssertFalse(Envelope.isNewerFormat(data), "\(aead) at version \(version)")
+            }
         }
-        XCTAssertTrue(Envelope.isNewerFormat(data))
+    }
+
+    func testAnUnknownAEADWithAVersionThatIsNoWholeNumberAboveTheNewestIsDamaged() throws {
+        let text = String(decoding: try replacing("aead", with: "\"aes-256-gcm-siv\""), as: UTF8.self)
+        for version in ["3.0", "3e0", "9999999999999999999", "\"3\""] {
+            let data = Data(text.replacingOccurrences(of: #""version"\s*:\s*\d+"#, with: "\"version\":\(version)",
+                                                      options: .regularExpression).utf8)
+            XCTAssertFalse(Envelope.isNewerFormat(data), version)
+        }
     }
 
     func testAVersionThatIsNoWholeNumberAboveTheNewestIsDamaged() throws {

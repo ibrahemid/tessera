@@ -270,6 +270,41 @@ final class UnlockFlowTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: external), newer)
     }
 
+    func testAnUnknownAEADAtAKnownVersionIsADamagedVaultThatOffersItsBackup() async throws {
+        let rig = try makeModelRig()
+        _ = try await rig.openedModel()
+        let good = try rig.fileBytes()
+        try rig.writeBytes(good, to: rig.backupURL)
+        let text = String(decoding: good, as: UTF8.self)
+        try rig.writeBytes(Data(text.replacingOccurrences(of: "\"xchacha20poly1305\"",
+                                                          with: "\"xchacha20poly1304\"").utf8))
+        let model = rig.makeModel()
+
+        await model.open()
+
+        XCTAssertTrue(model.isLocked)
+        XCTAssertNil(model.newerFormatVault)
+        XCTAssertEqual(model.damagedVault?.backup, rig.backupURL)
+        XCTAssertEqual(CannotOpenView.info(for: .damaged, model: model).backup, rig.backupURL)
+    }
+
+    func testANewerVersionThatIsNoWholeNumberIsADamagedVault() async throws {
+        let rig = try makeModelRig()
+        _ = try await rig.openedModel()
+        let text = String(decoding: try rig.fileBytes(), as: UTF8.self)
+        for version in ["3.0", "99999999999999999999"] {
+            try rig.writeBytes(Data(text.replacingOccurrences(of: #""version"\s*:\s*[0-9]+"#,
+                                                              with: "\"version\":\(version)",
+                                                              options: .regularExpression).utf8))
+            let model = rig.makeModel()
+
+            await model.open()
+
+            XCTAssertNil(model.newerFormatVault, version)
+            XCTAssertNotNil(model.damagedVault, version)
+        }
+    }
+
     func testTryingAgainLeavesTheNewerVaultScreenOnlyForAVaultThatReads() async throws {
         let rig = try makeModelRig()
         let model = try await rig.openedModel()

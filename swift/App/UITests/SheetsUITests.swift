@@ -1,7 +1,7 @@
 import XCTest
 
 /// Settings opens as a tabbed window, and the reset confirmation names what it
-/// deletes and leaves Cancel as the default button.
+/// does and leaves Cancel as the default button.
 final class SheetsUITests: XCTestCase {
     private var vaultURL: URL!
 
@@ -56,12 +56,12 @@ final class SheetsUITests: XCTestCase {
         app.toolbars.buttons["Vault"].click()
 
         app.buttons["Reset Tessera…"].click()
-        let delete = app.buttons["Delete vault"]
-        XCTAssertTrue(delete.waitForExistence(timeout: 5), "reset confirmation did not show")
+        let disconnect = app.buttons["Disconnect vault"]
+        XCTAssertTrue(disconnect.waitForExistence(timeout: 5), "reset confirmation did not show")
         XCTAssertTrue(app.buttons["Cancel"].exists)
 
         app.typeKey(.return, modifierFlags: [])
-        XCTAssertTrue(delete.waitForNonExistence(timeout: 5), "Return did not dismiss the confirmation")
+        XCTAssertTrue(disconnect.waitForNonExistence(timeout: 5), "Return did not dismiss the confirmation")
         XCTAssertTrue(app.buttons["Reset Tessera…"].exists)
         XCTAssertTrue(FileManager.default.fileExists(atPath: vaultURL.path), "Return reset the vault")
     }

@@ -47,6 +47,14 @@ extension Screenshots {
             Shot(screen: "unknown", variant: "transferonly", setUp: addUnknown) {
                 AnyView(TransferQRView(accounts: [unknown], batchID: 0x5e55, showing: 0))
             },
+            Shot(screen: "unknown", variant: "qr", setUp: addUnknown) {
+                AnyView(QRExportView(account: unknown, copiedSecret: false))
+            },
+            Shot(screen: "unknown", variant: "backupexport", setUp: addUnknown) { AnyView(ExportBackupView()) },
+            Shot(screen: "unknown", variant: "links", setUp: addUnknown) {
+                AnyView(SettingsView(tab: .backup, feedback: [.links: .info("Exported 7 links to tessera-accounts.txt")],
+                                     linksLeftOut: [ExportSkip.unknownType(unknown)]))
+            },
         ]
     }
 

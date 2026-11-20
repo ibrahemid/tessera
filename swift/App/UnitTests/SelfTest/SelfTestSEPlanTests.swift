@@ -20,12 +20,31 @@ final class FakeSelfTestBiometrics: SelfTestBiometrics, Sendable {
     }
 }
 
+final class FakeSelfTestKeySweep: SelfTestKeySweep, Sendable {
+    private let items: InMemoryKeyItemStore?
+    private let fault: KeyItemError?
+    private let calls = OSAllocatedUnfairLock(initialState: 0)
+
+    init(items: InMemoryKeyItemStore? = nil, fault: KeyItemError? = nil) {
+        self.items = items
+        self.fault = fault
+    }
+
+    var callCount: Int { calls.withLock { $0 } }
+
+    func removeAll() throws(KeyItemError) {
+        calls.withLock { $0 += 1 }
+        if let fault { throw fault }
+        for account in items?.accounts ?? [] { try items?.delete(account: account) }
+    }
+}
+
 final class SelfTestSEPlanTests: XCTestCase {
     private static let planSteps = [
-        "entitlement", "create", "read-back", "wrap", "unwrap", "legacy-create", "migrate", "migrate-pending",
+        "sweep", "entitlement", "create", "read-back", "wrap", "unwrap", "legacy-create", "migrate", "migrate-pending",
         "rotate", "touch-id", "delete", "item-gone", "cleanup",
     ]
-    private static let secureEnclaveSteps = planSteps.filter { $0 != "entitlement" && $0 != "cleanup" }
+    private static let secureEnclaveSteps = planSteps.filter { !["sweep", "entitlement", "cleanup"].contains($0) }
 
     private struct Run {
         let report: SelfTestSEReport
@@ -33,8 +52,8 @@ final class SelfTestSEPlanTests: XCTestCase {
         let directory: URL
     }
 
-    private func run(items: any KeyItemStore = InMemoryKeyItemStore(), enclaveAvailable: Bool = true,
-                     biometrics: FakeSelfTestBiometrics = FakeSelfTestBiometrics(isAvailable: true)) async -> Run {
+    private func dependencies(items: any KeyItemStore, sweep: any SelfTestKeySweep, enclaveAvailable: Bool = true,
+                              biometrics: FakeSelfTestBiometrics) -> SelfTestSERunner.Dependencies {
         let suiteName = "tessera.tests.selftest.\(UUID().uuidString)"
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent("tessera-selftest-tests-\(UUID().uuidString)", isDirectory: true)
@@ -42,10 +61,17 @@ final class SelfTestSEPlanTests: XCTestCase {
             UserDefaults(suiteName: suiteName)?.removePersistentDomain(forName: suiteName)
             try? FileManager.default.removeItem(at: directory)
         }
-        let runner = SelfTestSERunner(dependencies: .init(
-            items: items, enclave: SoftwareEnclaveKeyFactory(isAvailable: enclaveAvailable), biometrics: biometrics,
-            argon2: TestArgon2(), suiteName: suiteName, directory: directory,
-            makeTransaction: VaultTransactions.live))
+        return .init(items: items, sweep: sweep, enclave: SoftwareEnclaveKeyFactory(isAvailable: enclaveAvailable),
+                     biometrics: biometrics, argon2: TestArgon2(), suiteName: suiteName, directory: directory,
+                     makeTransaction: VaultTransactions.live)
+    }
+
+    private func run(items: any KeyItemStore = InMemoryKeyItemStore(), sweep: FakeSelfTestKeySweep = FakeSelfTestKeySweep(),
+                     enclaveAvailable: Bool = true,
+                     biometrics: FakeSelfTestBiometrics = FakeSelfTestBiometrics(isAvailable: true)) async -> Run {
+        let deps = dependencies(items: items, sweep: sweep, enclaveAvailable: enclaveAvailable, biometrics: biometrics)
+        let directory = deps.directory
+        let runner = SelfTestSERunner(dependencies: deps)
         let emitted = OSAllocatedUnfairLock(initialState: [String]())
         let report = await runner.run { line in emitted.withLock { $0.append(line) } }
         return Run(report: report, emitted: emitted.withLock { $0 }, directory: directory)
@@ -153,6 +179,46 @@ final class SelfTestSEPlanTests: XCTestCase {
         XCTAssertFalse(result.report.passed)
     }
 
+    func testKeyItemsLeftByAnEarlierRunAreSweptBeforeTheFirstStep() async throws {
+        let items = InMemoryKeyItemStore()
+        try items.add(KeyItem(data: Data([1]), isRotationPending: false, requiresBiometrics: false),
+                      account: "selftest.probe.earlier")
+        let sweep = FakeSelfTestKeySweep(items: items)
+        let result = await run(items: items, sweep: sweep)
+
+        XCTAssertEqual(result.report.lines.first, "SELFTEST-SE sweep PASS")
+        XCTAssertEqual(sweep.callCount, 1)
+        XCTAssertEqual(items.accounts, [])
+        XCTAssertTrue(result.report.passed)
+    }
+
+    func testASweepThatFailsSkipsTheRest() async {
+        let result = await run(sweep: FakeSelfTestKeySweep(fault: .missingEntitlement))
+        let steps = stepLines(result.report.lines)
+
+        XCTAssertTrue(steps["sweep"]?.hasPrefix("FAIL ") == true, steps["sweep"] ?? "")
+        XCTAssertEqual(steps["entitlement"], "SKIP after sweep failed")
+        XCTAssertEqual(steps["cleanup"], "PASS")
+        XCTAssertEqual(result.report.lines.last, "SELFTEST-SE FAIL")
+        XCTAssertFalse(result.report.passed)
+    }
+
+    func testRemovingLeftoversClearsKeyItemsDefaultsAndTheFolder() throws {
+        let items = InMemoryKeyItemStore()
+        try items.add(KeyItem(data: Data([1]), isRotationPending: false, requiresBiometrics: false), account: "a")
+        let deps = dependencies(items: items, sweep: FakeSelfTestKeySweep(items: items),
+                                biometrics: FakeSelfTestBiometrics(isAvailable: true))
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: deps.suiteName))
+        defaults.set(true, forKey: "registered")
+        try FileManager.default.createDirectory(at: deps.directory, withIntermediateDirectories: true)
+        try Data([1]).write(to: deps.directory.appendingPathComponent("vault.json"))
+
+        XCTAssertEqual(SelfTestSERunner(dependencies: deps).removeLeftovers(), .pass(nil))
+        XCTAssertEqual(items.accounts, [])
+        XCTAssertNil(UserDefaults(suiteName: deps.suiteName)?.object(forKey: "registered"))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: deps.directory.path))
+    }
+
     func testDetailsStayOnOneLine() {
         XCTAssertEqual(SelfTestSERunner.line("wrap", .fail("first\nsecond")), "SELFTEST-SE wrap FAIL first second")
         XCTAssertEqual(SelfTestSERunner.line("wrap", .fail("")), "SELFTEST-SE wrap FAIL unknown")
@@ -166,9 +232,14 @@ final class SelfTestSEPlanTests: XCTestCase {
         let statuses = OSAllocatedUnfairLock(initialState: [Int32]())
         let hops = OSAllocatedUnfairLock(initialState: 0)
 
+        let events = OSAllocatedUnfairLock(initialState: [String]())
+
         SelfTestSE.launch(timeoutSeconds: 50, run: {
             await MainActor.run { hops.withLock { $0 += 1 } }
             return true
+        }, cleanup: {
+            events.withLock { $0.append("cleanup") }
+            return []
         }, finish: { status in
             statuses.withLock { $0.append(status) }
             finished.fulfill()
@@ -178,13 +249,14 @@ final class SelfTestSEPlanTests: XCTestCase {
         await fulfillment(of: [finished], timeout: 20)
         XCTAssertEqual(hops.withLock { $0 }, 1)
         XCTAssertEqual(statuses.withLock { $0 }, [0])
+        XCTAssertEqual(events.withLock { $0 }, [])
     }
 
     func testAFailedRunEndsWithStatusOne() async {
         let finished = expectation(description: "finished")
         let statuses = OSAllocatedUnfairLock(initialState: [Int32]())
 
-        SelfTestSE.launch(timeoutSeconds: 50, run: { false }, finish: { status in
+        SelfTestSE.launch(timeoutSeconds: 50, run: { false }, cleanup: { [] }, finish: { status in
             statuses.withLock { $0.append(status) }
             finished.fulfill()
         })
@@ -193,20 +265,23 @@ final class SelfTestSEPlanTests: XCTestCase {
         XCTAssertEqual(statuses.withLock { $0 }, [1])
     }
 
-    func testARunWithNoResultFailsAtTheTimeoutAndEndsOnce() async throws {
+    func testARunWithNoResultCleansUpAndFailsAtTheTimeoutAndEndsOnce() async throws {
         let finished = expectation(description: "finished")
-        let statuses = OSAllocatedUnfairLock(initialState: [Int32]())
+        let events = OSAllocatedUnfairLock(initialState: [String]())
 
         SelfTestSE.launch(timeoutSeconds: 1, run: {
             try? await Task.sleep(for: .seconds(3))
             return true
+        }, cleanup: {
+            events.withLock { $0.append("cleanup") }
+            return []
         }, finish: { status in
-            statuses.withLock { $0.append(status) }
+            events.withLock { $0.append("finish \(status)") }
             finished.fulfill()
         })
 
         await fulfillment(of: [finished], timeout: 20)
         try await Task.sleep(for: .seconds(4))
-        XCTAssertEqual(statuses.withLock { $0 }, [1])
+        XCTAssertEqual(events.withLock { $0 }, ["cleanup", "finish 1"])
     }
 }

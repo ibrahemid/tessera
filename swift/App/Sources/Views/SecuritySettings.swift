@@ -17,6 +17,13 @@ enum TouchIDChangeResponse: Equatable {
     }
 }
 
+extension AppModel {
+    /// What the Security tab's Touch ID toggle does when it is switched.
+    func toggleTouchID(_ on: Bool) async -> TouchIDChangeResponse {
+        TouchIDChangeResponse(await setRequireBiometrics(on))
+    }
+}
+
 /// The Security tab's row for a key change that waits on the recovery
 /// passphrase.
 struct PendingKeyChangeRow: Equatable {

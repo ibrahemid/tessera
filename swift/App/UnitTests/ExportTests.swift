@@ -63,6 +63,31 @@ final class ExportVectorTests: XCTestCase {
         XCTAssertThrowsError(try AppModel(demo: .empty).prepareExport(.aegis, accounts: [])) { error in
             XCTAssertEqual(error as? ExportError, .nothingToExport)
         }
+        XCTAssertThrowsError(try AppModel(demo: .empty).planExport(.aegis, accounts: [])) { error in
+            XCTAssertEqual(error as? ExportError, .nothingToExport)
+        }
+    }
+
+    func testThePlanFromMetadataMatchesTheExportForEveryFormat() throws {
+        let vectors = try exportVectors()
+        let emptySecret = try accounts(try XCTUnwrap(vectors["migration_empty_secret"] as? [String: Any]))
+        let long = (0..<14).map { i in
+            Account(id: "l\(i)", type: .totp, issuer: String(repeating: "Issuer\(i) ", count: 10),
+                    account: String(repeating: "x", count: 50),
+                    secret: Data((0..<40).map { UInt8(truncatingIfNeeded: 0xF8 | ($0 &* 7 &+ i)) }))
+        }
+        let model = AppModel(demo: .empty)
+        for (label, input) in [("vectors", try accounts(vectors)), ("empty secret", emptySecret), ("long", long)] {
+            for format in ExportFormat.allCases {
+                let job = try model.prepareExport(format, accounts: input, batchID: 1)
+                let plan = try model.planExport(format, accounts: input)
+                XCTAssertEqual(plan.names, job.names, "\(label) \(format)")
+                XCTAssertEqual(plan.exported, job.exported, "\(label) \(format)")
+                XCTAssertEqual(plan.skipped, job.skipped, "\(label) \(format)")
+            }
+        }
+        let codes = try model.planExport(.googleMigration, accounts: long).names
+        XCTAssertGreaterThan(codes.count, 2)
     }
 
     func testOnlyTheSkippedAccountsLeaveTheCount() throws {

@@ -54,12 +54,32 @@ final class SecretReleaseTests: XCTestCase {
         XCTAssertEqual(asked(rig, since: before), ExportFormat.allCases.map { _ in SecretRelease.exportAccounts.reason })
     }
 
+    func testCleartextExportRendersTheSecretsOnlyOnceTheOwnerConfirms() async throws {
+        let (rig, model) = try await openedWithAccounts()
+        let before = rig.authenticator.reasons.count
+        var rendersAfterAsking: [Int] = []
+        rig.authenticator.fail(with: .userCancel)
+        let cancelled = await model.exportAccounts(.aegis, scope: .all, selectedIDs: []) { format, accounts in
+            rendersAfterAsking.append(self.asked(rig, since: before).count)
+            return try model.prepareExport(format, accounts: accounts)
+        }
+        XCTAssertEqual(cancelled, .cancelled)
+        XCTAssertEqual(rendersAfterAsking, [])
+        rig.authenticator.fail(with: nil)
+        let failed = await model.exportAccounts(.aegis, scope: .all, selectedIDs: []) { _, _ in
+            rendersAfterAsking.append(self.asked(rig, since: before).count)
+            throw ExportError.nothingToExport
+        }
+        XCTAssertEqual(failed, .failed(UserMessage.text(for: ExportError.nothingToExport, context: .export)))
+        XCTAssertEqual(rendersAfterAsking, [2])
+    }
+
     func testPlainTextExportFailsBeforeAnyPanelWhenTheOwnerCheckFails() async throws {
         let (rig, model) = try await openedWithAccounts()
         let before = rig.authenticator.reasons.count
         rig.authenticator.fail(with: .authenticationFailed)
-        let notice = await model.exportPlaintextLinks()
-        XCTAssertEqual(notice, .failure(failedText))
+        let report = await model.exportPlaintextLinks()
+        XCTAssertEqual(report, LinkExportReport(notice: .failure(failedText)))
         XCTAssertEqual(asked(rig, since: before), [SecretRelease.plainTextExport.reason])
     }
 
@@ -67,10 +87,88 @@ final class SecretReleaseTests: XCTestCase {
         let (rig, model) = try await openedWithAccounts()
         let before = rig.authenticator.reasons.count
         rig.authenticator.fail(with: .userCancel)
-        let notice = await model.exportPlaintextLinks()
-        XCTAssertNil(notice)
+        let report = await model.exportPlaintextLinks()
+        XCTAssertNil(report)
         XCTAssertNil(model.notice)
         XCTAssertEqual(asked(rig, since: before), [SecretRelease.plainTextExport.reason])
+    }
+
+    func testPlainTextExportWritesOnceTheOwnerConfirms() async throws {
+        let (rig, model) = try await openedWithAccounts()
+        let url = try makeScratchDirectory().appendingPathComponent("tessera-accounts.txt")
+        let before = rig.authenticator.reasons.count
+        let report = await model.exportPlaintextLinks { url }
+        XCTAssertEqual(report, LinkExportReport(notice: .info("Exported 2 links to tessera-accounts.txt")))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: url.path))
+        XCTAssertEqual(asked(rig, since: before), [SecretRelease.plainTextExport.reason])
+    }
+
+    func testALockWhileThePlainTextPanelIsUpWritesNothing() async throws {
+        let (_, model) = try await openedWithAccounts()
+        let url = try makeScratchDirectory().appendingPathComponent("tessera-accounts.txt")
+        let report = await model.exportPlaintextLinks {
+            model.lock(reason: .screenLocked)
+            return url
+        }
+        XCTAssertNil(report)
+        XCTAssertTrue(model.isLocked)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: url.path))
+    }
+
+    // MARK: Unknown types
+
+    private let leftOut = ExportSkip(label: "Okta (you)", reason: UserMessage.unknownTypeLeftOut)
+
+    func testPlainTextExportNamesTheAccountsItLeavesOut() async throws {
+        let (_, model) = try await openedWithAccounts()
+        model.vaultAccounts.append(UnknownTypeFixture.unknown)
+        let url = try makeScratchDirectory().appendingPathComponent("tessera-accounts.txt")
+        let report = await model.exportPlaintextLinks { url }
+        XCTAssertEqual(report, LinkExportReport(notice: .info("Exported 2 links to tessera-accounts.txt"), skipped: [leftOut]))
+        let text = try String(contentsOf: url, encoding: .utf8)
+        XCTAssertEqual(text.split(separator: "\n").count, 2)
+        XCTAssertFalse(text.contains("Okta"))
+    }
+
+    func testPlainTextExportOfOnlyUnknownTypesAsksNobodyAndWritesNothing() async throws {
+        let (rig, model) = try await openedWithAccounts()
+        model.vaultAccounts = [UnknownTypeFixture.unknown]
+        let before = rig.authenticator.reasons.count
+        var panels = 0
+        let report = await model.exportPlaintextLinks {
+            panels += 1
+            return nil
+        }
+        XCTAssertEqual(report, LinkExportReport(notice: .failure("Exported no accounts."), skipped: [leftOut]))
+        XCTAssertEqual(panels, 0)
+        XCTAssertEqual(asked(rig, since: before), [])
+    }
+
+    func testEncryptedExportOfAVaultWithAnUnknownTypeSaysToUpdateTessera() async throws {
+        let (rig, model) = try await openedWithAccounts()
+        let url = try makeScratchDirectory().appendingPathComponent("tessera-backup.json")
+        for unknown in [UnknownTypeFixture.unknown, TrashFixture.trashed(UnknownTypeFixture.unknown, at: 5)] {
+            model.vaultAccounts.append(unknown)
+            let before = rig.authenticator.reasons.count
+            XCTAssertEqual(model.backupExportProblem, UserMessage.unknownTypeBlocksBackupExport)
+            let outcome = await model.exportBackup(to: url, password: Self.password)
+            XCTAssertEqual(outcome, .failed(UserMessage.unknownTypeBlocksBackupExport))
+            XCTAssertTrue(UserMessage.unknownTypeBlocksBackupExport.hasSuffix("Update Tessera to export a backup."))
+            XCTAssertEqual(asked(rig, since: before), [])
+            XCTAssertFalse(FileManager.default.fileExists(atPath: url.path))
+            model.vaultAccounts.removeLast()
+        }
+        XCTAssertNil(model.backupExportProblem)
+    }
+
+    func testASetupKeyOfAnUnknownTypeIsNeverCopied() async {
+        let model = AppModel(demo: .populated)
+        let pasteboard = DiscardingPasteboard()
+        await model.copySetupSecret(.key, of: UnknownTypeFixture.unknown, to: pasteboard)
+        XCTAssertEqual(model.notice, .failure(UserMessage.unknownTypeLeftOut))
+        XCTAssertEqual(pasteboard.changeCount, 0)
+        XCTAssertNil(model.secretBase32(for: UnknownTypeFixture.unknown))
+        XCTAssertNotNil(model.secretBase32(for: UnknownTypeFixture.github))
     }
 
     // MARK: Encrypted export
@@ -169,6 +267,20 @@ final class SecretReleaseTests: XCTestCase {
         XCTAssertTrue(stays)
         XCTAssertEqual(gate.state, .failed(failedText))
         XCTAssertFalse(gate.isOpen)
+    }
+
+    func testAFailedCheckAsksAgainAndOpensOnceTheOwnerConfirms() async throws {
+        let (rig, model) = try await openedWithAccounts()
+        let before = rig.authenticator.reasons.count
+        rig.authenticator.fail(with: .authenticationFailed)
+        let gate = SecretGate(.transferCodes)
+        _ = await gate.open(with: model)
+        XCTAssertEqual(gate.state, .failed(failedText))
+        rig.authenticator.fail(with: nil)
+        let stays = await gate.open(with: model)
+        XCTAssertTrue(stays)
+        XCTAssertTrue(gate.isOpen)
+        XCTAssertEqual(asked(rig, since: before), [SecretRelease.transferCodes.reason, SecretRelease.transferCodes.reason])
     }
 
     func testACancelledCheckClosesTheSheet() async throws {

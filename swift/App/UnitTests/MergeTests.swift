@@ -390,6 +390,24 @@ final class MergeModelTests: XCTestCase {
         XCTAssertEqual(refused, UserMessage.text(for: MergeError.unreadable(setup.sourceURL)))
     }
 
+    func testAFileFromANewerTesseraIsRefusedWithAnUpdate() async throws {
+        let setup = try await makeSetup(local: [github])
+        try setup.rig.writeBytes(try VaultFiles.newerFormat(), to: setup.sourceURL)
+        let refused = await refusal(setup, setup.sourceURL)
+        XCTAssertEqual(refused, "other-vault.json was saved by a newer version of Tessera. Update Tessera to merge with it.")
+    }
+
+    func testAFileThatANewerTesseraSavedDuringTheMergeSaysToUpdate() async throws {
+        let setup = try await makeSetup(local: [github])
+        try setup.writeSource([dropbox])
+        let source = try await opened(setup)
+        try setup.rig.writeBytes(try VaultFiles.newerFormat(), to: setup.sourceURL)
+        let result = await setup.model.mergeVault(with: source, direction: .intoThisVault)
+        XCTAssertEqual(result, .failed(UserMessage.text(for: MergeError.newerFormat(setup.sourceURL)),
+                                       partial: MergeReport()))
+        XCTAssertEqual(VaultFixture.ids(setup.model.accounts), ["local-1"])
+    }
+
     func testRepeatedTransformRunsReportOneApplication() async throws {
         let disk = FakeVaultDisk()
         disk.setTransformRuns(3)

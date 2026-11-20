@@ -7,8 +7,10 @@ extension AppModel {
     static let hideCodesPrefKey = "tessera.hideCodes"
 
     /// The account's raw secret as a base32 setup key (what you type into another
-    /// app's manual-entry screen).
-    func secretBase32(for account: Account) -> String { Base32.encodeNoPad(account.secret) }
+    /// app's manual-entry screen), or nil for a type this version does not support.
+    func secretBase32(for account: Account) -> String? {
+        account.type.isRecognized ? Base32.encodeNoPad(account.secret) : nil
+    }
 
     // MARK: Account operations
 

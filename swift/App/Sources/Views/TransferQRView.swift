@@ -8,19 +8,25 @@ import TesseraCore
 struct TransferQRView: View {
     @EnvironmentObject var model: AppModel
     @Environment(\.dismiss) var dismiss
+    private let accounts: [Account]
     @StateObject private var batches: TransferBatches
     @StateObject private var gate: SecretGate
     @State private var images: [String: NSImage] = [:]
 
     init(accounts: [Account]) {
-        _batches = StateObject(wrappedValue: TransferBatches(accounts: accounts))
+        self.accounts = accounts
+        _batches = StateObject(wrappedValue: TransferBatches())
         _gate = StateObject(wrappedValue: SecretGate(.transferCodes))
     }
 
     #if DEBUG
     init(accounts: [Account], batchID: Int32, showing index: Int, gate state: SecretGate.State = .open) {
-        let batches = TransferBatches(accounts: accounts, batchID: batchID)
-        batches.show(index)
+        self.accounts = accounts
+        let batches = TransferBatches(batchID: batchID)
+        if state == .open {
+            batches.load(accounts)
+            batches.show(index)
+        }
         _batches = StateObject(wrappedValue: batches)
         _gate = StateObject(wrappedValue: SecretGate(.transferCodes, fixed: state))
     }
@@ -29,7 +35,7 @@ struct TransferQRView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             Text("Transfer to Google Authenticator").font(Typo.display(18)).foregroundStyle(Palette.textPrimary)
-            if gate.isOpen {
+            if gate.isOpen, batches.isLoaded {
                 codes
             } else if case .failed(let text) = gate.state {
                 ErrorLine(text)
@@ -38,12 +44,14 @@ struct TransferQRView: View {
         }
         .padding(20).frame(width: 400).background(Palette.background)
         .background(CaptureShield())
-        .task {
-            guard await gate.open(with: model) else { return dismiss() }
-            renderImages()
-        }
+        .task { await showCodes() }
         .onChange(of: batches.batches) { _, _ in renderImages() }
         .onChange(of: model.isLocked) { _, locked in if locked { dismiss() } }
+    }
+
+    private func showCodes() async {
+        guard await batches.open(accounts, through: gate, model: model) else { return dismiss() }
+        renderImages()
     }
 
     @ViewBuilder private var codes: some View {
@@ -120,7 +128,12 @@ struct TransferQRView: View {
                     .keyboardShortcut(.rightArrow, modifiers: [])
             }
             Spacer()
-            ActionButton(gate.state == .checking ? "Cancel" : "Done") { dismiss() }
+            if case .failed = gate.state {
+                Button("Done") { dismiss() }
+                ActionButton("Try again") { Task { await showCodes() } }
+            } else {
+                ActionButton(gate.state == .checking ? "Cancel" : "Done") { dismiss() }
+            }
         }
     }
 }

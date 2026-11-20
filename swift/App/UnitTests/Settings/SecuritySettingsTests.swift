@@ -14,6 +14,29 @@ final class SecuritySettingsTests: XCTestCase {
         XCTAssertEqual(TouchIDChangeResponse(.failed("Try again.")), .failure("Try again."))
     }
 
+    func testTurningTheToggleOnWithoutARecoveryPassphraseOpensTheRecoverySheet() async throws {
+        let rig = try makeModelRig()
+        let model = try await rig.openedModel()
+        let bytes = try rig.fileBytes()
+
+        let response = await model.toggleTouchID(true)
+
+        XCTAssertEqual(response, .recoverySheet)
+        XCTAssertFalse(model.requireBiometrics)
+        XCTAssertEqual(try rig.fileBytes(), bytes)
+    }
+
+    func testTurningTheToggleOnWithARecoveryPassphraseTurnsTouchIDOn() async throws {
+        let rig = try makeModelRig()
+        let model = try await rig.openedModel()
+        try await rig.saveRecovery(Self.recovery, in: model)
+
+        let response = await model.toggleTouchID(true)
+
+        XCTAssertEqual(response, .nothing)
+        XCTAssertTrue(model.requireBiometrics)
+    }
+
     func testPendingRowShowsOnlyForAPendingKeyChange() throws {
         XCTAssertNil(PendingKeyChangeRow.make(isRotationPending: false, hasRecoveryPassphrase: true))
         XCTAssertNil(PendingKeyChangeRow.make(isRotationPending: false, hasRecoveryPassphrase: false))

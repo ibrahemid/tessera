@@ -89,6 +89,7 @@ final class VaultStore {
         if let path = environment[Self.environmentKey], !path.isEmpty {
             location = VaultLocation(fileURL: URL(fileURLWithPath: (path as NSString).expandingTildeInPath),
                                      access: .folder)
+            isExternal = true
             return
         }
         #endif

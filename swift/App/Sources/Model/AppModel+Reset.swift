@@ -27,9 +27,13 @@ extension AppModel {
         Task { await resetVault() }
     }
 
+    var canReset: Bool { newerFormatVault == nil }
+
     /// After a manual or idle lock, the Mac's owner confirms first; a cancel
     /// changes nothing. The owner check stays as it is: only an open clears it.
+    /// A vault a newer Tessera saved is never reset.
     func resetVault() async {
+        guard canReset else { return }
         let isOwnerConfirmed = isOwnerAuthRequired
         if isOwnerConfirmed {
             do {

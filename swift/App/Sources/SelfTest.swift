@@ -2,6 +2,7 @@ import CryptoKit
 import Foundation
 import LocalAuthentication
 import os
+import Security
 import TesseraArgon2
 import TesseraCore
 
@@ -45,12 +46,13 @@ enum SelfTest {
     }
 }
 
+#if DEBUG
 /// `Tessera --selftest-se` runs the key flows on the Secure Enclave with vault files, key items and a
 /// registry of its own, and never reads the real vault, its registry or its key items.
 @MainActor
 enum SelfTestSE {
     static let suiteName = "com.ibrahemid.tessera.selftest"
-    static let keychainService = "com.ibrahemid.tessera.selftest"
+    nonisolated static let keychainService = "com.ibrahemid.tessera.selftest"
     private static let timeoutSeconds = 600
 
     static func runIfRequested() -> Bool {
@@ -58,38 +60,59 @@ enum SelfTestSE {
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent("tessera-selftest-\(UUID().uuidString)", isDirectory: true)
         let runner = SelfTestSERunner(dependencies: .init(
-            items: DataProtectionKeychain(service: keychainService), enclave: SecureEnclaveKeyFactory(),
-            biometrics: LiveSelfTestBiometrics(), argon2: Argon2Reference(), suiteName: suiteName,
-            directory: directory, makeTransaction: VaultTransactions.live))
+            items: DataProtectionKeychain(service: keychainService), sweep: SelfTestKeychainSweep(),
+            enclave: SecureEnclaveKeyFactory(), biometrics: LiveSelfTestBiometrics(), argon2: Argon2Reference(),
+            suiteName: suiteName, directory: directory, makeTransaction: VaultTransactions.live))
         launch(timeoutSeconds: timeoutSeconds, run: { await runner.run { print($0) }.passed },
+               cleanup: { [SelfTestSERunner.line("cleanup", runner.removeLeftovers())] },
                finish: { exit($0) })
         // Parks the main thread outside the app's run loop, so launch work never starts while main-actor hops still run.
         dispatchMain()
     }
 
-    /// Starts `run` off the main actor and ends with its status, or with a failure after `timeoutSeconds`,
-    /// calling `finish` once.
+    /// Starts `run` off the main actor and ends with its status, or after `timeoutSeconds` with a failure
+    /// once `cleanup` has run, calling `finish` once.
     nonisolated static func launch(timeoutSeconds: Int, run: @escaping @Sendable () async -> Bool,
+                                   cleanup: @escaping @Sendable () -> [String],
                                    finish: @escaping @Sendable (Int32) -> Void) {
         let ended = OSAllocatedUnfairLock(initialState: false)
-        let end: @Sendable (Int32, [String]) -> Void = { status, lines in
+        let end: @Sendable (Int32, () -> [String]) -> Void = { status, lines in
             let isFirst = ended.withLock { done -> Bool in
                 defer { done = true }
                 return !done
             }
             guard isFirst else { return }
-            lines.forEach { print($0) }
+            lines().forEach { print($0) }
             finish(status)
         }
-        Task.detached { end(await run() ? 0 : 1, []) }
+        Task.detached { end(await run() ? 0 : 1) { [] } }
         DispatchQueue.global().asyncAfter(deadline: .now() + .seconds(timeoutSeconds)) {
-            end(1, ["SELFTEST-SE run FAIL no result after \(timeoutSeconds) s", "SELFTEST-SE FAIL"])
+            end(1) { ["SELFTEST-SE run FAIL no result after \(timeoutSeconds) s"] + cleanup() + ["SELFTEST-SE FAIL"] }
         }
     }
 }
 
+/// Deletes every key item under the self test's keychain service.
+protocol SelfTestKeySweep: Sendable {
+    func removeAll() throws(KeyItemError)
+}
+
+/// Matches data-protection keychain items by the self test's service alone, whichever run added them.
+struct SelfTestKeychainSweep: SelfTestKeySweep {
+    func removeAll() throws(KeyItemError) {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: SelfTestSE.keychainService,
+            kSecUseDataProtectionKeychain as String: true,
+        ]
+        let status = SecItemDelete(query as CFDictionary)
+        if status == errSecItemNotFound { return }
+        try KeyItemError.check(status, operation: "sweep")
+    }
+}
+
 enum SelfTestSEStep: String, CaseIterable, Sendable {
-    case entitlement, create
+    case sweep, entitlement, create
     case readBack = "read-back"
     case wrap, unwrap
     case legacyCreate = "legacy-create"
@@ -101,7 +124,7 @@ enum SelfTestSEStep: String, CaseIterable, Sendable {
     case itemGone = "item-gone"
     case cleanup
 
-    var needsSecureEnclave: Bool { self != .entitlement && self != .cleanup }
+    var needsSecureEnclave: Bool { ![.sweep, .entitlement, .cleanup].contains(self) }
 }
 
 enum SelfTestSEOutcome: Equatable, Sendable {
@@ -145,6 +168,7 @@ struct SelfTestSEReport: Sendable {
 struct SelfTestSERunner: Sendable {
     struct Dependencies: Sendable {
         let items: any KeyItemStore
+        let sweep: any SelfTestKeySweep
         let enclave: any EnclaveKeyFactory
         let biometrics: any SelfTestBiometrics
         let argon2: any Argon2idProvider
@@ -192,6 +216,26 @@ struct SelfTestSERunner: Sendable {
         }
         write("\(Self.prefix) \(passed ? "PASS" : "FAIL")")
         return SelfTestSEReport(lines: lines, passed: passed)
+    }
+
+    /// Removes what a run can leave behind: every key item under the self test's service, its defaults and
+    /// its folder.
+    func removeLeftovers() -> SelfTestSEOutcome {
+        var problems: [String] = []
+        do {
+            try dependencies.sweep.removeAll()
+        } catch {
+            problems.append("key items left: \(Self.describe(error))")
+        }
+        UserDefaults(suiteName: dependencies.suiteName)?.removePersistentDomain(forName: dependencies.suiteName)
+        if FileManager.default.fileExists(atPath: dependencies.directory.path) {
+            do {
+                try FileManager.default.removeItem(at: dependencies.directory)
+            } catch {
+                problems.append("directory left: \(Self.describe(error))")
+            }
+        }
+        return problems.isEmpty ? .pass(nil) : .fail(problems.joined(separator: "; "))
     }
 
     static func line(_ step: String, _ outcome: SelfTestSEOutcome) -> String {
@@ -269,6 +313,9 @@ private final class SelfTestSESession {
 
     private func run(_ step: SelfTestSEStep) async throws -> String? {
         switch step {
+        case .sweep:
+            try deps.sweep.removeAll()
+            return nil
         case .entitlement: return try entitlement()
         case .create: return try await create()
         case .readBack: return try readBack()
@@ -578,3 +625,4 @@ private final class SelfTestSESession {
                          nonce: nonce.base64EncodedString(), ct: ct.base64EncodedString())
     }
 }
+#endif

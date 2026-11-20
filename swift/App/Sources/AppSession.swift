@@ -19,9 +19,9 @@ final class AppSession {
     static var isEnabled: Bool { isEnabled(arguments: CommandLine.arguments) }
 
     static func isEnabled(arguments args: [String]) -> Bool {
-        if args.contains("--selftest") || args.contains("--selftest-se") { return false }
+        if args.contains("--selftest") { return false }
         #if DEBUG
-        if Screenshots.isRequested || args.contains("--marketing") { return false }
+        if args.contains("--selftest-se") || Screenshots.isRequested || args.contains("--marketing") { return false }
         #endif
         return true
     }

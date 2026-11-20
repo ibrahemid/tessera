@@ -62,6 +62,35 @@ final class ResetKeysTests: XCTestCase {
         XCTAssertEqual(try rig.thisMacDEK(envelope), model.dek)
     }
 
+    func testResetOfAVaultANewerTesseraSavedIsRefusedAndChangesNothing() async throws {
+        let rig = try makeModelRig()
+        _ = try await rig.openedModel()
+        let old = try rig.thisMacKey(rig.fileEnvelope())
+        let text = String(decoding: try rig.fileBytes(), as: UTF8.self)
+        let newer = Data(text.replacingOccurrences(of: #""version":\s*[0-9]+"#, with: #""version":3"#,
+                                                   options: .regularExpression).utf8)
+        try rig.writeBytes(newer)
+        try rig.writeBytes(Data("backup".utf8), to: rig.backupURL)
+        let model = rig.makeModel()
+        await model.open()
+        XCTAssertNotNil(model.newerFormatVault)
+        XCTAssertFalse(model.canReset)
+        model.lock()
+
+        await model.resetVault()
+        await model.settlePendingCommits()
+
+        XCTAssertTrue(rig.trash.moved.isEmpty)
+        XCTAssertEqual(try rig.fileBytes(), newer)
+        XCTAssertEqual(try Data(contentsOf: rig.backupURL), Data("backup".utf8))
+        XCTAssertTrue(rig.hasItem(old.id))
+        XCTAssertEqual(rig.registry.ids(for: rig.vaultPath), [old.id])
+        XCTAssertTrue(model.isLocked)
+        XCTAssertNotNil(model.newerFormatVault)
+        XCTAssertNil(model.errorMessage)
+        XCTAssertTrue(rig.authenticator.reasons.isEmpty)
+    }
+
     func testResetOfAnExternalVaultOnlyForgetsItsLocation() async throws {
         let rig = try makeModelRig()
         let external = rig.directory.appendingPathComponent("shared.json")
@@ -81,6 +110,32 @@ final class ResetKeysTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: external), bytes)
         XCTAssertEqual(model.store.vaultURL, rig.vaultURL)
     }
+
+    #if DEBUG
+    func testResetOfTheDebugEnvironmentVaultOnlyForgetsIt() async throws {
+        let rig = try makeModelRig()
+        let cli = rig.directory.appendingPathComponent("cli/vault.json")
+        try FileManager.default.createDirectory(at: cli.deletingLastPathComponent(), withIntermediateDirectories: true)
+        var dependencies = rig.dependencies
+        dependencies.environment = [VaultStore.environmentKey: cli.path]
+        let model = AppModel(dependencies: dependencies)
+        await model.open()
+        await model.settlePendingCommits()
+        XCTAssertFalse(model.isLocked)
+        XCTAssertTrue(model.store.isExternal)
+        XCTAssertEqual(model.resetConfirmation.action, "Disconnect vault")
+        let bytes = try Data(contentsOf: cli)
+        let key = try rig.thisMacKey(Envelope.decode(bytes))
+
+        await model.resetVault()
+        await model.settlePendingCommits()
+
+        XCTAssertTrue(rig.trash.moved.isEmpty)
+        XCTAssertEqual(try Data(contentsOf: cli), bytes)
+        XCTAssertTrue(rig.hasItem(key.id))
+        XCTAssertEqual(rig.registry.ids(for: SEKeyRegistry.normalizedPath(cli.path)), [key.id])
+    }
+    #endif
 
     func testResetMovesTheVaultFileToTheTrash() async throws {
         let rig = try makeModelRig()
@@ -240,6 +295,36 @@ final class ResetKeysTests: XCTestCase {
         XCTAssertFalse(model.isLocked)
         XCTAssertTrue(rig.authenticator.reasons.isEmpty)
         XCTAssertFalse(model.isOwnerAuthRequired)
+    }
+
+    func testKeyThatCannotBeDeletedStaysRegisteredAndIsReported() async throws {
+        let rig = try makeModelRig()
+        let model = try await rig.openedModel()
+        let old = try rig.thisMacKey(rig.fileEnvelope())
+        rig.items.setFaults { $0.delete = .interactionNotAllowed }
+
+        await model.resetVault()
+        await model.settlePendingCommits()
+
+        XCTAssertTrue(rig.hasItem(old.id))
+        XCTAssertTrue(rig.registry.ids(for: rig.vaultPath).contains(old.id))
+        XCTAssertEqual(model.notice, .failure(try XCTUnwrap(UserMessage.resetLeftovers(ResetLeftovers(keptKeys: 1)))))
+    }
+
+    func testUnregisteredKeyThatCannotBeDeletedIsRegisteredAgainAndReported() async throws {
+        let rig = try makeModelRig()
+        let model = try await rig.openedModel()
+        let old = try rig.thisMacKey(rig.fileEnvelope())
+        rig.registry.unregister(old.id, for: rig.vaultPath)
+        XCTAssertFalse(rig.registry.ids(for: rig.vaultPath).contains(old.id))
+        rig.items.setFaults { $0.delete = .interactionNotAllowed }
+
+        await model.resetVault()
+        await model.settlePendingCommits()
+
+        XCTAssertTrue(rig.hasItem(old.id))
+        XCTAssertTrue(rig.registry.ids(for: rig.vaultPath).contains(old.id))
+        XCTAssertEqual(model.notice, .failure(try XCTUnwrap(UserMessage.resetLeftovers(ResetLeftovers(keptKeys: 1)))))
     }
 
     func testBackupLedgerUsesTheModelDefaults() async throws {

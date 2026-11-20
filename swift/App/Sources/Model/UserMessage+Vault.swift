@@ -18,6 +18,8 @@ extension UserMessage {
         "\(name) was saved by a newer version of Tessera. Update Tessera to open it."
     }
 
+    static let resetNeedsUpdate = "A newer version of Tessera saved this vault. Update Tessera to open or reset it."
+
     /// A reset that stopped before changing anything.
     static func vaultNotTrashed(_ error: Error, fileName: String) -> String {
         let reason = (error as NSError).localizedFailureReason.map { " \($0)" } ?? ""

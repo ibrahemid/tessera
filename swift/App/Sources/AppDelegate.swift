@@ -8,8 +8,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         if SelfTest.runIfRequested() { return }
-        if SelfTestSE.runIfRequested() { return }
         #if DEBUG
+        if SelfTestSE.runIfRequested() { return }
         if MarketingShot.runIfRequested() {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { NSApp.terminate(nil) }
             return

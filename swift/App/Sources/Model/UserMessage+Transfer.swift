@@ -8,7 +8,7 @@ enum ExportError: Error, Equatable, LocalizedError {
 }
 
 enum MergeError: Error, Equatable, LocalizedError {
-    case sameFile, noPassphraseWrap, wrongPassphrase, unreadable(URL), sourceChanged
+    case sameFile, noPassphraseWrap, wrongPassphrase, unreadable(URL), newerFormat(URL), sourceChanged
 
     var errorDescription: String? { UserMessage.text(for: self) }
 }
@@ -33,6 +33,8 @@ extension UserMessage {
             return "That passphrase doesn’t open the other vault."
         case .unreadable(let url):
             return "Couldn’t read \(url.lastPathComponent). Choose another vault file."
+        case .newerFormat(let url):
+            return "\(url.lastPathComponent) was saved by a newer version of Tessera. Update Tessera to merge with it."
         case .sourceChanged:
             return "The other vault changed during the merge. Merge again."
         }
