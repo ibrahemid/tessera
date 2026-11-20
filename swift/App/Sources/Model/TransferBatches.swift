@@ -33,7 +33,8 @@ final class TransferBatches: ObservableObject {
 
     init(accounts: [Account], batchID: Int32 = Int32.random(in: .min ... .max), center: NotificationCenter = .default) {
         self.batchID = batchID
-        let rendered = try? Exporters.render(.googleMigration, accounts, batchID: batchID)
+        let (supported, unknown) = ExportSkip.withoutUnknownTypes(accounts)
+        let rendered = supported.isEmpty ? nil : try? Exporters.render(.googleMigration, supported, batchID: batchID)
         var made: [TransferBatch] = []
         if case .transferCodes(let codes)? = rendered?.output {
             for (i, code) in codes.enumerated() {
@@ -42,7 +43,7 @@ final class TransferBatches: ObservableObject {
             }
         }
         batches = made
-        skipped = (rendered?.skipped ?? []).map { ExportSkip($0, format: .googleMigration) }
+        skipped = (rendered?.skipped ?? []).map { ExportSkip($0, format: .googleMigration) } + unknown
         lockSubscription = center.publisher(for: .tesseraVaultDidLock).sink { [weak self] _ in
             MainActor.assumeIsolated { self?.clear() }
         }

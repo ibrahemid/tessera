@@ -13,6 +13,7 @@ extension AppModel {
     // MARK: Account operations
 
     func addAccount(_ account: Account) {
+        guard admitsAccountChange() else { return }
         let a = stamped(account)
         mutate { $0.append(a) }
     }
@@ -23,6 +24,7 @@ extension AppModel {
     func addManual(type: OTPType, issuer: String, account: String, secretBase32: String,
                    algorithm: String, digits: Int, period: Int, counter: Int64) -> Bool {
         do {
+            try checkAccountChange()
             // Strict decode (spec base32 rules); accepts case, spaces, dashes.
             let secret: Data
             do { secret = try Base32.decode(secretBase32) }
@@ -55,6 +57,7 @@ extension AppModel {
     func removeDuplicates(undoManager: UndoManager? = nil) throws -> Int {
         let redundant = duplicatesToRemove
         guard !redundant.isEmpty else { return 0 }
+        try checkAccountChange()
         let confirmed = Set(redundant.map(\.id)), stamp = Int64(Date().timeIntervalSince1970)
         try stage { accounts in
             let still = DuplicateScan.redundant(in: Account.live(accounts), key: DuplicateKeys.key).map(\.id)
@@ -82,7 +85,7 @@ extension AppModel {
     func sortAutomatically(undoManager: UndoManager? = nil) {
         var cleared = vaultAccounts
         let previous = ManualOrder.clear(in: &cleared)
-        guard !previous.isEmpty, mutate({ _ = ManualOrder.clear(in: &$0) }) else { return }
+        guard !previous.isEmpty, admitsAccountChange(), mutate({ _ = ManualOrder.clear(in: &$0) }) else { return }
         offerUndo(UserMessage.clearedManualOrder, actionName: UserMessage.sortAutomaticallyUndoName,
                   undoManager: undoManager) { [weak self] in
             self?.stageReporting({ accounts in
@@ -96,7 +99,7 @@ extension AppModel {
     private func reorder(_ change: @escaping @Sendable (inout [Account]) -> Void) {
         var next = vaultAccounts
         change(&next)
-        guard next != vaultAccounts else { return }
+        guard next != vaultAccounts, admitsAccountChange() else { return }
         mutate { change(&$0) }
     }
 
@@ -156,7 +159,7 @@ extension AppModel {
     func removeFolder(_ name: String, undoManager: UndoManager? = nil) {
         let stamp = Int64(Date().timeIntervalSince1970)
         let ids = Set(vaultAccounts.filter { $0.folder == name }.map(\.id))
-        guard !name.isEmpty, !ids.isEmpty,
+        guard !name.isEmpty, !ids.isEmpty, admitsAccountChange(),
               mutate({ VaultEdit.removeFolder(name, in: &$0, at: stamp) }) else { return }
         offerUndo(UserMessage.removedFolder(name), actionName: UserMessage.removeFolderUndoName,
                   undoManager: undoManager) { [weak self] in
@@ -180,7 +183,7 @@ extension AppModel {
         let stamp = Int64(Date().timeIntervalSince1970)
         var probe = vaultAccounts
         let changed = change(&probe, stamp)
-        guard changed > 0, mutate({ _ = change(&$0, stamp) }) else { return }
+        guard changed > 0, admitsAccountChange(), mutate({ _ = change(&$0, stamp) }) else { return }
         present(.info(text(changed)))
     }
 
@@ -205,6 +208,7 @@ extension AppModel {
         guard accounts.contains(where: { $0.id == account.id }) else { return nil }
         let id = account.id, stamp = Int64(Date().timeIntervalSince1970)
         do {
+            try checkAccountChange()
             try stage { accounts in
                 guard let i = accounts.firstIndex(where: { $0.id == id }) else { return }
                 accounts[i].handle = h
@@ -237,6 +241,7 @@ extension AppModel {
         guard accounts.contains(where: { $0.id == account.id }) else { return nil }
         let id = account.id, stamp = Int64(Date().timeIntervalSince1970)
         do {
+            try checkAccountChange()
             try stage { accounts in
                 guard let i = accounts.firstIndex(where: { $0.id == id }) else { return }
                 accounts[i].issuer = iss
@@ -270,11 +275,6 @@ extension AppModel {
         CodeTiming.remaining(account, at: time)
     }
 
-    func codeUnavailableReason(for account: Account) -> String? {
-        guard case .unrecognized(let type) = account.type else { return nil }
-        return OTP.UnknownTypeError(id: account.id, type: type).description
-    }
-
     private func memoizedCode(_ account: Account, key: String, at time: Date) -> String {
         let slot = periodSlot(account, at: time)
         if let hit = codeCache[key], hit.slot == slot, hit.updatedAt == account.updatedAt {
@@ -305,6 +305,7 @@ extension VaultPersisting {
         let id = account.id, name = account.displayName, stamp = Int64(Date().timeIntervalSince1970)
         let commit: Task<CommitOutcome, Never>
         do {
+            try checkAccountChange()
             commit = try stage({ accounts in
                 guard let i = accounts.firstIndex(where: { $0.id == id }) else { return }
                 accounts[i].counter = try Account.nextCounter(after: accounts[i].counter)

@@ -183,8 +183,13 @@ struct QuickAccessView: View {
         .padding(.horizontal, 14).padding(.vertical, 9)
     }
 
+    static func copyTarget(_ id: String?, in accounts: [Account]) -> Account? {
+        guard let id, let account = accounts.first(where: { $0.id == id }), RowCode(account).hasCode else { return nil }
+        return account
+    }
+
     private func copy(_ id: String?, from accounts: [Account]) {
-        guard let id, let account = accounts.first(where: { $0.id == id }) else { return }
+        guard let account = Self.copyTarget(id, in: accounts) else { return }
         let now = clock.refresh()
         if account.type == .hotp {
             Task { @MainActor in

@@ -53,15 +53,17 @@ struct TransferQRView: View {
                 .fixedSize(horizontal: false, vertical: true)
             code(batch)
             names(batch)
-        } else if batches.skipped.isEmpty {
-            Text("No accounts to transfer.")
-                .font(Typo.label(12)).foregroundStyle(Palette.textSecondary)
         } else {
-            Text("Google Authenticator can’t store any of these accounts.")
+            Text(Self.emptyLine(batches.skipped))
                 .font(Typo.label(12)).foregroundStyle(Palette.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)
         }
         if !batches.skipped.isEmpty { ExportSkipList(skipped: batches.skipped, maxHeight: 96) }
+    }
+
+    static func emptyLine(_ skipped: [ExportSkip]) -> String {
+        skipped.isEmpty || skipped.contains(where: \.isUnknownType)
+            ? "No accounts to transfer." : "Google Authenticator can’t store any of these accounts."
     }
 
     private func renderImages() {

@@ -67,6 +67,20 @@ extension ExportSkip {
 
     /// Whether the account itself stays out of the export, not only part of it.
     static func leavesAccountOut(_ kind: Exporters.SkipKind) -> Bool { kind != .formulaNote }
+
+    static func unknownType(_ account: Account) -> ExportSkip {
+        ExportSkip(label: TransferBatch.name(account), reason: UserMessage.unknownTypeLeftOut)
+    }
+
+    static func withoutUnknownTypes(_ accounts: [Account]) -> (supported: [Account], skipped: [ExportSkip]) {
+        (accounts.filter { RowCode($0).hasCode }, accounts.filter { !RowCode($0).hasCode }.map(unknownType))
+    }
+
+    var isUnknownType: Bool { reason == UserMessage.unknownTypeLeftOut }
+
+    static func noneWritten(_ skipped: [ExportSkip], format: ExportFormat) -> String {
+        skipped.contains(where: \.isUnknownType) ? "Exported no accounts." : "\(format.title) can’t store any of these accounts."
+    }
 }
 
 struct ExportOutcome: Equatable {
@@ -89,12 +103,19 @@ struct ExportJob {
     let skipped: [ExportSkip]
 
     init(format: ExportFormat, accounts: [Account], batchID: Int32) throws {
-        let rendered = try Exporters.render(format.coreFormat, accounts, batchID: batchID)
+        let (supported, unknown) = ExportSkip.withoutUnknownTypes(accounts)
+        let rendered = supported.isEmpty
+            ? Exporters.Rendered(format: format.coreFormat, output: Self.emptyOutput(format), skipped: [])
+            : try Exporters.render(format.coreFormat, supported, batchID: batchID)
         self.format = format
         self.rendered = rendered
-        skipped = rendered.skipped.map { ExportSkip($0, format: format) }
+        skipped = rendered.skipped.map { ExportSkip($0, format: format) } + unknown
         let out = rendered.skipped.filter { ExportSkip.leavesAccountOut($0.kind) }.count
-        exported = Self.names(rendered).isEmpty ? 0 : accounts.count - out
+        exported = Self.names(rendered).isEmpty ? 0 : supported.count - out
+    }
+
+    private static func emptyOutput(_ format: ExportFormat) -> Exporters.Output {
+        format == .googleMigration ? .transferCodes([]) : .files([])
     }
 
     /// The names the export writes: one file, or one image per transfer batch.

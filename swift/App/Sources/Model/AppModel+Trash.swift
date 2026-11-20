@@ -8,7 +8,7 @@ extension AppModel {
         let targets = vaultAccounts.filter { ids.contains($0.id) && !$0.isTrashed }
         guard !targets.isEmpty else { return }
         let moving = Set(targets.map(\.id)), stamp = Int64(Date().timeIntervalSince1970)
-        guard mutate({ VaultEdit.trash(moving, at: stamp, in: &$0) }) else { return }
+        guard admitsAccountChange(), mutate({ VaultEdit.trash(moving, at: stamp, in: &$0) }) else { return }
         let names = targets.map(\.displayName)
         offerTrashUndo(UserMessage.movedToTrash(UserMessage.accountSubject(names)), names: names,
                        stamps: moving.stamped(stamp), undoManager: undoManager)
@@ -19,7 +19,7 @@ extension AppModel {
         let targets = vaultAccounts.filter { ids.contains($0.id) && $0.isTrashed }
         guard !targets.isEmpty else { return }
         let restoring = Set(targets.map(\.id)), stamp = Int64(Date().timeIntervalSince1970)
-        guard mutate({ VaultEdit.restore(restoring, at: stamp, in: &$0) }) else { return }
+        guard admitsAccountChange(), mutate({ VaultEdit.restore(restoring, at: stamp, in: &$0) }) else { return }
         present(.info(UserMessage.restored(UserMessage.accountSubject(targets.map(\.displayName)))))
     }
 
@@ -63,6 +63,7 @@ extension AppModel {
     func stageReporting(_ change: @escaping AccountChange, done text: String) {
         let commit: Task<CommitOutcome, Never>
         do {
+            try checkAccountChange()
             commit = try stage(change, onFailure: .reload)
         } catch {
             presentTrashFailure(error)

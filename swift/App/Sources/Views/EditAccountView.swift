@@ -55,41 +55,81 @@ struct EditAccountView: View {
     }
 
     private var secretInput: SecretInput { ParameterEdit.secretInput(draft.secretText) }
+    private var isBlocked: Bool { model.hasUnrecognizedAccount }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text("Edit account").font(Typo.display(16)).foregroundStyle(Palette.textPrimary)
                 .frame(maxWidth: .infinity)
 
-            labeledField("Issuer") {
-                TextField("Issuer", text: $issuer)
-                    .textFieldStyle(.plain).autocorrectionDisabled()
-                    .focused($issuerFocused)
-                    .onChange(of: issuer) { error = nil }
+            if isBlocked {
+                ErrorLine(UserMessage.unknownTypeBlocksChanges).fixedSize(horizontal: false, vertical: true)
             }
-            labeledField("Account") {
-                TextField("Account", text: $accountLabel)
-                    .textFieldStyle(.plain).autocorrectionDisabled()
-                    .onChange(of: accountLabel) { error = nil }
-            }
-            labeledField("Alias") {
-                TextField("Alias", text: $alias)
-                    .font(Typo.code(13)).textFieldStyle(.plain).autocorrectionDisabled()
-                    .onChange(of: alias) { error = nil }
-            }
-            // Every account carries an alias: the vault format lets the field be
-            // absent, but both cores assign one at unlock, so clearing it here
-            // would only produce a different auto-assigned alias.
-            if alias.trimmingCharacters(in: .whitespaces).isEmpty {
-                Text("An alias is required. Type one to save.")
-                    .font(Typo.label(11)).foregroundStyle(Palette.textSecondary)
-            }
-            labeledField("Folder") {
-                TextField("Folder", text: $folder)
-                    .textFieldStyle(.plain).autocorrectionDisabled()
-                    .onChange(of: folder) { error = nil }
-            }
-            labeledField("Note") {
+
+            Group { fields }.disabled(isBlocked)
+
+            if let e = error { ErrorLine(e) }
+
+            HStack {
+                if isBlocked {
+                    Spacer()
+                    ActionButton("Done") { dismiss() }
+                } else {
+                    Button("Cancel") { dismiss() }.buttonStyle(.plain).foregroundStyle(Palette.textSecondary)
+                        .keyboardShortcut(.cancelAction)
+                    Spacer()
+                    // Return in the note inserts a line break instead of saving.
+                    ActionButton("Save", enabled: canSave, isDefault: !noteFocused) { attemptSave() }
+                }
+            }.font(Typo.label(12, .medium))
+        }
+        .padding(24).frame(width: 360).background(Palette.background)
+        .background(CaptureShield())
+        .onAppear { if !isBlocked { issuerFocused = true } }
+        .confirmationDialog(ParameterEdit.confirmationTitle(for: account), isPresented: $confirmingCodes,
+                            titleVisibility: .visible) {
+            Button("Change Codes", role: .destructive) { save() }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text(ParameterEdit.confirmationMessage)
+        }
+    }
+
+    @ViewBuilder private var fields: some View {
+        labeledField("Issuer") {
+            TextField("Issuer", text: $issuer)
+                .textFieldStyle(.plain).autocorrectionDisabled()
+                .focused($issuerFocused)
+                .onChange(of: issuer) { error = nil }
+        }
+        labeledField("Account") {
+            TextField("Account", text: $accountLabel)
+                .textFieldStyle(.plain).autocorrectionDisabled()
+                .onChange(of: accountLabel) { error = nil }
+        }
+        labeledField("Alias") {
+            TextField("Alias", text: $alias)
+                .font(Typo.code(13)).textFieldStyle(.plain).autocorrectionDisabled()
+                .onChange(of: alias) { error = nil }
+        }
+        // Every account carries an alias: the vault format lets the field be
+        // absent, but both cores assign one at unlock, so clearing it here
+        // would only produce a different auto-assigned alias.
+        if alias.trimmingCharacters(in: .whitespaces).isEmpty {
+            Text("An alias is required. Type one to save.")
+                .font(Typo.label(11)).foregroundStyle(Palette.textSecondary)
+        }
+        labeledField("Folder") {
+            TextField("Folder", text: $folder)
+                .textFieldStyle(.plain).autocorrectionDisabled()
+                .onChange(of: folder) { error = nil }
+        }
+        labeledField("Note") {
+            if isBlocked {
+                Text(note).font(Typo.label(13)).foregroundStyle(Palette.textSecondary)
+                    .frame(maxWidth: .infinity, minHeight: noteHeight, alignment: .topLeading)
+                    .accessibilityLabel("Note")
+            } else {
                 TextEditor(text: $note)
                     .font(Typo.label(13)).scrollContentBackground(.hidden)
                     .autocorrectionDisabled()
@@ -99,46 +139,26 @@ struct EditAccountView: View {
                     .accessibilityLabel("Note")
                     .onChange(of: note) { error = nil }
             }
-            tagsField
-
-            DisclosureGroup(isExpanded: $showsAdvanced) {
-                advanced.padding(.top, 8)
-            } label: {
-                HStack {
-                    Text("Advanced").font(Typo.label(12, .medium)).foregroundStyle(Palette.textPrimary)
-                    Spacer()
-                    if !showsAdvanced {
-                        Text(paramSummary(draft)).font(Typo.label(11)).foregroundStyle(Palette.textSecondary)
-                    }
-                }
-                .contentShape(Rectangle())
-                .onTapGesture { showsAdvanced.toggle() }
-            }
-
-            if ParameterEdit.changesCodes(account, draft: draft), secretInput != .invalid {
-                Label("Codes will change after saving.", systemImage: "exclamationmark.circle")
-                    .font(Typo.label(11)).foregroundStyle(Palette.textSecondary)
-            }
-
-            if let e = error { ErrorLine(e) }
-
-            HStack {
-                Button("Cancel") { dismiss() }.buttonStyle(.plain).foregroundStyle(Palette.textSecondary)
-                    .keyboardShortcut(.cancelAction)
-                Spacer()
-                // Return in the note inserts a line break instead of saving.
-                ActionButton("Save", enabled: canSave, isDefault: !noteFocused) { attemptSave() }
-            }.font(Typo.label(12, .medium))
         }
-        .padding(24).frame(width: 360).background(Palette.background)
-        .background(CaptureShield())
-        .onAppear { issuerFocused = true }
-        .confirmationDialog(ParameterEdit.confirmationTitle(for: account), isPresented: $confirmingCodes,
-                            titleVisibility: .visible) {
-            Button("Change Codes", role: .destructive) { save() }
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text(ParameterEdit.confirmationMessage)
+        tagsField
+
+        DisclosureGroup(isExpanded: $showsAdvanced) {
+            advanced.padding(.top, 8)
+        } label: {
+            HStack {
+                Text("Advanced").font(Typo.label(12, .medium)).foregroundStyle(Palette.textPrimary)
+                Spacer()
+                if !showsAdvanced {
+                    Text(paramSummary(draft)).font(Typo.label(11)).foregroundStyle(Palette.textSecondary)
+                }
+            }
+            .contentShape(Rectangle())
+            .onTapGesture { showsAdvanced.toggle() }
+        }
+
+        if ParameterEdit.changesCodes(account, draft: draft), secretInput != .invalid {
+            Label("Codes will change after saving.", systemImage: "exclamationmark.circle")
+                .font(Typo.label(11)).foregroundStyle(Palette.textSecondary)
         }
     }
 

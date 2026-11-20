@@ -134,6 +134,14 @@ final class MergeModelTests: XCTestCase {
         func sourceAccounts(dek key: Data? = nil) throws -> [Account] {
             try Envelope.decode(Data(contentsOf: sourceURL)).open(dek: key ?? dek)
         }
+
+        func sealedUnchecked(_ accounts: [Account]) throws -> Data {
+            var envelope = try rig.fileEnvelope()
+            let nonce = Data((0..<XChaCha.nonceSize).map { _ in UInt8.random(in: .min ... .max) })
+            let ct = try XChaCha.seal(CanonicalJSON.encode(accounts), key: dek, nonce: nonce)
+            envelope.payload = VaultBox(nonce: nonce.base64EncodedString(), ct: ct.base64EncodedString())
+            return try envelope.encoded()
+        }
     }
 
     private let github = VaultFixture.account("local-1", issuer: "GitHub", account: "me", updatedAt: 1_700_000_000)
@@ -266,6 +274,62 @@ final class MergeModelTests: XCTestCase {
                 XCTAssertEqual(VaultFixture.ids(setup.model.accounts), ["local-1"])
             }
         }
+    }
+
+    func testAMergeThatWritesThisVaultIsRefusedWhileItHoldsAnUnknownType() async throws {
+        for direction in [MergeDirection.intoThisVault, .both] {
+            let setup = try await makeSetup(local: [github])
+            let sourceBefore = try setup.writeSource([dropbox])
+            let source = try await opened(setup)
+            setup.model.vaultAccounts.append(UnknownTypeFixture.unknown)
+            let asked = setup.rig.authenticator.reasons.count
+            let result = await setup.model.mergeVault(with: source, direction: direction)
+            XCTAssertEqual(result, .failed(UserMessage.unknownTypeBlocksChanges, partial: MergeReport()), "\(direction)")
+            XCTAssertEqual(setup.rig.authenticator.reasons.count, asked, "\(direction)")
+            XCTAssertEqual(setup.log.sides, [], "\(direction)")
+            XCTAssertEqual(try Data(contentsOf: setup.sourceURL), sourceBefore, "\(direction)")
+        }
+    }
+
+    func testIntoTheOtherFileLeavesOutThisVaultsUnknownType() async throws {
+        let setup = try await makeSetup(local: [github])
+        try setup.rig.writeBytes(try setup.sealedUnchecked([github, UnknownTypeFixture.unknown]))
+        setup.model.vaultAccounts.append(UnknownTypeFixture.unknown)
+        try setup.writeSource([dropbox])
+        let result = await setup.model.mergeVault(with: try await opened(setup), direction: .intoOtherFile)
+        XCTAssertEqual(result, .merged(MergeReport(there: MergeSideReport(added: 1, invalid: 1))))
+        XCTAssertEqual(VaultFixture.ids(try setup.sourceAccounts()).sorted(), ["local-1", "source-1"])
+    }
+
+    func testAMergeThatWritesAnOtherFileHoldingAnUnknownTypeIsRefusedBeforeTheOwnerCheck() async throws {
+        for direction in [MergeDirection.intoOtherFile, .both] {
+            let setup = try await makeSetup(local: [github])
+            let sourceBefore = try setup.sealedUnchecked([dropbox, UnknownTypeFixture.unknown])
+            try setup.rig.writeBytes(sourceBefore, to: setup.sourceURL)
+            let localBefore = try setup.rig.fileBytes()
+            let asked = setup.rig.authenticator.reasons.count
+            let result = await setup.model.mergeVault(with: try await opened(setup), direction: direction)
+            XCTAssertEqual(result, .failed(UserMessage.unknownTypeInOtherVault, partial: MergeReport()), "\(direction)")
+            XCTAssertEqual(setup.rig.authenticator.reasons.count, asked, "\(direction)")
+            XCTAssertEqual(setup.log.sides, [], "\(direction)")
+            XCTAssertEqual(try Data(contentsOf: setup.sourceURL), sourceBefore, "\(direction)")
+            XCTAssertEqual(try setup.rig.fileBytes(), localBefore, "\(direction)")
+        }
+        let setup = try await makeSetup(local: [github])
+        try setup.rig.writeBytes(try setup.sealedUnchecked([dropbox, UnknownTypeFixture.unknown]), to: setup.sourceURL)
+        let result = await setup.model.mergeVault(with: try await opened(setup), direction: .intoThisVault)
+        XCTAssertEqual(result, .merged(MergeReport(here: MergeSideReport(added: 1, invalid: 1))))
+    }
+
+    func testAnUnknownTypeThatReachesTheOtherFileMidMergeIsNamedAsTheOtherFiles() async throws {
+        let setup = try await makeSetup(local: [github])
+        try setup.writeSource([dropbox])
+        let source = try await opened(setup)
+        let changed = try setup.sealedUnchecked([dropbox, UnknownTypeFixture.unknown])
+        try setup.rig.writeBytes(changed, to: setup.sourceURL)
+        let result = await setup.model.mergeVault(with: source, direction: .intoOtherFile)
+        XCTAssertEqual(result, .failed(UserMessage.unknownTypeInOtherVault, partial: MergeReport()))
+        XCTAssertEqual(try Data(contentsOf: setup.sourceURL), changed)
     }
 
     func testNothingNewWritesNothing() async throws {

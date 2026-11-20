@@ -97,7 +97,7 @@ struct ExportAccountsView: View {
     @ViewBuilder
     private func report(_ format: ExportFormat, _ outcome: ExportOutcome) -> some View {
         if outcome.written.isEmpty {
-            ErrorLine("\(format.title) can’t store any of these accounts.")
+            ErrorLine(ExportSkip.noneWritten(outcome.skipped, format: format))
                 .fixedSize(horizontal: false, vertical: true)
         } else {
             StatusLine(Self.summary(format, outcome))

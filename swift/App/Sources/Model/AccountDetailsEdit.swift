@@ -134,6 +134,7 @@ extension AppModel {
     func applyDetails(_ account: Account, tags: [String], note: String,
                       parameters draft: ParameterDraft) -> String? {
         do {
+            try checkAccountChange()
             guard let i = accounts.firstIndex(where: { $0.id == account.id }) else { return nil }
             var a = try ParameterEdit.updated(accounts[i], with: draft)
             a.tags = TagDraft.normalized(tags)

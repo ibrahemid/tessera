@@ -29,10 +29,32 @@ extension Screenshots {
                 clock.freeze(at: frozenNow)
                 return AnyView(QuickAccessView(clock: clock, cursor: unknown.id, hideCodes: false))
             },
-            Shot(screen: "unknown", variant: "edit") {
+            Shot(screen: "unknown", variant: "edit", setUp: addUnknown) {
                 AnyView(EditAccountView(account: unknown, draft: ParameterDraft(unknown)))
             },
+            Shot(screen: "unknown", variant: "editother", setUp: addUnknown) {
+                AnyView(EditAccountView(account: accounts[0]))
+            },
+            Shot(screen: "unknown", variant: "export", setUp: addUnknown) {
+                AnyView(ExportAccountsView(format: .aegis, finished: unknownExport(accounts + [unknown])))
+            },
+            Shot(screen: "unknown", variant: "exportonly", setUp: addUnknown) {
+                AnyView(ExportAccountsView(format: .aegis, finished: unknownExport([unknown])))
+            },
+            Shot(screen: "unknown", variant: "transfer", setUp: addUnknown) {
+                AnyView(TransferQRView(accounts: accounts + [unknown], batchID: 0x5e55, showing: 0))
+            },
+            Shot(screen: "unknown", variant: "transferonly", setUp: addUnknown) {
+                AnyView(TransferQRView(accounts: [unknown], batchID: 0x5e55, showing: 0))
+            },
         ]
+    }
+
+    private static func unknownExport(_ list: [Account]) -> ExportOutcome? {
+        guard let job = try? ExportJob(format: .aegis, accounts: list, batchID: 1) else { return nil }
+        let folder = URL(fileURLWithPath: "/Users/demo/Documents")
+        return ExportOutcome(written: job.names.map { folder.appendingPathComponent($0) },
+                             exported: job.exported, skipped: job.skipped)
     }
 
     private static var unknownAccount: Account {

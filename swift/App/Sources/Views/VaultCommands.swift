@@ -3,7 +3,7 @@ import SwiftUI
 import TesseraCore
 
 enum VaultAction: Equatable {
-    case add, scan, importFiles, exportBackup, restoreBackup, find
+    case add, scan, importFiles, exportBackup, restoreBackup, exportAccounts, mergeVault, find
     case copy, advance, edit, togglePin, showQR, copySetupLink, copySetupKey, delete
     case moveToFolder(String), newFolder, removeFromFolder
     case addTag(String), newTag, removeTag(String)
@@ -12,7 +12,8 @@ enum VaultAction: Equatable {
 
     var targetsAccounts: Bool {
         switch self {
-        case .add, .scan, .importFiles, .exportBackup, .restoreBackup, .find, .emptyTrash, .sortAutomatically:
+        case .add, .scan, .importFiles, .exportBackup, .restoreBackup, .exportAccounts, .mergeVault, .find,
+             .emptyTrash, .sortAutomatically:
             return false
         default: return true
         }
@@ -28,6 +29,7 @@ struct VaultMenuContext {
     var trashCount: Int
     var reorderable: Bool
     var hasManualOrder: Bool
+    var hasAccounts: Bool
     var perform: (VaultAction) -> Void
 }
 
@@ -66,7 +68,9 @@ struct AccountMenuState: Equatable {
     var pinTitle: String { pins ? "Pin" : "Unpin" }
     var pinSymbol: String { pins ? "star" : "star.slash" }
     var canAdvance: Bool { single?.type == .hotp }
+    var offersCopy: Bool { single.map { RowCode($0).hasCode } ?? true }
     var ids: Set<String> { Set(targets.map(\.id)) }
+    var exportIDs: Set<String> { targets.count > 1 && !inTrash ? ids : [] }
 
     var sharedFolder: String? {
         let folders = Set(targets.map(\.folder))
@@ -111,9 +115,11 @@ struct AccountActionsMenu: View {
     }
 
     @ViewBuilder private var liveItems: some View {
-        Button("Copy Code", systemImage: "doc.on.doc") { perform(.copy) }
-            .keyboardShortcut(inMenuBar ? KeyboardShortcut("c") : nil)
-            .disabled(state.single == nil)
+        if state.offersCopy {
+            Button("Copy Code", systemImage: "doc.on.doc") { perform(.copy) }
+                .keyboardShortcut(inMenuBar ? KeyboardShortcut("c") : nil)
+                .disabled(state.single == nil)
+        }
         if inMenuBar || state.canAdvance {
             Button("Advance Counter", systemImage: "forward") { perform(.advance) }
                 .disabled(!state.canAdvance)
@@ -209,6 +215,10 @@ struct VaultCommands: Commands {
                 .keyboardShortcut("e", modifiers: [.command, .shift])
                 .disabled(menu == nil)
             Button("Restore from Backup…") { menu?.perform(.restoreBackup) }
+                .disabled(menu == nil)
+            Button("Export Accounts…") { menu?.perform(.exportAccounts) }
+                .disabled(!(menu?.hasAccounts ?? false))
+            Button("Merge with Vault File…") { menu?.perform(.mergeVault) }
                 .disabled(menu == nil)
             Divider()
             Button("Lock Vault") { model.lock(reason: .manual) }

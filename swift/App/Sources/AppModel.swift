@@ -24,6 +24,7 @@ final class AppModel: ObservableObject {
     @Published private(set) var trashedAccounts: [Account] = []
     /// Distinct non-empty folder names; derived on account changes, not per render tick.
     @Published private(set) var folders: [String] = []
+    @Published private(set) var hasUnrecognizedAccount = false
     @Published var errorMessage: String?
     /// Transient feedback in the main window's capsule.
     enum Notice: Equatable {
@@ -116,6 +117,8 @@ final class AppModel: ObservableObject {
         if trashed != trashedAccounts { trashedAccounts = trashed }
         let f = Array(Set(live.map(\.folder).filter { !$0.isEmpty })).sorted()
         if f != folders { folders = f }
+        let blocked = UnknownTypeGuard.blocksChanges(vaultAccounts)
+        if blocked != hasUnrecognizedAccount { hasUnrecognizedAccount = blocked }
         codeCache.removeAll(keepingCapacity: true)
     }
 

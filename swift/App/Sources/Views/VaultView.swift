@@ -66,6 +66,9 @@ struct VaultView: View {
     @State private var editAccount: Account?
     @State private var exportingBackup = false
     @State private var restoringBackup = false
+    @State private var exportingAccounts = false
+    @State private var exportIDs: Set<String> = []
+    @State private var mergingVault = false
     @State private var prompt: TextPrompt?
     @State private var pickedImport: [URL] = []
     @State private var promptText = ""
@@ -125,19 +128,20 @@ struct VaultView: View {
 
     private var isPresenting: Bool {
         showingAdd || qrAccount != nil || editAccount != nil || exportingBackup || restoringBackup || prompt != nil
-            || linkPrefill != nil || folderRemoval != nil || purge != nil
+            || linkPrefill != nil || folderRemoval != nil || purge != nil || exportingAccounts || mergingVault
     }
 
     private var menuContext: VaultMenuContext {
         VaultMenuContext(selected: selectedAccounts, folders: folders, tags: model.allTags, scope: currentScope,
                          searchFocused: searchFocused, trashCount: model.trashedAccounts.count,
-                         reorderable: reorderable, hasManualOrder: model.hasManualOrder) { action in
+                         reorderable: reorderable, hasManualOrder: model.hasManualOrder,
+                         hasAccounts: !model.accounts.isEmpty) { action in
             perform(action, targets: selectedAccounts)
         }
     }
 
     var body: some View {
-        backupSheets
+        transferSheets
             .focusedSceneValue(\.vaultMenu, isPresenting ? nil : menuContext)
     }
 
@@ -156,7 +160,7 @@ struct VaultView: View {
 
     @ToolbarContentBuilder private var detailToolbar: some ToolbarContent {
         ToolbarItem(placement: .primaryAction) {
-            Button { showingAdd = true } label: { Image(systemName: "plus") }
+            Button { perform(.add, targets: []) } label: { Image(systemName: "plus") }
                 .help("Add account")
                 .accessibilityLabel("Add account")
         }
@@ -231,9 +235,17 @@ struct VaultView: View {
             .sheet(isPresented: $restoringBackup) { RestoreBackupView() }
     }
 
+    private var transferSheets: some View {
+        backupSheets
+            .sheet(isPresented: $exportingAccounts) {
+                ExportAccountsView(selectedIDs: exportIDs).environmentObject(model)
+            }
+            .sheet(isPresented: $mergingVault) { MergeVaultView().environmentObject(model) }
+    }
+
     private var acceptsDroppedFiles: Bool {
         !showingAdd && qrAccount == nil && editAccount == nil && prompt == nil
-            && linkPrefill == nil && folderRemoval == nil && purge == nil
+            && linkPrefill == nil && folderRemoval == nil && purge == nil && !exportingAccounts && !mergingVault
     }
 
     private var promptPresented: Binding<Bool> {
@@ -458,6 +470,7 @@ struct VaultView: View {
     @ViewBuilder private var detailScaffold: some View {
         VStack(spacing: 0) {
             if scopeHasAccounts { searchHeader }
+            if model.hasUnrecognizedAccount { unknownTypeLine }
             if showsFilterBar && !model.vaultAccounts.isEmpty { compactFilterBar }
             if inTrash && scopeHasAccounts { trashHeader }
             detailContent
@@ -518,6 +531,15 @@ struct VaultView: View {
         .padding(.horizontal, 14).padding(.top, 12).padding(.bottom, 4)
     }
 
+    private var unknownTypeLine: some View {
+        HStack {
+            ErrorLine(UserMessage.unknownTypeBlocksChanges)
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, compact ? 16 : 22).padding(.top, 6).padding(.bottom, 2)
+        .accessibilityIdentifier("UnknownTypeLine")
+    }
+
     private var trashHeader: some View {
         HStack {
             Spacer()
@@ -552,7 +574,7 @@ struct VaultView: View {
 
     @ViewBuilder private var detailContent: some View {
         if !inTrash && model.accounts.isEmpty {
-            EmptyState(add: { showingAdd = true },
+            EmptyState(add: { perform(.add, targets: []) },
                        openExisting: model.isExternalVault ? nil : {
                            if let e = model.openExistingVault() { model.present(.failure(e)) }
                        })
@@ -666,6 +688,7 @@ struct VaultView: View {
     private func presentPendingLink() {
         guard let link = model.pendingLink, !isPresenting else { return }
         model.pendingLink = nil
+        guard model.admitsAccountChange() else { return }
         linkPrefill = link
     }
 
@@ -892,6 +915,7 @@ struct VaultView: View {
     }
 
     private func copy(_ account: Account) {
+        guard RowCode(account).hasCode else { return }
         let now = model.ticker.refresh()
         let nextUntil = CodeTiming.shouldCopyNext(account, at: now) ? CodeTiming.windowEnd(account, at: now) : nil
         guard model.copyCode(account, at: now) != nil else { return }
@@ -903,11 +927,15 @@ struct VaultView: View {
         let ids = Set(targets.map(\.id))
         let single = targets.count == 1 ? targets.first : nil
         switch action {
-        case .add: showingAdd = true
-        case .scan: scanScreen()
-        case .importFiles: pickedImport = model.chooseImportFiles()
+        case .add: if model.admitsAccountChange() { showingAdd = true }
+        case .scan: if model.admitsAccountChange() { scanScreen() }
+        case .importFiles: if model.admitsAccountChange() { pickedImport = model.chooseImportFiles() }
         case .exportBackup: exportingBackup = true
         case .restoreBackup: restoringBackup = true
+        case .exportAccounts:
+            exportIDs = AccountMenuState(targets: targets, inTrash: inTrash).exportIDs
+            exportingAccounts = true
+        case .mergeVault: mergingVault = true
         case .find: searchFocused = true
         case .copy: if let a = single { copy(a) }
         case .advance: if let a = single, a.type == .hotp { activate(a) }

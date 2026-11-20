@@ -77,6 +77,10 @@ extension AppModel {
     func importFiles(_ urls: [URL]) async -> ImportResult {
         guard !urls.isEmpty, importProgress == nil else { return ImportResult() }
         errorMessage = nil
+        if blocksAccountChanges {
+            errorMessage = UserMessage.unknownTypeBlocksChanges
+            return ImportResult(failed: true)
+        }
         let total = urls.count
         importProgress = ImportProgress(done: 0, total: total)
         defer { importProgress = nil }
@@ -109,6 +113,10 @@ extension AppModel {
     @discardableResult
     private func finishImport(accounts: [Account], failures inputFailures: [ImportItemFailure]) -> Int {
         errorMessage = nil
+        if blocksAccountChanges {
+            errorMessage = UserMessage.unknownTypeBlocksChanges
+            return 0
+        }
         let (added, duplicates, mergeFailures) = mergeReporting(accounts)
         if errorMessage != nil { return 0 }   // a hard persist failure, already surfaced
         let summary = ImportSummary(added: added, duplicates: duplicates,

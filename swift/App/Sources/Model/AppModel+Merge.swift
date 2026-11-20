@@ -54,6 +54,13 @@ extension AppModel {
     /// file asks for the Mac's owner first.
     func mergeVault(with source: MergeSource, direction: MergeDirection) async -> MergeRunResult {
         guard !isLocked, dek != nil else { return .failed(Self.mergeClosedText, partial: MergeReport()) }
+        if direction.writesHere, blocksAccountChanges {
+            return .failed(UserMessage.unknownTypeBlocksChanges, partial: MergeReport())
+        }
+        if direction.writesThere, let there = try? source.candidate.envelope.open(dek: source.dek),
+           UnknownTypeGuard.blocksChanges(there) {
+            return .failed(UserMessage.unknownTypeInOtherVault, partial: MergeReport())
+        }
         if direction.writesThere {
             switch await confirmOwner(to: .twoWayMerge) {
             case .passed: break
@@ -187,6 +194,7 @@ extension AppModel {
         case .missingFile?, .unparseable?:
             return UserMessage.text(for: MergeError.unreadable(url))
         default:
+            if UserMessage.isInvalidTypeError(error) { return UserMessage.unknownTypeInOtherVault }
             return UserMessage.text(for: error, context: .save, url: url)
         }
     }

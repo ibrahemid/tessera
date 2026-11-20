@@ -76,6 +76,7 @@ final class ExportVectorTests: XCTestCase {
     }
 }
 
+@MainActor
 final class ExportFormatTests: XCTestCase {
     func testEveryFormatNamesItsCoreFormat() {
         XCTAssertEqual(ExportFormat.allCases.count, Exporters.Format.allCases.count)

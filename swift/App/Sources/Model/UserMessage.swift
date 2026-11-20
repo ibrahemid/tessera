@@ -22,6 +22,8 @@ enum UserMessage {
         if let e = error as? VaultError { return text(for: e, context: context) }
         if let e = error as? VaultWriteError { return text(for: e) }
         if let e = error as? VaultLockError { return text(for: e) }
+        if let t = unknownTypeText(for: error) { return t }
+        if let e = error as? TrashError { return text(for: e) }
         if let e = error as? AccountError { return text(for: e) }
         if let e = error as? Importers.ImporterError { return sentence(e.description) }
         if let e = error as? InputLimitError { return text(for: e) }
