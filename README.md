@@ -204,6 +204,7 @@ The exact rules live in [`spec/vault-format.md`](spec/vault-format.md) and [`spe
 - [`docs/TRANSFER.md`](docs/TRANSFER.md): moving accounts between Tessera and other apps, and merging vaults.
 - [`docs/CLI-JSON.md`](docs/CLI-JSON.md): the `--json` output of each command.
 - [`docs/BUILD.md`](docs/BUILD.md): toolchains, the gate script, tests and releases.
+- [`docs/THREAT-MODEL.md`](docs/THREAT-MODEL.md): what Tessera protects, from whom, the controls and the known limits.
 - [`spec/vault-format.md`](spec/vault-format.md) and [`spec/otpauth.md`](spec/otpauth.md): the vault format and the OTP rules both implementations follow.
 
 ## Repository layout

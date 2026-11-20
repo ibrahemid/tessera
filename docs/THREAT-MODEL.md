@@ -1,0 +1,340 @@
+# Threat model
+
+This document covers the `tess` CLI 1.2.0 on macOS, Linux and Windows, the vault
+format in `spec/`, and the path from the release workflow to an installed
+binary. For the Mac app 1.1.0 it covers the vault format the app reads and
+writes, its import of files and QR images, and its sandbox entitlements. Paths
+are relative to the repository
+root. To report a vulnerability, see [SECURITY.md](../SECURITY.md).
+
+## Assets
+
+| Asset | At rest | In memory and on screen | Elsewhere |
+|-------|---------|-------------------------|-----------|
+| OTP secrets | Raw bytes inside the sealed payload (`spec/vault-format.md` § File, § Canonical JSON) | Decrypted for the length of a command, and while a `tess watch` view is unlocked | Base32 or otpauth only at import and export (`spec/otpauth.md` § base32). Cleartext in the output of `tess export --uri`, `--secret`, `--qr` and `--format` (`go/cmd/tess/cmd_export.go`) and of `tess show --secret`, `--uri` and `--qr` (`go/cmd/tess/cmd_show.go`) |
+| Vault key (DEK) | Only wrapped: by an argon2id key derived from the passphrase, or by a Secure Enclave key on the Mac that made the wrap (`spec/vault-format.md` § Passphrase wrap, § Secure Enclave wrap) | For the length of a command; `tess watch` clears it when the view locks (`go/cmd/tess/cmd_watch.go`) | |
+| Passphrase | Never in the vault file. In the system secret store after `tess vault remember` (`go/internal/secretstore`) | Read from `$TESSERA_PASSPHRASE`, the secret store or a no-echo prompt (`go/cmd/tess/common.go`) | In the environment of any shell that sets `TESSERA_PASSPHRASE`, `TESSERA_NEW_PASSPHRASE` (`tess vault passwd`) or `TESSERA_MERGE_PASSPHRASE` (`tess merge`) (`go/cmd/tess/cmd_vault_rotate.go`, `cmd_merge.go`) |
+| Codes | | Printed to stdout and shown in the `tess watch` view | On the clipboard: `tess code` copies by default on a terminal (`go/cmd/tess/cmd_code.go`) |
+| Account metadata: issuer, account name, folder, tags, note, handle | Inside the sealed payload, with the secrets (`spec/vault-format.md` § Account object) | Printed by `list`, `show`, `code` and `watch` | Handles, with each account's issuer and name, reach shell completion when the vault opens without a prompt (`go/cmd/tess/completion.go`) |
+
+The envelope around the payload is cleartext: the version, each wrap's type,
+KDF parameters, salt and nonce, and the payload's length, which grows with the
+number and size of accounts (`spec/vault-format.md` § File). The vault path is
+the account of the macOS keychain item, part of the Secret Service label and
+its `vault` attribute, part of the kernel keyring key's description and part
+of the Windows Credential Manager target name
+(`go/internal/secretstore/keychain_darwin.go`, `secretservice_linux.go`,
+`keyctl_linux.go`, `wincred_windows.go`).
+
+Copies of the vault, each an envelope that opens with the passphrase it was
+written under:
+
+- `<vault>.bak`, the vault as it was before the last write
+  (`spec/vault-format.md` § Writing the vault).
+- Daily files in `$TESSERA_BACKUP_DIR`, with every wrap except passphrase wraps
+  removed (`spec/vault-format.md` § Automatic backups;
+  `go/internal/store/backup.go`).
+- `tess export --file`, the envelope as it is on disk with all its wraps
+  (`go/cmd/tess/cmd_export.go`).
+
+## Trust boundaries
+
+- **The vault file.** Untrusted input until the payload authenticates
+  (`spec/vault-format.md` § Envelope strictness). `--vault`, `$TESSERA_VAULT`
+  and `$XDG_DATA_HOME`, which Linux and Windows use only when it is an
+  absolute path, choose which file `tess` opens (`go/internal/store/store.go`
+  `Resolve`, `path_darwin.go`, `path_xdg.go`, `path_windows.go`).
+- **System secret stores.** The macOS login keychain through
+  `/usr/bin/security`, the Secret Service or the kernel keyring on Linux, and
+  Windows Credential Manager (`go/internal/secretstore`). Each store decides
+  which processes may read an entry.
+- **The clipboard.** Shared with every process in the user's session, and with
+  clipboard managers and history (`go/internal/clipboard`).
+- **Screen capture.** `tess add --screen` runs an external capture tool and
+  reads the image it writes (`go/internal/screenshot`, `go/cmd/tess/screen.go`).
+- **The terminal and child processes.** Output, scrollback and command lines
+  belong to the terminal and the shell. `tess` starts clipboard tools,
+  `security` on macOS, capture tools and its own clipboard-clear process
+  (`go/internal/procenv/procenv.go`).
+- **Input.** Files, `otpauth://` and `otpauth-migration://` links, other apps'
+  exports and QR images (`spec/otpauth.md` § Input detection).
+- **Release and install.** The release workflow, the GitHub release,
+  `install.sh`, the Homebrew tap and `go install` (`.github/workflows/release.yml`,
+  `go/.goreleaser.yaml`, `install.sh`).
+
+## Controls
+
+| Area | Control | Where |
+|------|---------|-------|
+| Format | Random 256-bit DEK; XChaCha20-Poly1305 payload with a fresh 24-byte nonce per seal | `spec/vault-format.md` § Load-bearing decision, § File; `go/internal/vault` |
+| Format | argon2id passphrase wrap: 128 MiB, 3 passes, 4 lanes, 16-byte salt by default; a wrap below the default cost is re-wrapped at the default after an unlock and written back when the vault is writable | `spec/vault-format.md` § Passphrase wrap; `go/internal/vault/vault.go` `upgradeWrap`; `go/cmd/tess/common.go` `migrate` |
+| Format | KDF cost checked before any derivation (at most 1 GiB, `m * t` at most about ten times the default); at most 4 passphrase wraps tried per unlock | `spec/vault-format.md` § Passphrase wrap; `go/internal/vault/vault.go` `maxPassphraseAttempts` |
+| Format | Strict envelope parsing: exact-case keys, duplicate keys rejected, canonical base64, 24-byte nonces, 1 to 16 wraps, at most 64 nesting levels | `spec/vault-format.md` § Envelope strictness, § Failure modes |
+| Format | A wrong passphrase and a wrap whose ciphertext or tag is damaged give the same error; a wrap that fails the structure checks is reported as a corrupt vault | `go/internal/vault/vault.go` `ErrWrongPassphrase`, `passphraseCheck` |
+| Format | `tess vault passwd` and `tess vault rekey` rotate the DEK and leave one passphrase wrap, removing every other wrap, then delete `<vault>.bak` and older automatic backups | `spec/vault-format.md` § DEK rotation, § Writing the vault, § Automatic backups; `go/internal/vault/rotate.go`; `go/cmd/tess/vault_write.go` |
+| Passphrase | A new passphrase is valid UTF-8 and at least 8 bytes, and the prompt asks for it twice; `passwd` takes it only from `$TESSERA_NEW_PASSPHRASE` or the prompt | `go/cmd/tess/common.go`; `go/internal/vault/vault.go` |
+| Files | Vault, `.bak`, backup and temporary files are mode 0600, and a vault directory that `tess` creates is 0700 (an existing directory keeps its mode); a write goes to an exclusive temporary file, flushed (`F_FULLFSYNC` on macOS), renamed over the vault, then the directory is flushed | `spec/vault-format.md` § Writing the vault; `go/internal/store/save_nonwindows.go`, `save_unix.go` |
+| Files | Windows: a protected DACL that grants access to the user and SYSTEM only; temporary files created exclusively | `go/internal/store/save_windows.go` |
+| Files | Unix: the lock sidecar is opened without following a symlink and refused unless it is a regular file owned by the user with mode 0600. Windows: refused when it is a symlink, a junction or a directory, with no owner check | `go/internal/store/lock_unix.go`, `lock_windows.go` |
+| Files | A vault path with NUL, CR or LF is refused; a symlinked vault path is resolved once; a vault file over 64 MiB is refused | `go/internal/store/store.go` |
+| Files | Export and QR files are written owner-only through a temporary file, never through a symlink at the destination, and replace an existing file only with `--force` | `go/internal/store/store.go` `WriteSecretFile`, `MkdirPrivate`; `go/cmd/tess/cmd_export.go` |
+| Unlock | Order: `$TESSERA_PASSPHRASE`, the stored passphrase, then a prompt with echo off; when the first two give nothing and there is no terminal, `tess` stops | `go/cmd/tess/common.go` |
+| Unlock | `tess vault remember` stores a passphrase only after it opens the vault; the macOS item is added through `security -i` on stdin, which keeps the passphrase out of the command line; `--for` expires a kernel keyring entry | `go/cmd/tess/cmd_vault.go`; `go/internal/secretstore/keychain_darwin.go`, `keyctl_linux.go` |
+| Unlock | `tess watch` drops the DEK and the accounts after 15 minutes without a key press (`--lock-after`, `$TESSERA_WATCH_LOCK`) | `go/cmd/tess/cmd_watch.go` |
+| Process | Linux: core dumps off and the process not dumpable. Other Unix systems, macOS included: core dumps off. A call that fails is ignored | `go/cmd/tess/harden_linux.go`, `harden_unix.go` |
+| Process | Child processes start without `TESSERA_PASSPHRASE`, `TESSERA_NEW_PASSPHRASE` and `TESSERA_MERGE_PASSPHRASE`, matched by exact name; on Windows, which reads environment names in any case, one set in another case is passed on | `go/internal/procenv/procenv.go`; `go/cmd/tess/clipclear.go` |
+| Process | A secret given as an argument on a terminal prints a warning; `tess add -` reads it from stdin | `go/cmd/tess/input.go` |
+| Clipboard | Codes are written as sensitive: concealed, transient and kept to this Mac on macOS; kept out of clipboard history, cloud clipboard and clipboard monitors on Windows; `wl-copy --sensitive` with wl-clipboard 2.3.0 or later | `go/internal/clipboard/clipboard_darwin.go`, `clipboard_windows.go`, `clipboard_xdg.go`; `go/cmd/tess/cmd_code.go` |
+| Clipboard | On a terminal a copied code is cleared after 30 seconds (`--clear`, `$TESSERA_CLIP_CLEAR`), and only while the clipboard still holds it; the clearing process gets the code's SHA-256 on stdin; a clipboard that cannot be read back is left alone | `go/cmd/tess/clipclear.go` |
+| Screen | A capture goes to a new private directory, under `XDG_RUNTIME_DIR` when that is mode 0700 and owned by the user, removed after the read | `go/internal/screenshot/screenshot.go`; `go/cmd/tess/screen.go` |
+| Input | CLI: text, JSON, CSV and archive input is refused over 64 MiB, and so is a 1PUX `export.data` | `go/cmd/tess/input.go`; `go/internal/importers/binary.go`; `spec/otpauth.md` § Supported image formats |
+| Input | CLI: an image is refused over 40,000,000 pixels or 32 MiB, read from its header before any pixel buffer exists | `spec/otpauth.md` § Supported image formats |
+| Input | C0, C1, DEL, bidirectional controls and BOM are removed from names on input and escaped on display | `spec/otpauth.md` § Text fields |
+| Input | base32 that would decode to a different key is rejected; encrypted exports from other apps are recognized and refused; errors quote at most 16 bytes of input | `spec/otpauth.md` § base32; `go/internal/importers/importers.go`, `common.go`; `go/internal/otpauth/otpauth.go` |
+| Output | `tess show --qr` refuses to write to a pipe without `--force`; `tess export --format` has no such check and writes cleartext to stdout, terminal or not, unless `--out` is given | `go/cmd/tess/cmd_show.go`, `cmd_export.go` |
+| Output | The Apple Passwords CSV leaves out an account whose title or username a spreadsheet would run as a formula, and a note that it would run as one | `spec/otpauth.md` § Export formats |
+| Network | The CLI links no HTTP, TLS, mail or RPC client package for darwin, linux or windows | `scripts/gate.sh` `go-no-network` |
+| App | App sandbox; file access limited to files the user picks and their bookmarks; no network entitlement | `swift/App/Resources/Tessera.entitlements` |
+| Release | Runs on a `vX.Y.Z` tag; actions pinned by commit; read-only default permissions; checkout credentials not kept | `.github/workflows/release.yml` |
+| Release | `CGO_ENABLED=0` builds with `-trimpath` and file times set to the commit; `checksums.txt` signed with keyless cosign; a build provenance attestation for every file it lists | `go/.goreleaser.yaml`; `.github/workflows/release.yml` |
+| Install | HTTPS with TLS 1.2 or later; SHA-256 checked against `checksums.txt`, and no install without a hash tool; with `cosign` on `PATH`, the signature checked against the release workflow and tag, and a release older than 1.2.0, which has no signature, installed only when `TESS_VERSION` names it | `install.sh` `FIRST_SIGNED_VERSION` |
+
+## Attackers
+
+### Someone with a copy of the vault file
+
+This includes `<vault>.bak`, automatic backups and `tess export --file`.
+
+They can:
+
+- Read the cleartext envelope fields listed under Assets.
+- Guess the passphrase offline, paying the argon2id cost the copy records.
+  The CLI requires at least 8 bytes for a new passphrase; past that, the
+  passphrase's strength is the defense.
+- Open the copy with a passphrase that has since been changed. Rotation keeps
+  that old passphrase from opening any later version (`spec/vault-format.md`
+  § DEK rotation).
+- On the Mac that made it, open a vault that carries a Secure Enclave wrap
+  written by app 1.1.0 without any passphrase. That wrap stores the key's
+  `dataRepresentation` in the file, and a process that holds it can ask the
+  Secure Enclave to use the key, silently when the key has no biometric flag
+  (`spec/vault-format.md` § Secure Enclave wrap, legacy form). On any other Mac
+  the wrap is useless.
+
+They cannot:
+
+- Read secrets or account names without the passphrase, or without that Mac
+  for a legacy Secure Enclave wrap.
+- Change the payload without the Poly1305 tag failing.
+- Make an unlock run unbounded work or allocate unbounded memory (the KDF
+  bounds, the parse limits and the 64 MiB file cap under Controls).
+
+### Someone who can write the vault file
+
+They can:
+
+- Replace the vault with an older copy that still opens with the user's
+  passphrase, or pair the current wraps with an older payload sealed under the
+  same DEK. The payload is sealed with no associated data
+  (`go/internal/vault/vault.go`) and the format records no counter, so `tess`
+  cannot tell an older vault from the current one. For an HOTP account this
+  also restores an older counter.
+- Delete the file, accounts or wraps.
+- Change a wrap's KDF parameters within the bounds, which makes each unlock
+  attempt cost up to about ten times the default and then fail as a wrong
+  passphrase (`spec/vault-format.md` § Passphrase wrap).
+
+They cannot add an account, or change a name or a secret, without the DEK.
+
+### Another local user
+
+They cannot:
+
+- Read the vault, its lock, `.bak`, temporary, backup and export files, which
+  are readable by the owner only (Controls, Files).
+- Replace those files in a directory only the owner can write. `tess` creates
+  the vault directory that way; the backup folder in `$TESSERA_BACKUP_DIR` is
+  the user's choice, and `tess` does not create it or check its permissions
+  (`go/internal/store/backup.go`).
+- Have `tess` use a lock sidecar they planted on Unix: one they own, or one
+  that is not a regular file with mode 0600, is refused
+  (`go/internal/store/lock_unix.go`).
+- Read a screen capture, which lands in a private directory
+  (`go/internal/screenshot/screenshot.go`).
+
+They can:
+
+- See a command line while it runs on systems that show other users' process
+  arguments (on Linux through `/proc`, unless it is mounted with `hidepid`). A
+  secret passed as `tess add <secret>` is exposed that way; `tess add -` reads
+  it from stdin (`go/cmd/tess/input.go`).
+- Plant a lock sidecar in a vault directory they can write. On Unix `tess`
+  refuses it, so every command that opens the vault fails until it is removed
+  (`go/cmd/tess/common.go` `openSession`); on Windows the lock has no owner
+  check (`go/internal/store/lock_windows.go`).
+
+### A process running as the same user
+
+This process can do what the user can. In particular, it can:
+
+- Read the stored passphrase. The kernel keyring entry grants read to the
+  user's processes (`go/internal/secretstore/keyctl_linux.go` `keyringPerm`).
+  The macOS keychain item is created by `/usr/bin/security`, whose default
+  access list trusts `/usr/bin/security` itself, so any process that runs
+  `/usr/bin/security find-generic-password` for it gets the passphrase without
+  a prompt (`go/internal/secretstore/keychain_darwin.go`). An unlocked Secret
+  Service collection and Credential Manager release entries to the user's
+  processes.
+- Read `TESSERA_PASSPHRASE`, `TESSERA_NEW_PASSPHRASE` or
+  `TESSERA_MERGE_PASSPHRASE` wherever it is set: a shell or script that
+  exports one passes it to every program it starts.
+- Read the clipboard while a code is on it. The sensitive marks are
+  instructions to clipboard managers and history, which a hostile process
+  ignores.
+- Replace a program `tess` finds on `PATH`: Linux clipboard tools, capture
+  tools and `screencapture` on macOS (`go/internal/clipboard/clipboard.go`,
+  `go/internal/screenshot`), or `tess` itself.
+- Read the terminal and its scrollback, and write the vault file (above).
+- On macOS, attach a debugger to `tess` and read its memory. `tess` turns off
+  core dumps only and does not deny attachment (`go/cmd/tess/harden_unix.go`),
+  so a process macOS allows to debug, through the Developer Tools
+  authorization or a debugger entitlement, can attach.
+- On Windows, read the memory of `tess`, which applies no process hardening
+  there (`go/cmd/tess/harden_other.go`).
+- On Windows, get a passphrase variable set in another case from the programs
+  `tess` starts (Controls, Process).
+
+It cannot:
+
+- On Linux, attach a debugger to `tess` or read its memory and environment
+  through `/proc` without extra privilege, since the process is not dumpable
+  (`go/cmd/tess/harden_linux.go`). The hardening is best effort: `tess` ignores
+  a failed call and runs without it.
+- On Linux and macOS, get a core dump of `tess`, when the call that turns
+  core dumps off succeeds (`go/cmd/tess/harden_linux.go`, `harden_unix.go`).
+- Get the passphrase variables, set by their exact names, from the programs
+  `tess` starts (`go/internal/procenv/procenv.go`).
+
+The other controls against this attacker limit what reaches software that
+follows the rules: codes are marked sensitive and cleared, and `tess watch`
+locks.
+
+### Malicious input files, links and QR images
+
+They cannot:
+
+- Make `tess` read more than 64 MiB of input, or decode an image over the
+  pixel and size caps.
+- Put terminal escapes or bidirectional overrides into names that later print
+  raw (`spec/otpauth.md` § Text fields).
+- Store a secret other than the one encoded through malformed base32
+  (`spec/otpauth.md` § base32).
+- Have an encrypted export read as plaintext
+  (`go/internal/importers/importers.go`).
+- Get more than 16 bytes of their content echoed into an error.
+
+They can:
+
+- Give an account any printable issuer and name, so a link can claim to be
+  for a service it is not. `tess` shows what it adds.
+- Reach a bug in the image decoders: Go `x/image` in the CLI, ImageIO in the
+  app (`spec/otpauth.md` § Supported image formats).
+- Pass a vault file to `tess merge`; it is loaded and opened through the same
+  checks as the user's vault (`go/cmd/tess/cmd_merge.go`).
+- Inside the 64 MiB cap, make `tess` use several GB of memory while parsing
+  and print one error line per invalid input line, with no limit on the count
+  (`go/cmd/tess/input.go`, `go/internal/importers/importers.go`).
+- In the Mac app, have a picked or dropped file read whole before any size
+  check, and an image decoded with no pixel or size check: the app's import
+  does not apply the spec's image limits and applies the 64 MiB limit only
+  after reading the file (`swift/App/Sources/Model/ImportScanner.swift`). App
+  1.1.0 reads and decodes imports the same way and has no 64 MiB limit.
+
+### A tampered download or release
+
+They cannot:
+
+- Get a changed archive or `checksums.txt` past `install.sh` when `cosign` is
+  installed. The SHA-256 or the signature check, which is bound to the release
+  workflow at that tag, fails and nothing is installed (`install.sh`).
+- Get a damaged or swapped archive past `install.sh` without `cosign`: the
+  SHA-256 check fails.
+- Have a release without a signature installed where `cosign` is installed:
+  one numbered 1.2.0 or later is refused, and an older one installs only when
+  the user pins it with `TESS_VERSION` (`install.sh`).
+
+They can:
+
+- Replace a whole release, archives and `checksums.txt` together, for a user
+  without `cosign`. `install.sh` then checks the SHA-256 against the
+  `checksums.txt` from the same source, and prints the `cosign verify-blob`
+  command to run by hand.
+- Serve a release older than 1.2.0, which carries no signature, to a user who
+  pins it with `TESS_VERSION` (`install.sh` `FIRST_SIGNED_VERSION`).
+- Choose the source through `TESS_BASE_URL`, `file://` included, if they can
+  set the environment `install.sh` runs in.
+- Replace a Linux package downloaded on its own: the packages carry no
+  package-manager signature (`go/.goreleaser.yaml`). They are listed in the
+  signed `checksums.txt`, so `cosign verify-blob` on that file followed by a
+  SHA-256 check catches it.
+- Reach Homebrew users if they can change the tap's formula, which is updated
+  by hand (`go/.goreleaser.yaml`). Homebrew checks each archive against the
+  SHA-256 values in the formula and checks no release signature. A changed
+  archive under an unchanged formula fails that SHA-256 check.
+
+`go install` builds from source through the Go module proxy and checksum
+database, outside the release signature. The build provenance attestations
+are checked only by someone who runs `gh attestation verify`; `install.sh` does
+not check them.
+
+### Someone with an unlocked session
+
+Physical access to an unlocked machine is out of scope (SECURITY.md). With the
+CLI, such a person can:
+
+- Run every `tess` command without a prompt when a passphrase is stored or
+  `TESSERA_PASSPHRASE` is set in the shell.
+- Read an unlocked `tess watch` view until it locks.
+- Paste the last copied code until it is cleared, and read anything printed
+  earlier that is still in the terminal's scrollback, including
+  `tess show --secret` output.
+
+When no passphrase is stored or set, they cannot open the vault or read a
+`tess watch` view that has locked. With one, a key press on the locked view
+unlocks it (`go/cmd/tess/cmd_watch.go` `unlockStored`).
+
+## Limits
+
+Out of scope, in line with SECURITY.md:
+
+- Root or administrator access, and a compromised kernel or operating system.
+- Physical access to an unlocked machine.
+- The website.
+
+Known limits:
+
+- **Same-user processes.** A hostile process running as the user can read the
+  stored passphrase, the clipboard and the terminal, as described above. The
+  controls address well-behaved software.
+- **Rollback.** The payload is sealed with no associated data and the format
+  has no version counter, so a writer of the file can restore an older vault
+  that opens with the same passphrase.
+- **Legacy Secure Enclave wraps.** Vaults written by app 1.1.0 carry the Secure
+  Enclave key's `dataRepresentation`, which any process on that Mac holding
+  the file can use, silently when the key has no biometric flag. The spec
+  defines a migration that moves the key into the keychain and rotates the DEK
+  (`spec/vault-format.md` § Secure Enclave wrap); app 1.1.0 predates it. Copies
+  made before a rotation keep the old wrap.
+- **Clipboard marking.** `pbcopy` (the fallback when `osascript` fails),
+  `xclip`, `xsel`, `wl-copy` before 2.3.0 and OSC 52 write codes with no
+  sensitive mark. OSC 52 cannot read the clipboard back, so its copies are
+  never cleared (`go/internal/clipboard/osc52.go`, `go/cmd/tess/clipclear.go`).
+- **Memory.** Commands zero the DEK when they finish, `tess watch` clears it
+  on lock and zeroes the text of its passphrase field when it drops it, and
+  the secret store backends clear their buffers. Other keys, passphrases and
+  secrets stay in process memory until it is reused, and can reach swap.
+- **Windows.** No process hardening; `install.sh` supports macOS and Linux only.
+- **Backups.** Copies a sync provider keeps in its version history stay out of
+  reach of the rotation cleanup (`spec/vault-format.md` § Automatic backups).
+- **App distribution.** The Mac app ships through the Mac App Store, and this
+  repository adds no check to that path.

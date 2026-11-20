@@ -5,7 +5,7 @@
 | Tool | Version | Where it is set |
 |------|---------|-----------------|
 | Go | 1.27.4 | `go/go.mod` (CI's setup-go reads it) |
-| Go in the Linux containers | `golang:1.27` image | `scripts/gate.sh` |
+| Go in the Linux containers | `golang:1.27` image | `test/linux/run.sh` |
 | staticcheck | 2026.2.2 | `.github/workflows/ci.yml` |
 | govulncheck | v1.10.0 | `.github/workflows/ci.yml` |
 | goreleaser | v2.20.2 | `.github/workflows/release.yml`, `scripts/release-check.sh` |
@@ -13,7 +13,7 @@
 | Swift | tools 6.0, language mode 6.0 | `swift/Package.swift`, `swift/project.yml` |
 | Xcode | 26.6 on CI (`macos-26`) | `.github/workflows/ci.yml` |
 | xcodegen | 2.45.4 on CI | `.github/workflows/ci.yml` |
-| Node | 26 | `.github/workflows/ci.yml`, `.github/workflows/site.yml` |
+| Node | 26 on CI; the site needs 22.23.4 or later | `.github/workflows/ci.yml`, `.github/workflows/site.yml`; the `astro` engine range in `site/package-lock.json` |
 
 The app targets macOS 14.0.
 
@@ -36,17 +36,22 @@ exits non-zero when any check failed. It adds `$(go env GOPATH)/bin` to `PATH`.
 
 | Target | Checks | Needs |
 |--------|--------|-------|
-| `go` | build, vet, gofmt, the `gendocs` build tag's vet and tests, `go test -race ./...`, vet and staticcheck for linux and windows, cross builds for linux and windows (amd64, arm64) and darwin/amd64; govulncheck on the built binaries and staticcheck on the host when they are installed | Go, staticcheck |
+| `go` | `go-build`; `go-no-network`: `tess` links none of `net/http`, `net/rpc`, `net/smtp`, `net/mail`, `net/textproto`, `crypto/tls` and `golang.org/x/net` for darwin, linux or windows; vet, gofmt, the `gendocs` build tag's vet and tests, `go test -race ./...`; vet and staticcheck for linux and windows (amd64); cross builds for linux and windows (amd64, arm64) and darwin/amd64. When installed: `go-vuln`, `govulncheck -mode=binary` on darwin, linux and windows arm64 builds, and `go-staticcheck` on the host | Go, staticcheck; govulncheck optional |
 | `swift` | `swift-verify`: the interop verifier against `spec/` and the importer fixtures; `swift-test`: `swift test` | swiftc; full Xcode for `swift test` |
-| `app` | `app-entitlements`: `Tessera.entitlements` and `Tessera-AdHoc.entitlements` differ only by `keychain-access-groups`; `app-build`: Debug build for testing, signed ad hoc with `App/Resources/Tessera-AdHoc.entitlements`, warnings as errors; `app-unit`: the `TesseraAppTests` unit tests | full Xcode, xcodegen |
-| `shell` | shellcheck on every shell script, then `test/install_test.sh` | shellcheck |
-| `site` | `npm run build` in `site/` | Node, `npm ci` in `site/` first |
+| `app` | `app-entitlements`: `keychain-access-groups` in `Tessera.entitlements` is a one-entry array holding `$(AppIdentifierPrefix)$(PRODUCT_BUNDLE_IDENTIFIER)`, and without it the file equals `Tessera-AdHoc.entitlements`; `app-ellipsis`: no Swift string literal in `App/Sources` ends with a letter, digit or space followed by three periods; `app-build`: Debug build for testing, signed ad hoc with `App/Resources/Tessera-AdHoc.entitlements`, warnings as errors; `app-unit`: the `TesseraAppTests` unit tests, 60 seconds per test by default and 120 at most; `app-release-build`: a Release build, signed ad hoc, warnings as errors; `app-release-symbols`: the Release binary holds none of the test doubles `InMemoryKeyItemStore`, `SoftwareEnclaveKey` and `UITestOwnerAuthenticator` | full Xcode, xcodegen |
+| `shell` | shellcheck on `install.sh`, `test/install_test.sh`, `scripts/gate.sh`, `scripts/release-check.sh`, `test/linux/run.sh`, `test/linux/digest.sh`, `test/linux/fake-slurp` and `integrations/alfred/build.sh`, then `test/install_test.sh` | shellcheck |
+| `site` | `site-test`: `node --test scripts/release-model.test.mjs`; `site-build`: `npm run build`; `site-dist`: `scripts/check-dist.mjs` on `dist/`, which checks one `h1` per page, a meta description of at most 160 characters, that root-relative links and anchors resolve, and that each `og:image` exists | Node 22.23.4 or later, `npm ci` in `site/` first |
 | `integrations` | Raycast build, eslint, prettier, tsc and vitest; Alfred tests, plist lint and build; both launchers' tests against a real `tess` and a scratch vault, which fail when any test is skipped | Node, Go; runs `npm ci` in `integrations/raycast` when `node_modules` is missing |
 | `release` | `scripts/release-check.sh` (below) | Docker, a `vX.Y.Z` tag |
-| `linux` | `go vet` and `go test` in the `golang:1.27` container, then `test/linux/run.sh` (below) | Docker |
+| `linux` | `linux-test`: `test/linux/run.sh --go-test`, `go vet` and `go test` in the `golang:1.27` container; then `test/linux/run.sh` with every suite (below), against the release check's packages when `.status/gate/release/tree-a/go/dist` exists | Docker |
 
 The Go tests run with `XDG_DATA_HOME` set to `.status/gate/xdg` and
 `TESSERA_VAULT` empty, so they never reach a real vault.
+
+`app-unit` passes when tests are skipped or log expected failures, and the
+gate then prints `note  app-unit skipped N tests` or
+`note  app-unit logged N expected failure lines`. With `GATE_STRICT=1` each of
+those lines is a `FAIL` and the gate exits non-zero.
 
 ### App build output
 
@@ -57,6 +62,11 @@ digits of the SHA-1 of the checkout path; `GATE_DD_DIR` overrides it.
 hosted test opens its object files, and that never returns under a
 privacy-protected folder such as `~/Desktop`. The xcodebuild output is
 in `.status/gate/xcodebuild.log` and `.status/gate/xcodebuild-unit.log`.
+
+`app-release-build` builds into the same path with `-release` appended and
+logs to `.status/gate/xcodebuild-release.log`. It sets the bundle id to
+`com.ibrahemid.tessera.dev`, builds only the active architecture, and the gate
+never launches it.
 
 The Debug app has the bundle id `com.ibrahemid.tessera.dev`; Release is
 `com.ibrahemid.tessera`. A Debug build launched as `Tessera --shoot [outdir]`
@@ -99,10 +109,33 @@ Set `DEVELOPMENT_TEAM` in the target's signing settings to build signed. See
 `test/linux/run.sh [suite...]` builds static `tess` binaries and Go test
 binaries into `.status/gate/linux/bin/<arch>`, then runs each suite in each
 distro's container: `debian`, `ubuntu`, `fedora`, `alpine` and `arch`
-(`GATE_LINUX_DISTROS` picks a subset). Containers run with `--network none` and
-stop after 600 seconds. Every suite runs as uid 1000 except `package`, which
-runs as root. Arch always runs as amd64. Logs go to
+(`GATE_LINUX_DISTROS` picks a subset). The Docker server's architecture,
+amd64 or arm64, sets the architecture of the binaries and images; Arch always
+runs as amd64. Suite containers run with `--rm --init --network none` and the
+checkout mounted read-only at `/src`. Every suite runs as uid 1000 except
+`package`, which runs as root; `keyctl` runs with seccomp unconfined and the
+two Wayland suites with `SYS_NICE`. Logs go to
 `.status/gate/linux/<distro>-<suite>.log`.
+
+Every Docker step after the daemon check has a time bound, so an engine that
+hangs fails the step:
+
+| Step | Bound | On failure |
+|------|-------|------------|
+| Docker check | none | `FAIL  docker: the daemon is not reachable` or `FAIL  docker: unsupported server architecture <arch>`; the run stops |
+| Binary build, per architecture | none | `FAIL  build <arch>`; the run stops |
+| Image build, per distro | 1200 s | `FAIL  <distro> image`, with `timed out after 1200s` when the bound ends it; that distro's suites are skipped |
+| Mount check, once, in the first image (`golang:1.27` for `--go-test`); pulling the image counts against the bound | 120 s | `FAIL  mount: container ... did not start with ... mounted within 120s`, or `FAIL  mount: ... is not readable inside a container, exit N`; the engine cannot serve the checkout, and the run stops |
+| Suite | 600 s inside the container, 660 s outside | `FAIL  <distro> <suite>: <reason>`, where the reason is the suite's last `FAIL:` line, `timed out after 600s` or `exit N` |
+| `--go-test` | 1800 s | `FAIL: timed out after 1800s`, or the `go vet` or `go test` failure |
+
+`test/linux/digest.sh` prints one SHA-256 over file names and contents: `tree`
+covers `go`, `spec` and `test/linux` without `go/dist`, and `dir` covers one
+directory. The runner takes the digests on the host, and each container
+recomputes them for the tree, the binaries and, in `package`, the packages;
+`--go-test` compares the tree. A mismatch fails with
+`<path> in the container differs from the host`: the files changed during the
+run, or the container engine serves stale files.
 
 | Suite | Checks |
 |-------|--------|
@@ -120,10 +153,14 @@ runs as root. Arch always runs as amd64. Logs go to
 
 `package` reads packages from `go/dist` (`GATE_LINUX_DIST` overrides it; the
 `linux` gate target points it at the release check's output when that exists)
-and is skipped when there are none. It installs them with `dpkg -i`,
-`dnf install --nogpgcheck` (or `rpm -i --nosignature`),
-`apk add --allow-untrusted` and `pacman -U`, since the packages carry no
-package-manager signature.
+and prints a `skip` line when there are none. Each distro needs exactly one
+package of its format for its architecture. The suite installs it offline with
+`apk add --no-network --allow-untrusted`, `pacman -U`, `dpkg -i`, or
+`dnf install --nogpgcheck --disablerepo='*'` (`rpm -i --nosignature` without
+dnf), since the packages carry no package-manager signature. It checks that
+`tess --version` runs, that the binary, the bash, zsh and fish completions, the
+man page and the license are installed, and that the man page is valid gzip,
+then removes the package and checks that those files are gone.
 
 ## The install script test
 
@@ -134,14 +171,38 @@ needs no network.
 ## The release check
 
 `scripts/release-check.sh` needs Docker and a `vX.Y.Z` tag reachable from
-`HEAD`. It clones the checkout twice under `.status/gate/release/` (copying
-uncommitted changes), then:
+`HEAD`. It clones the checkout into `.status/gate/release/tree-a` and
+`.status/gate/release/second-tree-b`, copying modified and untracked files
+from the working tree, and runs goreleaser v2.20.2, pinned by digest, and an
+inspection image built from alpine 3.24.4, pinned by digest, with dpkg, rpm,
+tar, zstd and unzip from the alpine repositories. Then:
 
-1. `goreleaser-check`: `goreleaser check` in the pinned goreleaser image.
+1. `goreleaser-check`: `goreleaser check`.
 2. `snapshot-a`, `snapshot-b`: a snapshot release in each tree, unsigned and unpublished.
 3. `reproducible`: the two `checksums.txt` files are identical.
-4. `dist-files`: four `.tar.gz`, two `.zip`, two of each Linux package and one `checksums.txt`.
-5. `inspect-image`, then `contents-archive`, `contents-deb`, `contents-rpm`, `contents-apk` and `contents-archlinux`: the files inside each archive and package.
+4. `dist-files`: four `.tar.gz`, two `.zip`, two of each Linux package and one `checksums.txt` that lists exactly those files; the only other files allowed at the top of `dist` are `artifacts.json`, `metadata.json` and `config.yaml`, and directories are not checked.
+5. `inspect-image`, then `contents-archive`, `contents-deb`, `contents-rpm`, `contents-apk` and `contents-archlinux`. Archives hold only `tess` or `tess.exe`, the linux binary for the Docker server's architecture prints the version, and `checksums.txt` verifies. Packages hold the expected files, `/usr/bin/tess` at 0755 and the rest at 0644, under the name `tessera`; deb, rpm and Arch packages suggest wl-clipboard, xclip, xsel, grim and slurp, and the deb man page carries the version. No `.tar.gz` or package entry, and no rpm or Arch package build time, is later than the commit; `.zip` entry times are not checked.
+
+Steps 1 and 2 and `inspect-image` stop the script when they fail; the other
+checks report and the script continues.
+
+## Continuous integration
+
+`.github/workflows/ci.yml` runs on pushes to `main` and on pull requests.
+Every job except `windows` prints the gate logs when it fails.
+
+| Job | Runs |
+|-----|------|
+| `go` | `go mod verify`, then `scripts/gate.sh go` with staticcheck and govulncheck installed, then vet and staticcheck for darwin |
+| `linux-integration` | `test/linux/run.sh` |
+| `release-check` | `scripts/release-check.sh`, then the `static` and `package` suites against its packages, failing when a package format is missing |
+| `windows` | build, vet and tests on `windows-2025` (with `-race`) and `windows-11-arm`; the Credential Manager and clipboard tests run under `TESSERA_WINCRED_TEST=1` and `TESSERA_WINCLIP_TEST=1` and fail the job when skipped; then a CLI smoke test |
+| `macos` | `scripts/gate.sh swift app` |
+| `integrations` | `scripts/gate.sh integrations` |
+| `shell` | `scripts/gate.sh shell` |
+
+`.github/workflows/site.yml` runs for changes under `site/`: `npm ci`, the
+release model test, `npm run build` and `scripts/check-dist.mjs`.
 
 ## Releases
 
