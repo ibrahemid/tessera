@@ -69,4 +69,53 @@ final class NoticeTests: XCTestCase {
         action.perform()
         XCTAssertTrue(ran)
     }
+
+    func testDismissClosesOnlyTheNoticeStillShowing() {
+        let model = AppModel(demo: .populated)
+        model.present(.info("Copied GitHub"))
+        model.dismissNotice(.info("Copied Steam"))
+        XCTAssertEqual(model.notice, .info("Copied GitHub"))
+        model.dismissNotice(.info("Copied GitHub"))
+        XCTAssertNil(model.notice)
+    }
+
+    func testDismissingAnUndoableNoticeShowsTheWaitingOne() {
+        let model = AppModel(demo: .populated)
+        model.present(undoable)
+        model.present(.failure("Backup failed"), source: .background)
+        model.dismissNotice(undoable)
+        XCTAssertEqual(model.notice, .failure("Backup failed"))
+    }
+
+    func testUndoableNoticesStayLongest() {
+        XCTAssertEqual(undoable.lifetime, .seconds(8))
+        XCTAssertGreaterThan(AppModel.Notice.failure("x").lifetime, AppModel.Notice.info("x").lifetime)
+        XCTAssertLessThan(AppModel.Notice.failure("x").lifetime, undoable.lifetime)
+    }
+
+    func testOfferUndoRegistersWithTheUndoManagerUnderItsName() {
+        let model = AppModel(demo: .populated)
+        let undo = UndoManager()
+        undo.groupsByEvent = false
+        var runs = 0
+        undo.beginUndoGrouping()
+        model.offerUndo("Moved GitHub to the Trash", actionName: "Move to Trash", undoManager: undo) { runs += 1 }
+        undo.endUndoGrouping()
+        XCTAssertEqual(undo.undoActionName, "Move to Trash")
+        guard case .undoable(let text, let action)? = model.notice else { return XCTFail("no undoable notice") }
+        XCTAssertEqual(text, "Moved GitHub to the Trash")
+        action.perform()
+        action.perform()
+        XCTAssertEqual(runs, 1)
+        XCTAssertFalse(undo.canUndo)
+    }
+
+    func testOfferUndoWithoutAnUndoManagerStillOffersTheNotice() {
+        let model = AppModel(demo: .populated)
+        var runs = 0
+        let ticket = model.offerUndo("Removed the Work folder", actionName: "Remove Folder", undoManager: nil) { runs += 1 }
+        if case .undoable(_, let action)? = model.notice { action.perform() }
+        XCTAssertEqual(runs, 1)
+        XCTAssertTrue(ticket.isSpent)
+    }
 }

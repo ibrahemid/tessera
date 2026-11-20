@@ -52,6 +52,8 @@ extension Screenshots {
             Shot(screen: "vault", variant: "lastsecondsnarrow", size: narrowSize, chrome: .window, compact: true,
                  setUp: { $0.ticker.freeze(at: lastSeconds) },
                  view: vault(VaultPreset(selected: ["3"]))),
+            Shot(screen: "vault", variant: "manualorder", size: mainSize, chrome: .window,
+                 setUp: applyManualOrder, view: vault(VaultPreset(selected: ["5"]))),
             Shot(screen: "notice", variant: "longscrolled", size: mainSize, chrome: .window,
                  setUp: { m in
                      addAccounts(m)
@@ -86,6 +88,13 @@ extension Screenshots {
                 .tint(Palette.accent)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             )
+        }
+    }
+
+    private static func applyManualOrder(_ model: AppModel) {
+        let positions = ["2": 1, "1": 2, "7": 3, "5": 4, "4": 5, "3": 6, "6": 7]
+        for i in model.vaultAccounts.indices {
+            model.vaultAccounts[i].order = positions[model.vaultAccounts[i].id] ?? 0
         }
     }
 

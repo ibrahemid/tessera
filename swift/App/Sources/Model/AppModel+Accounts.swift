@@ -48,31 +48,62 @@ extension AppModel {
         }
     }
 
-    /// Remove accounts that duplicate another (same type, issuer, account, secret),
-    /// keeping the first. Returns the number removed.
-    func removeDuplicates() throws -> Int {
-        let removed = accounts.count - VaultChange.droppingDuplicates(accounts).count
-        guard removed > 0 else { return 0 }
-        try stage { $0 = VaultChange.droppingDuplicates($0) }
-        return removed
+    /// Moves live accounts that duplicate another (same type, issuer, account,
+    /// secret) to the Trash, keeping the first, and offers Undo. Only accounts
+    /// that are still later copies when the change is saved move. Returns the
+    /// number moved.
+    func removeDuplicates(undoManager: UndoManager? = nil) throws -> Int {
+        let redundant = duplicatesToRemove
+        guard !redundant.isEmpty else { return 0 }
+        let confirmed = Set(redundant.map(\.id)), stamp = Int64(Date().timeIntervalSince1970)
+        try stage { accounts in
+            let still = DuplicateScan.redundant(in: Account.live(accounts), key: DuplicateKeys.key).map(\.id)
+            VaultEdit.trash(confirmed.intersection(still), at: stamp, in: &accounts)
+        }
+        offerTrashUndo(UserMessage.movedDuplicatesToTrash(redundant.count), names: redundant.map(\.displayName),
+                       stamps: confirmed.stamped(stamp), undoManager: undoManager)
+        return redundant.count
     }
 
-    /// Persisted manual reordering of the account list (the payload array order).
-    func move(inSection ids: [String], fromOffsets: IndexSet, toOffset: Int) {
-        let next = VaultList.reorder(accounts, section: ids, fromOffsets: fromOffsets, toOffset: toOffset)
-        guard next.map(\.id) != accounts.map(\.id) else { return }
-        mutate { $0 = VaultList.reorder($0, section: ids, fromOffsets: fromOffsets, toOffset: toOffset) }
+    /// Saves a list drag of `ids` to `toOffset` inside the section showing `section`.
+    func move(_ ids: [String], toOffset: Int, section: [String]) {
+        reorder { ManualOrder.move(ids, toOffset: toOffset, section: section, in: &$0) }
+    }
+
+    /// Moves the live accounts among `ids` `delta` steps within their group.
+    func move(_ ids: Set<String>, by delta: Int) {
+        reorder { ManualOrder.move(ids, by: delta, in: &$0) }
+    }
+
+    var hasManualOrder: Bool { accounts.contains { $0.order > 0 } }
+
+    /// Clears the manual order of every live account and offers Undo, which
+    /// puts back the positions of accounts that have not been placed since.
+    func sortAutomatically(undoManager: UndoManager? = nil) {
+        var cleared = vaultAccounts
+        let previous = ManualOrder.clear(in: &cleared)
+        guard !previous.isEmpty, mutate({ _ = ManualOrder.clear(in: &$0) }) else { return }
+        offerUndo(UserMessage.clearedManualOrder, actionName: UserMessage.sortAutomaticallyUndoName,
+                  undoManager: undoManager) { [weak self] in
+            self?.stageReporting({ accounts in
+                let before = accounts
+                ManualOrder.reapply(previous, in: &accounts)
+                if accounts == before { throw TrashError.undoOrderStale }
+            }, done: UserMessage.restoredManualOrder)
+        }
+    }
+
+    private func reorder(_ change: @escaping @Sendable (inout [Account]) -> Void) {
+        var next = vaultAccounts
+        change(&next)
+        guard next != vaultAccounts else { return }
+        mutate { change(&$0) }
     }
 
     /// The cleartext otpauth:// URI for an account (for QR export / move to phone).
     func otpauthURI(for account: Account) -> String { OTPAuth.format(account) }
 
     func dedupeKey(_ a: Account) -> Merge.ContentKey { DuplicateKeys.key(a) }
-
-    func remove(_ account: Account) {
-        let id = account.id
-        mutate { $0.removeAll { $0.id == id } }
-    }
 
     func togglePin(_ account: Account) {
         setPinned(!account.pinned, ids: [account.id])
@@ -120,10 +151,26 @@ extension AppModel {
         }
     }
 
-    func removeFolder(_ name: String) {
-        bulkEdit { VaultEdit.removeFolder(name, in: &$0, at: $1) } notice: { _ in
-            "Removed the \(name) folder"
+    /// Takes every account out of the folder and offers Undo, which puts the
+    /// folder back on the accounts no one changed since.
+    func removeFolder(_ name: String, undoManager: UndoManager? = nil) {
+        let stamp = Int64(Date().timeIntervalSince1970)
+        let ids = Set(vaultAccounts.filter { $0.folder == name }.map(\.id))
+        guard !name.isEmpty, !ids.isEmpty,
+              mutate({ VaultEdit.removeFolder(name, in: &$0, at: stamp) }) else { return }
+        offerUndo(UserMessage.removedFolder(name), actionName: UserMessage.removeFolderUndoName,
+                  undoManager: undoManager) { [weak self] in
+            self?.undoRemoveFolder(name, ids: ids, removedAt: stamp)
         }
+    }
+
+    private func undoRemoveFolder(_ name: String, ids: Set<String>, removedAt: Int64) {
+        let stamp = Int64(Date().timeIntervalSince1970)
+        stageReporting({ accounts in
+            if VaultEdit.restoreFolder(name, ids: ids, removedAt: removedAt, in: &accounts, at: stamp) == 0 {
+                throw TrashError.undoFolderStale(name)
+            }
+        }, done: UserMessage.restoredFolder(name))
     }
 
     var allTags: [String] { VaultList.tags(in: accounts) }
@@ -131,7 +178,7 @@ extension AppModel {
     private func bulkEdit(_ change: @escaping @Sendable (inout [Account], Int64) -> Int,
                           notice text: (Int) -> String) {
         let stamp = Int64(Date().timeIntervalSince1970)
-        var probe = accounts
+        var probe = vaultAccounts
         let changed = change(&probe, stamp)
         guard changed > 0, mutate({ _ = change(&$0, stamp) }) else { return }
         present(.info(text(changed)))

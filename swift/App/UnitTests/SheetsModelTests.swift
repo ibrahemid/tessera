@@ -48,16 +48,16 @@ final class SheetsDuplicateScanTests: XCTestCase {
 
     func testConfirmationNamesSingleAccount() {
         let c = DuplicateScan.confirmation(for: [account("3", "GitHub", "octocat")])
-        XCTAssertEqual(c.title, "Remove 1 duplicate account?")
-        XCTAssertEqual(c.action, "Remove duplicate")
-        XCTAssertTrue(c.message.hasPrefix("Removes the later copy of GitHub (octocat)."))
+        XCTAssertEqual(c.title, "Move 1 duplicate account to the Trash?")
+        XCTAssertEqual(c.action, "Move to Trash")
+        XCTAssertEqual(c.message, "Moves the later copy of GitHub (octocat) to the Trash. The first copy of each stays.")
     }
 
     func testConfirmationCountsAccountsBeyondTheList() {
         let removed = (1...6).map { account("\($0)", "Issuer\($0)", "") }
         let c = DuplicateScan.confirmation(for: removed)
-        XCTAssertEqual(c.title, "Remove 6 duplicate accounts?")
-        XCTAssertEqual(c.action, "Remove 6 duplicates")
+        XCTAssertEqual(c.title, "Move 6 duplicate accounts to the Trash?")
+        XCTAssertEqual(c.action, "Move to Trash")
         XCTAssertTrue(c.message.contains("Issuer4"))
         XCTAssertFalse(c.message.contains("Issuer5"))
         XCTAssertTrue(c.message.contains("2 more"))

@@ -84,7 +84,7 @@ final class FeaturesTagTests: XCTestCase {
     ]
 
     func testTagScopeShowsOnlyTaggedAccounts() {
-        XCTAssertEqual(VaultFixture.ids(VaultList.visible(accounts, scope: .tag("work"), query: "")), ["1", "2"])
+        XCTAssertEqual(VaultFixture.ids(VaultList.visible(accounts, scope: .tag("work"), query: "")), ["2", "1"])
         XCTAssertEqual(VaultFixture.ids(VaultList.visible(accounts, scope: .tag("dev"), query: "")), ["1"])
         XCTAssertEqual(VaultFixture.ids(VaultList.visible(accounts, scope: .tag("work"), query: "aws")), ["2"])
         XCTAssertTrue(VaultList.visible(accounts, scope: .tag("none"), query: "").isEmpty)

@@ -166,3 +166,215 @@ final class TrashEditTests: XCTestCase {
         XCTAssertEqual(accounts.count, 3)
     }
 }
+
+@MainActor
+final class TrashModelTests: XCTestCase {
+    private func seeded(_ rig: ModelRig, _ accounts: [Account] = TrashFixture.vault()) async throws -> AppModel {
+        let model = try await rig.openedModel()
+        let seeded = accounts
+        try model.stage { $0 = seeded }
+        await model.settlePendingCommits()
+        return model
+    }
+
+    private func grouped(_ undo: UndoManager, _ body: () throws -> Void) rethrows {
+        undo.beginUndoGrouping()
+        defer { undo.endUndoGrouping() }
+        try body()
+    }
+
+    private func manualUndo() -> UndoManager {
+        let undo = UndoManager()
+        undo.groupsByEvent = false
+        return undo
+    }
+
+    private func undoAction(_ model: AppModel) -> NoticeAction? {
+        if case .undoable(_, let action)? = model.notice { return action }
+        return nil
+    }
+
+    private func figma() -> Account {
+        VaultFixture.account("d", issuer: "Figma", account: "me", handle: "fi", updatedAt: 1)
+    }
+
+    func testTrashMovesEveryLiveTargetAndRegistersUndo() async throws {
+        let rig = try makeModelRig()
+        let model = try await seeded(rig, TrashFixture.vault() + [figma()])
+        let undo = manualUndo()
+        grouped(undo) { model.trash(["a", "d", "b"], undoManager: undo) }
+        await model.settlePendingCommits()
+        XCTAssertTrue(model.accounts.isEmpty)
+        XCTAssertEqual(TrashFixture.byID(model.vaultAccounts)["b"]?.deletedAt, TrashFixture.acmeTrashedAt)
+        guard case .undoable(let text, let action)? = model.notice else { return XCTFail("no undoable notice") }
+        XCTAssertEqual(text, "Moved 2 accounts to the Trash")
+        XCTAssertEqual(action.title, "Undo")
+        XCTAssertTrue(undo.canUndo)
+        XCTAssertEqual(undo.undoActionName, "Move to Trash")
+        let reopened = try await rig.openedModel()
+        XCTAssertEqual(Set(VaultFixture.ids(reopened.trashedAccounts)), ["a", "b", "c", "d"])
+    }
+
+    func testUndoFromTheNoticeRestoresAndSpendsTheUndoManagerEntry() async throws {
+        let rig = try makeModelRig()
+        let model = try await seeded(rig)
+        let undo = manualUndo()
+        grouped(undo) { model.trash(["a"], undoManager: undo) }
+        await model.settlePendingCommits()
+        undoAction(model)?.perform()
+        await model.settlePendingCommits()
+        XCTAssertEqual(VaultFixture.ids(model.accounts), ["a"])
+        XCTAssertEqual(model.notice, .info("Restored GitHub"))
+        XCTAssertFalse(undo.canUndo)
+        let reopened = try await rig.openedModel()
+        XCTAssertEqual(VaultFixture.ids(reopened.accounts), ["a"])
+    }
+
+    func testUndoFromTheUndoManagerRestoresOnce() async throws {
+        let rig = try makeModelRig()
+        let model = try await seeded(rig)
+        let undo = manualUndo()
+        grouped(undo) { model.trash(["a"], undoManager: undo) }
+        await model.settlePendingCommits()
+        let action = undoAction(model)
+        undo.undo()
+        await model.settlePendingCommits()
+        XCTAssertEqual(VaultFixture.ids(model.accounts), ["a"])
+        model.clearNotice()
+        action?.perform()
+        XCTAssertNil(model.notice)
+        XCTAssertEqual(VaultFixture.ids(model.accounts), ["a"])
+    }
+
+    func testUndoLeavesAnAccountTrashedAgainByAnotherWriter() async throws {
+        let rig = try makeModelRig()
+        let model = try await seeded(rig)
+        model.trash(["a"])
+        await model.settlePendingCommits()
+        let other = try await rig.openedModel()
+        try other.stage { accounts in
+            VaultEdit.restore(["a"], at: 5, in: &accounts)
+            VaultEdit.trash(["a"], at: 42, in: &accounts)
+        }
+        await other.settlePendingCommits()
+        undoAction(model)?.perform()
+        await model.settlePendingCommits()
+        await HostedKeys.waitUntil("the stale undo to be reported") {
+            model.notice == .failure("Couldn’t restore GitHub: it changed after the delete.")
+        }
+        XCTAssertEqual(TrashFixture.byID(model.vaultAccounts)["a"]?.deletedAt, 42)
+    }
+
+    func testRestoreBringsTrashedTargetsBack() async throws {
+        let rig = try makeModelRig()
+        let model = try await seeded(rig)
+        model.restore(["b", "c", "a"])
+        await model.settlePendingCommits()
+        XCTAssertEqual(Set(VaultFixture.ids(model.accounts)), ["a", "b", "c"])
+        XCTAssertEqual(model.notice, .info("Restored 2 accounts"))
+    }
+
+    func testDeletePermanentlyRemovesOnlyTheSnapshot() async throws {
+        let rig = try makeModelRig()
+        let model = try await seeded(rig)
+        let snapshot = model.trashedAccounts.filter { $0.id == "b" }
+        model.deletePermanently(snapshot)
+        await model.settlePendingCommits()
+        XCTAssertEqual(VaultFixture.ids(model.vaultAccounts), ["a", "c"])
+        XCTAssertEqual(model.notice, .info("Deleted Acme permanently"))
+        let reopened = try await rig.openedModel()
+        XCTAssertEqual(VaultFixture.ids(reopened.vaultAccounts), ["a", "c"])
+    }
+
+    func testEmptyTrashDeletesNothingWhenAnAccountChangedElsewhere() async throws {
+        let rig = try makeModelRig()
+        let model = try await seeded(rig)
+        let snapshot = model.trashedAccounts
+        let other = try await rig.openedModel()
+        try other.stage { VaultEdit.restore(["c"], at: 7, in: &$0) }
+        await other.settlePendingCommits()
+        model.emptyTrash(snapshot)
+        await model.settlePendingCommits()
+        await HostedKeys.waitUntil("the changed account to be reported") {
+            model.notice == .failure("Nothing was deleted: 1 account changed after you confirmed.")
+        }
+        XCTAssertEqual(Set(VaultFixture.ids(model.vaultAccounts)), ["a", "b", "c"])
+        XCTAssertEqual(Set(VaultFixture.ids(model.accounts)), ["a", "c"])
+    }
+
+    func testEmptyTrashDeletesEveryTrashedAccount() async throws {
+        let rig = try makeModelRig()
+        let model = try await seeded(rig)
+        model.emptyTrash(model.trashedAccounts)
+        await model.settlePendingCommits()
+        XCTAssertEqual(VaultFixture.ids(model.vaultAccounts), ["a"])
+        XCTAssertEqual(model.notice, .info("Emptied the Trash"))
+    }
+
+    func testRemoveDuplicatesMovesLiveLaterCopiesOnly() async throws {
+        let rig = try makeModelRig()
+        let dropbox = VaultFixture.account("e", issuer: "Dropbox", account: "me", handle: "dr2", updatedAt: 1)
+        let github = VaultFixture.account("f", issuer: "GitHub", account: "me", handle: "gi2", updatedAt: 1)
+        let model = try await seeded(rig, TrashFixture.vault() + [dropbox, github])
+        let undo = manualUndo()
+        var moved = 0
+        try grouped(undo) { moved = try model.removeDuplicates(undoManager: undo) }
+        await model.settlePendingCommits()
+        XCTAssertEqual(moved, 1)
+        XCTAssertEqual(VaultFixture.ids(model.accounts), ["a", "e"])
+        XCTAssertTrue(TrashFixture.byID(model.vaultAccounts)["f"]?.isTrashed == true)
+        XCTAssertEqual(model.notice.map(text), "Moved 1 duplicate to the Trash")
+        undo.undo()
+        await model.settlePendingCommits()
+        XCTAssertEqual(VaultFixture.ids(model.accounts), ["a", "e", "f"])
+    }
+
+    func testRemoveFolderOffersUndoThatPutsTheFolderBack() async throws {
+        let rig = try makeModelRig()
+        var accounts = TrashFixture.vault() + [figma()]
+        accounts[0].folder = "Work"
+        accounts[3].folder = "Work"
+        let model = try await seeded(rig, accounts)
+        model.removeFolder("Work")
+        await model.settlePendingCommits()
+        XCTAssertTrue(model.folders.isEmpty)
+        XCTAssertEqual(model.notice.map(text), "Removed the Work folder")
+        undoAction(model)?.perform()
+        await model.settlePendingCommits()
+        XCTAssertEqual(model.folders, ["Work"])
+        XCTAssertEqual(model.notice, .info("Restored the Work folder"))
+    }
+
+    func testFolderUndoReportsMembersChangedElsewhere() async throws {
+        let rig = try makeModelRig()
+        var accounts = TrashFixture.vault()
+        accounts[0].folder = "Work"
+        let model = try await seeded(rig, accounts)
+        model.removeFolder("Work")
+        await model.settlePendingCommits()
+        let other = try await rig.openedModel()
+        try other.stage { VaultEdit.setPinned(true, ids: ["a"], in: &$0, at: 9) }
+        await other.settlePendingCommits()
+        undoAction(model)?.perform()
+        await model.settlePendingCommits()
+        await HostedKeys.waitUntil("the stale folder undo to be reported") {
+            model.notice == .failure("Couldn’t restore the Work folder: its accounts changed after the removal.")
+        }
+        XCTAssertTrue(model.folders.isEmpty)
+    }
+
+    private func text(_ notice: AppModel.Notice) -> String {
+        switch notice {
+        case .info(let t), .failure(let t), .undoable(let t, _): return t
+        }
+    }
+}
+
+@MainActor
+final class TrashMessageTests: XCTestCase {
+    func testConfirmationsNameTheCount() {
+        XCTAssertEqual(UserMessage.deletePermanentlyConfirmation(["GitHub"]).title, "Delete GitHub permanently?")
+        XCTAssertEqual(UserMessage.emptyTrashConfirmation(["GitHub", "Acme", "Dropbox"]).message,
+                       "Deletes 3 accounts permanently. You can’t undo this.")
+    }
+}

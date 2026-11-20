@@ -76,7 +76,7 @@ final class FeaturesQuickAccessListTests: XCTestCase {
     func testVisibleAccountsFollowTheQuery() {
         let accounts = [VaultFixture.account("1", issuer: "GitHub"), VaultFixture.account("2", issuer: "AWS")]
         var list = QuickAccessList()
-        XCTAssertEqual(VaultFixture.ids(list.visible(accounts)), ["1", "2"])
+        XCTAssertEqual(VaultFixture.ids(list.visible(accounts)), ["2", "1"])
         list.query = "git"
         XCTAssertEqual(VaultFixture.ids(list.visible(accounts)), ["1"])
     }

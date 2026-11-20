@@ -7,12 +7,27 @@ enum VaultAction: Equatable {
     case copy, advance, edit, togglePin, showQR, copySetupLink, copySetupKey, delete
     case moveToFolder(String), newFolder, removeFromFolder
     case addTag(String), newTag, removeTag(String)
+    case restore, deletePermanently, emptyTrash
+    case moveUp, moveDown, sortAutomatically
+
+    var targetsAccounts: Bool {
+        switch self {
+        case .add, .scan, .importFiles, .exportBackup, .restoreBackup, .find, .emptyTrash, .sortAutomatically:
+            return false
+        default: return true
+        }
+    }
 }
 
 struct VaultMenuContext {
     var selected: [Account]
     var folders: [String]
     var tags: [String]
+    var scope: VaultScope
+    var searchFocused: Bool
+    var trashCount: Int
+    var reorderable: Bool
+    var hasManualOrder: Bool
     var perform: (VaultAction) -> Void
 }
 
@@ -29,9 +44,24 @@ extension FocusedValues {
 
 struct AccountMenuState: Equatable {
     let targets: [Account]
+    var inTrash = false
+    var searchFocused = false
+    var canReorder = false
 
     var single: Account? { targets.count == 1 ? targets.first : nil }
     var isEmpty: Bool { targets.isEmpty }
+    /// Delete and Delete Permanently… leave Command-Delete to the search field while it has focus.
+    var canDelete: Bool { !isEmpty && !searchFocused }
+    var canMove: Bool { canReorder && !isEmpty && !inTrash }
+
+    /// The Trash offers only Restore and Delete Permanently…; live lists offer neither.
+    func offers(_ action: VaultAction) -> Bool {
+        guard action.targetsAccounts else { return true }
+        switch action {
+        case .restore, .deletePermanently: return inTrash
+        default: return !inTrash
+        }
+    }
     var pins: Bool { targets.isEmpty || targets.contains { !$0.pinned } }
     var pinTitle: String { pins ? "Pin" : "Unpin" }
     var pinSymbol: String { pins ? "star" : "star.slash" }
@@ -64,7 +94,23 @@ struct AccountActionsMenu: View {
     var inMenuBar = false
     let perform: (VaultAction) -> Void
 
+    private var deleteShortcut: KeyboardShortcut? {
+        inMenuBar ? KeyboardShortcut(.delete, modifiers: .command) : nil
+    }
+
     var body: some View {
+        if state.inTrash { trashItems } else { liveItems }
+    }
+
+    @ViewBuilder private var trashItems: some View {
+        Button("Restore", systemImage: "arrow.up.bin") { perform(.restore) }
+            .disabled(state.isEmpty)
+        Button("Delete Permanently…", systemImage: "xmark.bin", role: .destructive) { perform(.deletePermanently) }
+            .keyboardShortcut(deleteShortcut)
+            .disabled(!state.canDelete)
+    }
+
+    @ViewBuilder private var liveItems: some View {
         Button("Copy Code", systemImage: "doc.on.doc") { perform(.copy) }
             .keyboardShortcut(inMenuBar ? KeyboardShortcut("c") : nil)
             .disabled(state.single == nil)
@@ -123,9 +169,19 @@ struct AccountActionsMenu: View {
             Label("Remove Tag", systemImage: "tag.slash")
         }
         .disabled(state.removableTags.isEmpty)
+        if inMenuBar {
+            Divider()
+            Button("Move Up", systemImage: "arrow.up") { perform(.moveUp) }
+                .keyboardShortcut(.upArrow, modifiers: [.command, .option])
+                .disabled(!state.canMove)
+            Button("Move Down", systemImage: "arrow.down") { perform(.moveDown) }
+                .keyboardShortcut(.downArrow, modifiers: [.command, .option])
+                .disabled(!state.canMove)
+        }
         Divider()
         Button("Delete", systemImage: "trash", role: .destructive) { perform(.delete) }
-            .disabled(state.single == nil)
+            .keyboardShortcut(deleteShortcut)
+            .disabled(!state.canDelete)
     }
 }
 
@@ -173,12 +229,23 @@ struct VaultCommands: Commands {
             Toggle("Hide Codes", isOn: $hideCodes)
                 .keyboardShortcut("h", modifiers: [.command, .shift])
             Divider()
+            Button("Sort Automatically") { menu?.perform(.sortAutomatically) }
+                .disabled(!(menu?.hasManualOrder ?? false))
+            Divider()
         }
         CommandMenu("Account") {
-            AccountActionsMenu(state: AccountMenuState(targets: menu?.selected ?? []),
+            AccountActionsMenu(state: AccountMenuState(targets: menu?.selected ?? [],
+                                                       inTrash: menu?.scope == .trash,
+                                                       searchFocused: menu?.searchFocused ?? false,
+                                                       canReorder: menu?.reorderable ?? false),
                                folders: menu?.folders ?? [],
                                tags: menu?.tags ?? [],
                                inMenuBar: true) { menu?.perform($0) }
+            if menu?.scope == .trash {
+                Divider()
+                Button("Empty Trash…") { menu?.perform(.emptyTrash) }
+                    .disabled((menu?.trashCount ?? 0) == 0)
+            }
         }
         CommandGroup(replacing: .help) {
             Button("Tessera Help") {

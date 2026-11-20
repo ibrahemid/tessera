@@ -68,6 +68,27 @@ final class VaultBulkTests: XCTestCase {
         XCTAssertEqual(VaultEdit.removeFolder("", in: &accounts, at: stamp), 0)
     }
 
+    func testRestoreFolderSkipsMembersChangedSinceTheRemoval() {
+        var accounts = sample()
+        accounts.append(VaultFixture.account("d", folder: "Home", updatedAt: 1))
+        VaultEdit.removeFolder("Home", in: &accounts, at: stamp)
+        accounts[3].updatedAt = stamp + 5
+        XCTAssertEqual(VaultEdit.restoreFolder("Home", ids: ["b", "d", "c"], removedAt: stamp, in: &accounts,
+                                               at: stamp + 9), 1)
+        XCTAssertEqual(byID(accounts)["b"]?.folder, "Home")
+        XCTAssertEqual(byID(accounts)["b"]?.updatedAt, stamp + 9)
+        XCTAssertEqual(byID(accounts)["d"]?.folder, "")
+        XCTAssertEqual(byID(accounts)["c"]?.folder, "")
+    }
+
+    func testRestoreFolderLeavesAccountsMovedToAnotherFolder() {
+        var accounts = sample()
+        VaultEdit.removeFolder("Home", in: &accounts, at: stamp)
+        VaultEdit.setFolder("Work", ids: ["b"], in: &accounts, at: stamp)
+        XCTAssertEqual(VaultEdit.restoreFolder("Home", ids: ["b"], removedAt: stamp, in: &accounts, at: stamp + 1), 0)
+        XCTAssertEqual(byID(accounts)["b"]?.folder, "Work")
+    }
+
     func testNormalizedTag() {
         XCTAssertEqual(VaultEdit.normalizedTag("##work "), "work")
         XCTAssertEqual(VaultEdit.normalizedTag("two words"), "two words")
@@ -103,6 +124,20 @@ final class VaultBulkTests: XCTestCase {
         XCTAssertNil(state.single)
         XCTAssertFalse(state.hasTagOnAll("dev"))
         XCTAssertTrue(state.removableTags.isEmpty)
+        XCTAssertFalse(state.canDelete)
+    }
+
+    func testDeleteActsOnEveryTarget() {
+        let state = AccountMenuState(targets: sample())
+        XCTAssertTrue(state.offers(.delete))
+        XCTAssertTrue(state.canDelete)
+        XCTAssertEqual(state.ids, ["a", "b", "c"])
+    }
+
+    func testDeleteIsDisabledWhileSearchHasFocus() {
+        let state = AccountMenuState(targets: sample(), searchFocused: true)
+        XCTAssertFalse(state.canDelete)
+        XCTAssertTrue(state.offers(.delete))
     }
 }
 
@@ -124,6 +159,26 @@ final class VaultBulkModelTests: XCTestCase {
         XCTAssertNil(model.notice)
         model.renameFolder("Nope", to: "Other")
         XCTAssertNil(model.notice)
+    }
+
+    func testBulkDeleteMovesEverySelectedAccountToTheTrash() async throws {
+        let rig = try makeModelRig()
+        let model = try await rig.openedModel()
+        let seeded = [VaultFixture.account("a", issuer: "GitHub", updatedAt: 1),
+                      VaultFixture.account("b", issuer: "Acme", updatedAt: 1),
+                      VaultFixture.account("c", issuer: "Zoom", updatedAt: 1)]
+        try model.stage { $0 = seeded }
+        await model.settlePendingCommits()
+        let order = VaultFixture.ids(model.accounts)
+        var selection = VaultSelection()
+        selection.toggle("a", in: order)
+        selection.toggle("c", in: order)
+        model.trash(Set(selection.targets(clicked: "c", in: order)), undoManager: nil)
+        await model.settlePendingCommits()
+        XCTAssertEqual(VaultFixture.ids(model.accounts), ["b"])
+        XCTAssertEqual(Set(VaultFixture.ids(model.trashedAccounts)), ["a", "c"])
+        guard case .undoable(let text, _)? = model.notice else { return XCTFail("expected an undoable notice") }
+        XCTAssertEqual(text, "Moved 2 accounts to the Trash")
     }
 
     func testAllTagsReadsTheVault() {

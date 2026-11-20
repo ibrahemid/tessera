@@ -12,3 +12,22 @@ enum TrashOrder {
         }.map(\.element)
     }
 }
+
+enum TrashDate {
+    /// The row label for an account trashed at `deletedAt`: relative for the
+    /// last week, a date before that.
+    static func label(deletedAt: Int64, now: Date, locale: Locale = .current, timeZone: TimeZone = .current) -> String {
+        let deleted = Date(timeIntervalSince1970: TimeInterval(deletedAt))
+        let elapsed = now.timeIntervalSince(deleted)
+        if elapsed < 60 { return "Deleted just now" }
+        if elapsed < 7 * 86_400 {
+            let relative = RelativeDateTimeFormatter()
+            relative.dateTimeStyle = .named
+            relative.unitsStyle = .full
+            relative.locale = locale
+            return "Deleted \(relative.localizedString(for: deleted, relativeTo: now))"
+        }
+        let style = Date.FormatStyle(date: .abbreviated, time: .omitted, locale: locale, timeZone: timeZone)
+        return "Deleted \(deleted.formatted(style))"
+    }
+}
