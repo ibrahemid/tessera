@@ -54,7 +54,7 @@ TOTP defaults; --issuer also replaces the issuer of an otpauth URI.
 		RunE: func(cmd *cobra.Command, args []string) error {
 			issuer, acct, folder = account.CleanText(issuer), account.CleanText(acct), account.CleanText(folder)
 			var accts []account.Account
-			var problems []importProblem
+			var problems problemList
 			var err error
 			fromArgument := false
 			switch {
@@ -106,10 +106,12 @@ TOTP defaults; --issuer also replaces the issuer of an otpauth URI.
 				accts[i].Folder = folder
 			}
 			merged := mergeAccountsDetailed(s, accts)
-			problems = append(problems, merged.failed...)
+			for _, p := range merged.failed {
+				problems.add(p)
+			}
 			if len(merged.added) == 0 {
 				printSkipped(cmd, merged.skipped)
-				if len(merged.skipped) > 0 && len(problems) == 0 {
+				if len(merged.skipped) > 0 && problems.count() == 0 {
 					return nil
 				}
 				printProblems(cmd, problems)
@@ -218,7 +220,7 @@ func printSkipped(cmd *cobra.Command, labels []string) {
 // directly. A setup key applies the manual override flags. Items that fail come
 // back as problems alongside the ones that parsed, never as a silent drop
 // (spec/otpauth.md § partial-failure semantics).
-func addFromArg(arg, issuer, acct, algorithm string, digits, period int) ([]account.Account, []importProblem, error) {
+func addFromArg(arg, issuer, acct, algorithm string, digits, period int) ([]account.Account, problemList, error) {
 	if arg == "-" {
 		return addFromStdin()
 	}
@@ -228,37 +230,35 @@ func addFromArg(arg, issuer, acct, algorithm string, digits, period int) ([]acco
 		}
 		data, err := readFileCapped(arg)
 		if err != nil {
-			return nil, nil, err
+			return nil, problemList{}, err
 		}
-		accts, errs := detect.ParseText(string(data))
-		return accts, itemProblems(arg, errs), nil
+		return parseItems(arg, string(data))
 	}
 	return addFromText(arg, "input", issuer, acct, algorithm, digits, period)
 }
 
 // addFromText classifies and parses text that is not a file: an otpauth or
 // migration URI, a setup key, or a pasted export.
-func addFromText(text, source, issuer, acct, algorithm string, digits, period int) ([]account.Account, []importProblem, error) {
+func addFromText(text, source, issuer, acct, algorithm string, digits, period int) ([]account.Account, problemList, error) {
 	switch detect.Classify(text) {
 	case detect.OTPAuth:
 		a, err := parseOTPAuth(text, issuer)
 		if err != nil {
-			return nil, nil, err
+			return nil, problemList{}, err
 		}
-		return []account.Account{a}, nil, nil
+		return []account.Account{a}, problemList{}, nil
 	case detect.Migration:
 		accts, err := migration.Parse(text)
-		return accts, nil, err
+		return accts, problemList{}, err
 	case detect.SetupKey:
-		return []account.Account{setupKeyAccount(text, issuer, acct, algorithm, digits, period)}, nil, nil
+		return []account.Account{setupKeyAccount(text, issuer, acct, algorithm, digits, period)}, problemList{}, nil
 	case detect.ExportJSON, detect.ExportCSV, detect.ExportBinary:
 		// An export pasted as an argument rather than handed over as a file: a
 		// CSV export starts with its header line, a .1pux or an encrypted
 		// Stratum backup with its magic bytes.
-		accts, errs := detect.ParseText(text)
-		return accts, itemProblems(source, errs), nil
+		return parseItems(source, text)
 	default:
-		return nil, nil, fmt.Errorf("unrecognized input (expected an otpauth URI, setup key, or file path)")
+		return nil, problemList{}, fmt.Errorf("unrecognized input (expected an otpauth URI, setup key, or file path)")
 	}
 }
 
@@ -287,50 +287,31 @@ var stdinReader io.Reader = os.Stdin
 
 // addFromStdin parses everything on stdin, so tess can sit at the end of a
 // pipeline that produces otpauth URIs or an export file.
-func addFromStdin() ([]account.Account, []importProblem, error) {
+func addFromStdin() ([]account.Account, problemList, error) {
 	data, err := readCapped(stdinReader, "stdin")
 	if err != nil {
-		return nil, nil, err
+		return nil, problemList{}, err
 	}
-	accts, errs := detect.ParseText(string(data))
-	return accts, itemProblems("stdin", errs), nil
+	return parseItems("stdin", string(data))
 }
 
 // addFromImage decodes every QR code in an image and parses each payload.
-func addFromImage(path string) ([]account.Account, []importProblem, error) {
+func addFromImage(path string) ([]account.Account, problemList, error) {
 	payloads, err := qr.DecodeFileAll(path)
 	if err != nil {
-		return nil, nil, err
+		return nil, problemList{}, err
 	}
-	var out []account.Account
-	var problems []importProblem
-	for i, payload := range payloads {
-		src := path
-		if len(payloads) > 1 {
-			src = fmt.Sprintf("%s (QR %d)", path, i+1)
-		}
-		accts, errs := detect.ParseText(payload)
-		out = append(out, accts...)
-		problems = append(problems, itemProblems(src, errs)...)
-	}
+	out, problems := parseQRPayloads(payloads, qrSource(path, len(payloads)), true)
 	return out, problems, nil
 }
 
-// itemProblems converts per-item parse failures into the reporting shape shared
-// with `tess import`, tagging each with its source and line.
-func itemProblems(source string, errs []detect.ItemError) []importProblem {
-	if len(errs) == 0 {
-		return nil
-	}
-	out := make([]importProblem, 0, len(errs))
-	for _, e := range errs {
-		src := source
-		if e.Line > 0 {
-			src = fmt.Sprintf("%s line %d", source, e.Line)
-		}
-		out = append(out, importProblem{src, userMessage(e.Err)})
-	}
-	return out
+// parseItems parses text into accounts and the problems shared with `tess
+// import`, tagging each problem with its source and line.
+func parseItems(source, text string) ([]account.Account, problemList, error) {
+	accts, errs, omitted := detect.ParseText(text)
+	var problems problemList
+	problems.addItems(source, true, errs, omitted)
+	return accts, problems, nil
 }
 
 // setupKeyAccount builds a TOTP account from a bare base32 setup key, applying

@@ -12,6 +12,9 @@ extension Importers {
         let noteCol: Int
         var pinCol: Int?
         var tagsCol: Int?
+
+        /// The number of leading fields a row's columns read.
+        var width: Int { max(titleCol, userCol, otpCol, noteCol, pinCol ?? 0, tagsCol ?? 0) + 1 }
     }
 
     /// Maps an exact header line to its format. Apple publishes no schema for
@@ -41,38 +44,48 @@ extension Importers {
         return csvHeaders.first { $0.header.elementsEqual(line) }?.format
     }
 
-    static func parseCSV<D: Collection>(_ data: D, _ format: CSVFormat) throws -> [Account] where D.Element == UInt8 {
-        var reader = GoCSVReader(Array(trimBOM(data)))
-        let rows: [[String]]
-        do { rows = try reader.readAll() }
-        catch { throw ImporterError.malformed(.invalidCSV, "\(format.name) csv: \(message(error))") }
-        var out: [Account] = []
-        out.reserveCapacity(rows.count)
-        for (i, row) in rows.enumerated() {
-            if i == 0 || format.otpCol >= row.count { continue }
-            let title = format.titleCol < row.count ? row[format.titleCol] : ""
-            let user = format.userCol < row.count ? row[format.userCol] : ""
+    static func parseCSV<D: Collection>(_ data: D, _ format: CSVFormat, limit: Int) throws -> [Account] where D.Element == UInt8 {
+        let body = trimBOM(data)
+        var reader = GoCSVReader(body)
+        var out = AccountList(limit: limit, count: body.reduce(0) { $1 == 0x0A ? $0 + 1 : $0 })
+        // A malformed record anywhere fails the whole file before any row error.
+        var rowError: ImporterError?
+        var i = -1
+        while true {
+            let record: (fields: [String], count: Int)?
+            do { record = try reader.read(width: format.width) }
+            catch { throw ImporterError.malformed(.invalidCSV, "\(format.name) csv: \(message(error))") }
+            guard let (row, count) = record else { break }
+            i += 1
+            if i == 0 || rowError != nil || format.otpCol >= count { continue }
+            let title = format.titleCol < count ? row[format.titleCol] : ""
+            let user = format.userCol < count ? row[format.userCol] : ""
             let parsed: Account?
             do { parsed = try parseOTPValue(row[format.otpCol], title, user) }
-            catch { throw entryError("\(format.name) row \(i + 1): ", error) }
+            catch {
+                rowError = entryError("\(format.name) row \(i + 1): ", error)
+                continue
+            }
             guard var a = parsed else { continue }
-            if format.noteCol < row.count { a.note = TextClean.note(row[format.noteCol]) }
-            if let c = format.pinCol, c < row.count {
+            if format.noteCol < count { a.note = TextClean.note(row[format.noteCol]) }
+            if let c = format.pinCol, c < count {
                 a.pinned = GoText.equalFold(GoText.trimSpace(row[c]), ascii: "true")
             }
-            if let c = format.tagsCol, c < row.count {
+            if let c = format.tagsCol, c < count {
                 let parts = row[c].utf8.split(separator: 0x3B, omittingEmptySubsequences: false)
-                a.tags = cleanTags(parts.map { String(decoding: $0, as: UTF8.self) })
+                a.tags = cleanTags(parts.lazy.map { String(decoding: $0, as: UTF8.self) })
             }
-            out.append(a)
+            do { try out.add(a) } catch { rowError = error }
         }
-        return out
+        if let rowError { throw rowError }
+        return out.accounts
     }
 }
 
 /// Go `encoding/csv.Reader` with its default settings (comma delimiter, no
 /// comment character, strict quotes, a variable number of fields), reading
-/// an in-memory buffer. Records, positions and error text are Go's.
+/// an in-memory buffer. Records, positions and error text are Go's; a record
+/// keeps only its leading fields.
 struct GoCSVReader {
     struct ParseError: Error, CustomStringConvertible {
         let startLine: Int
@@ -91,12 +104,13 @@ struct GoCSVReader {
         }
     }
 
-    private let data: [UInt8]
-    private var offset = 0
+    private let data: ArraySlice<UInt8>
+    private var offset: Int
     private var numLine = 0
 
-    init(_ data: [UInt8]) {
+    init(_ data: ArraySlice<UInt8>) {
         self.data = data
+        offset = data.startIndex
     }
 
     private static func lengthNL(_ b: ArraySlice<UInt8>) -> Int {
@@ -107,14 +121,14 @@ struct GoCSVReader {
     /// when nothing was left to read.
     private mutating func readLine() -> (line: ArraySlice<UInt8>, eof: Bool) {
         numLine += 1
-        guard offset < data.count else { return ([], true) }
+        guard offset < data.endIndex else { return ([], true) }
         var line: [UInt8]
         if let nl = data[offset...].firstIndex(of: 0x0A) {
             line = Array(data[offset...nl])
             offset = nl + 1
         } else {
             line = Array(data[offset...])
-            offset = data.count
+            offset = data.endIndex
             if line.last == 0x0D { line.removeLast() }
         }
         let n = line.count
@@ -125,8 +139,9 @@ struct GoCSVReader {
         return (line[...], false)
     }
 
-    /// The next record's fields as raw bytes, or nil at the end of input.
-    private mutating func readRecord() throws -> [[UInt8]]? {
+    /// Go `Reader.Read`: the next record's first `width` fields and its number
+    /// of fields, or nil at the end of input.
+    mutating func read(width: Int) throws -> (fields: [String], count: Int)? {
         var line: ArraySlice<UInt8> = []
         var eof = false
         while true {
@@ -137,7 +152,8 @@ struct GoCSVReader {
         if eof { return nil }
 
         let recLine = numLine
-        var fields: [[UInt8]] = []
+        var fields: [String] = []
+        var count = 0
         var field: [UInt8] = []
         var posLine = numLine
         var posCol = 1
@@ -149,7 +165,8 @@ struct GoCSVReader {
                     throw ParseError(startLine: recLine, line: numLine,
                                      column: posCol + (j - value.startIndex), reason: ParseError.bareQuote)
                 }
-                fields.append(Array(value))
+                if count < width { fields.append(GoText.string(value)) }
+                count += 1
                 guard let i = comma else { break parseField }
                 posCol += i - line.startIndex + 1
                 line = line[(i + 1)...]
@@ -158,29 +175,32 @@ struct GoCSVReader {
             line = line.dropFirst()
             posCol += 1
             field = []
+            let keep = count < width
             while true {
                 if let i = line.firstIndex(of: 0x22) {
-                    field.append(contentsOf: line[..<i])
+                    if keep { field.append(contentsOf: line[..<i]) }
                     posCol += i - line.startIndex + 1
                     line = line[(i + 1)...]
                     if line.first == 0x22 {
-                        field.append(0x22)
+                        if keep { field.append(0x22) }
                         line = line.dropFirst()
                         posCol += 1
                     } else if line.first == 0x2C {
                         line = line.dropFirst()
                         posCol += 1
-                        fields.append(field)
+                        if keep { fields.append(GoText.string(field)) }
+                        count += 1
                         continue parseField
                     } else if Self.lengthNL(line) == line.count {
-                        fields.append(field)
+                        if keep { fields.append(GoText.string(field)) }
+                        count += 1
                         break parseField
                     } else {
                         throw ParseError(startLine: recLine, line: numLine, column: posCol - 1,
                                          reason: ParseError.quote)
                     }
                 } else if !line.isEmpty {
-                    field.append(contentsOf: line)
+                    if keep { field.append(contentsOf: line) }
                     posCol += line.count
                     (line, _) = readLine()
                     if !line.isEmpty {
@@ -192,15 +212,6 @@ struct GoCSVReader {
                 }
             }
         }
-        return fields
-    }
-
-    /// Go `Reader.ReadAll`: every record, or the first parse error.
-    mutating func readAll() throws -> [[String]] {
-        var records: [[String]] = []
-        while let record = try readRecord() {
-            records.append(record.map { GoText.string($0) })
-        }
-        return records
+        return (fields, count)
     }
 }

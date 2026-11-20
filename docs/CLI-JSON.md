@@ -105,10 +105,11 @@ For `hotp`, `code` is the code at the stored counter. `tess code <query> --next 
 
 | Field | Type | Presence | Meaning |
 |---|---|---|---|
-| `items` | array of import items | always | one per account read, then one per item that could not be read |
+| `items` | array of import items | always | one per account read, then one per item that could not be read, up to 100 of those |
 | `added` | integer | always | |
 | `skipped` | integer | always | |
 | `failed` | integer | always | |
+| `unlisted` | integer | some items that could not be read are not in `items` | how many of them |
 
 Import item:
 
@@ -122,6 +123,8 @@ Import item:
 | `type` | string | an account was read | |
 | `source` | string | the input could not be read as an account | the file, line or QR code it came from |
 | `reason` | string | `skipped` and `failed` | why |
+
+An input that yields more than 100000 accounts adds none of them: its only item is `failed`, with the reason `input has more than 100000 accounts`.
 
 The exit status is non-zero when nothing was added and an item failed. A run where every account was already in the vault exits 0.
 

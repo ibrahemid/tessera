@@ -1,0 +1,1 @@
+{"services":[{"name":"A","secret":"JBSWY3DPEHPK3PXP"},{"name":"B","secret":"GEZDGNBVGY3TQOJQ","otp":{"digits":8}}],"groups":[],"services":[{"name":"C"}],"services":[{"otp":{"account":"c1"}},{"name":"D"}]}

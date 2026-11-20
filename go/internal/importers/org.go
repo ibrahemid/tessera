@@ -3,6 +3,7 @@ package importers
 import (
 	"bytes"
 	"encoding/json"
+	"iter"
 	"strings"
 
 	"github.com/ibrahemid/tessera/go/internal/account"
@@ -12,11 +13,23 @@ func rawString(raw json.RawMessage) (string, bool) {
 	if len(raw) == 0 || raw[0] != '"' {
 		return "", false
 	}
+	if len(raw) >= 2 && raw[len(raw)-1] == '"' && isPlainASCII(raw[1:len(raw)-1]) {
+		return string(raw[1 : len(raw)-1]), true
+	}
 	var s string
 	if json.Unmarshal(raw, &s) != nil {
 		return "", false
 	}
 	return s, true
+}
+
+func isPlainASCII(b []byte) bool {
+	for _, c := range b {
+		if c < 0x20 || c >= 0x80 || c == '\\' || c == '"' {
+			return false
+		}
+	}
+	return true
 }
 
 func rawIsTrue(raw json.RawMessage) bool {
@@ -31,17 +44,6 @@ func rawIsPositive(raw json.RawMessage) bool {
 	return strings.ContainsAny(mantissa, "123456789")
 }
 
-func rawElements(raw json.RawMessage) []json.RawMessage {
-	if len(raw) == 0 || raw[0] != '[' {
-		return nil
-	}
-	var out []json.RawMessage
-	if json.Unmarshal(raw, &out) != nil {
-		return nil
-	}
-	return out
-}
-
 func rawObject(raw json.RawMessage, v any) bool {
 	if len(raw) == 0 || raw[0] != '{' {
 		return false
@@ -49,14 +51,14 @@ func rawObject(raw json.RawMessage, v any) bool {
 	return json.Unmarshal(raw, v) == nil
 }
 
-func rawStrings(raw json.RawMessage) []string {
-	var out []string
-	for _, e := range rawElements(raw) {
-		if s, ok := rawString(e); ok {
-			out = append(out, s)
+func rawStrings(raw json.RawMessage) iter.Seq[string] {
+	return func(yield func(string) bool) {
+		for e := range rawElems(raw) {
+			if s, ok := rawString(e); ok && !yield(s) {
+				return
+			}
 		}
 	}
-	return out
 }
 
 type groupObject interface {
@@ -79,8 +81,9 @@ func (g uuidGroup) idName() (json.RawMessage, json.RawMessage) { return g.UUID, 
 
 func indexGroups[G groupObject](raw json.RawMessage) map[string]string {
 	idx := map[string]string{}
-	for _, e := range rawElements(raw) {
-		var g G
+	var g G
+	for e := range rawElems(raw) {
+		g = *new(G)
 		if !rawObject(e, &g) {
 			continue
 		}
@@ -93,7 +96,7 @@ func indexGroups[G groupObject](raw json.RawMessage) map[string]string {
 		if !ok {
 			continue
 		}
-		idx[id] = name
+		idx[id] = account.CleanText(name)
 	}
 	return idx
 }
@@ -110,16 +113,16 @@ func groupName(names []string, idx map[string]string, raw json.RawMessage) []str
 }
 
 func groupNames(names []string, idx map[string]string, raw json.RawMessage) []string {
-	for _, e := range rawElements(raw) {
+	for e := range rawElems(raw) {
 		names = groupName(names, idx, e)
 	}
 	return names
 }
 
-func cleanTags(tags []string) []string {
+func cleanTags(tags iter.Seq[string]) []string {
 	var out []string
 	seen := map[string]bool{}
-	for _, t := range tags {
+	for t := range tags {
 		t = account.CleanText(t)
 		if t == "" || seen[t] {
 			continue
@@ -130,14 +133,24 @@ func cleanTags(tags []string) []string {
 	return out
 }
 
+// placeGroups puts cleaned group names in a folder and tags, sharing each
+// name with every account in its group.
 func placeGroups(names []string) (folder string, tags []string) {
-	clean := cleanTags(names)
+	var clean []string
+	seen := map[string]bool{}
+	for _, n := range names {
+		if n == "" || seen[n] {
+			continue
+		}
+		seen[n] = true
+		clean = append(clean, n)
+	}
 	switch len(clean) {
 	case 0:
 		return "", nil
 	case 1:
 		return clean[0], nil
 	default:
-		return clean[0], clean[1:]
+		return clean[0], clean[1:len(clean):len(clean)]
 	}
 }

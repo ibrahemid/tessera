@@ -29,30 +29,34 @@ type bitwardenItem struct {
 // parseBitwardenItems walks the item list shared by the Bitwarden password
 // manager and Bitwarden Authenticator exports. Items with no login object and
 // items whose totp field is empty carry no second factor and are skipped.
-func parseBitwardenItems(data []byte) ([]account.Account, error) {
+func parseBitwardenItems(data []byte, limit int) ([]account.Account, error) {
 	var f bitwardenFile
-	if err := json.Unmarshal(data, &f); err != nil {
+	sd, err := decodeStream(data, "bitwardenFile", &f, streamSlice[bitwardenItem]())
+	if err != nil {
 		return nil, fmt.Errorf("bitwarden: %w", err)
 	}
 	folders := indexGroups[idGroup](f.Folders)
 	collections := indexGroups[idGroup](f.Collections)
-	out := make([]account.Account, 0, len(f.Items))
-	for _, it := range f.Items {
+	out := newAccountList(limit, streamLen(sd, &f.Items))
+	err = streamEach(sd, &f.Items, func(it *bitwardenItem) error {
 		if it.Login == nil {
-			continue
+			return nil
 		}
 		a, ok, err := parseOTPValue(it.Login.TOTP, it.Name, it.Login.Username)
 		if err != nil {
-			return nil, fmt.Errorf("bitwarden item %s: %w", otpauth.QuoteValue(it.Name), err)
+			return fmt.Errorf("bitwarden item %s: %w", otpauth.QuoteValue(it.Name), err)
 		}
 		if !ok {
-			continue
+			return nil
 		}
 		a.Note = account.CleanNote(it.Notes)
 		names := groupName(nil, folders, it.FolderID)
 		a.Folder, a.Tags = placeGroups(groupNames(names, collections, it.CollectionIDs))
 		a.Pinned = rawIsTrue(it.Favorite)
-		out = append(out, a)
+		return out.add(a)
+	})
+	if err != nil {
+		return nil, err
 	}
-	return out, nil
+	return out.accts, nil
 }

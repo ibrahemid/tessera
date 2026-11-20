@@ -7,9 +7,11 @@
 package detect
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/ibrahemid/tessera/go/internal/account"
 	"github.com/ibrahemid/tessera/go/internal/base32x"
@@ -60,6 +62,23 @@ func (k Kind) String() string {
 	}
 }
 
+const (
+	migrationScheme = "otpauth-migration://"
+	maxMagicLen     = 16
+)
+
+// runePrefix is the first n runes of s. strings.ToLower maps rune by rune, so
+// lowering the prefix decides a scheme check the same as lowering all of s.
+func runePrefix(s string, n int) string {
+	for i := range s {
+		if n == 0 {
+			return s[:i]
+		}
+		n--
+	}
+	return s
+}
+
 // minSetupKeyLen is the minimum length (after stripping spaces and dashes) for a
 // token to be treated as a base32 setup key: 16 base32 chars = 10 secret bytes.
 const minSetupKeyLen = 16
@@ -73,9 +92,9 @@ func Classify(text string) Kind {
 	if t == "" {
 		return Invalid
 	}
-	lower := strings.ToLower(t)
+	lower := strings.ToLower(runePrefix(t, len(migrationScheme)))
 	switch {
-	case strings.HasPrefix(lower, "otpauth-migration://"):
+	case strings.HasPrefix(lower, migrationScheme):
 		return Migration
 	case strings.HasPrefix(lower, "otpauth://"):
 		return OTPAuth
@@ -84,12 +103,14 @@ func Classify(text string) Kind {
 	case '[', '{':
 		return ExportJSON
 	}
-	if importers.MatchCSVHeader([]byte(t)) {
+	firstLine, _, _ := strings.Cut(t, "\n")
+	if importers.MatchCSVHeader([]byte(firstLine)) {
 		return ExportCSV
 	}
 	// The binary magics must be checked before the setup-key guardrail: both
 	// spellings of the Stratum header are 16 letters that decode as base32.
-	if importers.IsZip([]byte(t)) || importers.IsStratumEncrypted([]byte(t)) {
+	magic := []byte(t[:min(len(t), maxMagicLen)])
+	if importers.IsZip(magic) || importers.IsStratumEncrypted(magic) {
 		return ExportBinary
 	}
 	if IsLikelyBase32Secret(t) {
@@ -103,6 +124,13 @@ func Classify(text string) Kind {
 // matching ^[A-Za-z2-7]+$ (case-insensitive), at least 16 chars, that decodes
 // cleanly under the lenient base32 rules.
 func IsLikelyBase32Secret(s string) bool {
+	for _, r := range s {
+		switch {
+		case r >= 'A' && r <= 'Z', r >= 'a' && r <= 'z', r >= '2' && r <= '7', r == ' ', r == '-':
+		default:
+			return false
+		}
+	}
 	clean := stripSpacesDashes(s)
 	if len(clean) < minSetupKeyLen {
 		return false
@@ -168,19 +196,25 @@ func redact(kind Kind, raw string) string {
 	if t == "" {
 		return kind.String()
 	}
-	r := []rune(t)
+	n := utf8.RuneCountInString(t)
 	if kind == Migration || kind == OTPAuth || kind == SetupKey || (kind == Invalid && looksSecret(t)) {
 		unit := "characters"
-		if len(r) == 1 {
+		if n == 1 {
 			unit = "character"
 		}
-		return fmt.Sprintf("%s (%d %s)", kind, len(r), unit)
+		return fmt.Sprintf("%s (%d %s)", kind, n, unit)
 	}
-	prefix := string(r)
-	if len(r) > 4 {
-		prefix = string(r[:4]) + "…"
+	prefix := runePrefix(t, 4)
+	var b strings.Builder
+	b.WriteString(kind.String())
+	b.WriteByte(' ')
+	for _, r := range prefix {
+		b.WriteRune(r)
 	}
-	return kind.String() + " " + prefix
+	if len(prefix) < len(t) {
+		b.WriteString("…")
+	}
+	return b.String()
 }
 
 func looksSecret(t string) bool {
@@ -200,25 +234,59 @@ func looksSecret(t string) bool {
 	return hasAlnum
 }
 
+// MaxItemErrors is how many per-item errors ParseText keeps, the first ones in
+// input order; it counts the rest (spec/otpauth.md "Input limits").
+const MaxItemErrors = 100
+
+var (
+	errNoInput            = errors.New("no input")
+	errUnrecognizedExport = errors.New("unrecognized export")
+	errUnrecognizedInput  = errors.New("unrecognized input")
+)
+
+// itemErrors keeps the first MaxItemErrors item errors and counts the rest,
+// redacting only the ones it keeps.
+type itemErrors struct {
+	kept    []ItemError
+	omitted int
+}
+
+func (c *itemErrors) add(line int, kind Kind, input string, err error) {
+	if len(c.kept) >= MaxItemErrors {
+		c.omitted++
+		return
+	}
+	c.kept = append(c.kept, ItemError{Line: line, Input: redact(kind, input), Err: err})
+}
+
 // ParseText classifies and parses a text payload into accounts, collecting a
 // per-item error for every line or blob that fails instead of aborting. A blob
 // that classifies as a whole-blob export (JSON, CSV or binary) is parsed as one
 // export (app exports are legitimately multiline); everything else is split on
-// line breaks and each non-empty line is classified independently.
-func ParseText(text string) ([]account.Account, []ItemError) {
+// line breaks and each non-empty line is classified independently. errs holds
+// the first MaxItemErrors failures in input order and omitted counts the rest.
+// A text that yields more than account.MaxPerInput accounts yields none, and
+// errs is one account.ErrTooMany at the line of the first account past it.
+func ParseText(text string) (accts []account.Account, errs []ItemError, omitted int) {
+	return ParseTextLimit(text, account.MaxPerInput)
+}
+
+// ParseTextLimit is ParseText for a text that may yield at most limit
+// accounts, for a caller that already holds accounts from the same input.
+func ParseTextLimit(text string, limit int) (accts []account.Account, errs []ItemError, omitted int) {
 	trimmed := strings.TrimSpace(text)
 	if trimmed == "" {
-		return nil, []ItemError{{Line: 1, Input: "", Err: fmt.Errorf("no input")}}
+		return nil, []ItemError{{Line: 1, Input: "", Err: errNoInput}}, 0
 	}
 	if k := Classify(trimmed); k == ExportJSON || k == ExportCSV || k == ExportBinary {
-		accts, source, ok, err := importers.Parse([]byte(text))
+		accts, source, ok, err := importers.ParseLimit([]byte(text), limit)
 		if ok {
 			if err != nil {
-				return nil, []ItemError{{Line: 1, Input: redact(k, source), Err: err}}
+				return nil, []ItemError{{Line: 1, Input: redact(k, source), Err: err}}, 0
 			}
-			return accts, nil
+			return accts, nil, 0
 		}
-		return nil, []ItemError{{Line: 1, Input: redact(Invalid, trimmed), Err: fmt.Errorf("unrecognized export")}}
+		return nil, []ItemError{{Line: 1, Input: redact(Invalid, trimmed), Err: errUnrecognizedExport}}, 0
 	}
 
 	// Wrapped-URI repair (spec § input detection): textareas and mail clients
@@ -226,72 +294,115 @@ func ParseText(text string) ([]account.Account, []ItemError) {
 	// URI, not a batch. Applies only when the whole input holds exactly one
 	// scheme and the first line alone is a true fragment (fails to parse);
 	// a complete first line means the input is a batch.
-	if strings.ContainsAny(trimmed, "\n\r") {
+	if i := strings.IndexAny(trimmed, "\n\r"); i >= 0 {
 		if k := Classify(trimmed); (k == OTPAuth || k == Migration) &&
 			strings.Count(strings.ToLower(trimmed), "otpauth") == 1 {
-			firstLine := strings.TrimSpace(strings.FieldsFunc(trimmed, func(r rune) bool {
-				return r == '\n' || r == '\r'
-			})[0])
+			firstLine := strings.TrimSpace(trimmed[:i])
 			joined := stripAllWhitespace(trimmed)
 			switch k {
 			case Migration:
 				if _, err := migration.Parse(firstLine); err != nil {
-					if parsed, err := migration.Parse(joined); err == nil {
-						return parsed, nil
+					parsed, err := migration.ParseLimit(joined, limit)
+					if err == nil {
+						return parsed, nil, 0
+					}
+					if errors.Is(err, account.ErrTooMany) {
+						return nil, tooMany(firstLineNumber(text), k, joined), 0
 					}
 				}
 			case OTPAuth:
 				if _, err := otpauth.Parse(firstLine); err != nil {
 					if a, err := otpauth.Parse(joined); err == nil {
-						return []account.Account{a}, nil
+						if limit < 1 {
+							return nil, tooMany(firstLineNumber(text), k, joined), 0
+						}
+						return []account.Account{a}, nil, 0
 					}
 				}
 			}
 		}
 	}
 
-	var accts []account.Account
-	var errs []ItemError
-	for i, raw := range strings.Split(text, "\n") {
+	var failed itemErrors
+	lineNo, next := 0, 0
+	for raw := range strings.SplitSeq(text, "\n") {
+		lineNo++
+		rest := text[next:]
+		next += len(raw) + 1
 		line := strings.TrimSpace(raw)
 		if line == "" {
 			continue
 		}
-		lineNo := i + 1
 		kind := Classify(line)
+		remaining := limit - len(accts)
 		switch kind {
 		case Migration:
-			parsed, err := migration.Parse(line)
+			parsed, err := migration.ParseLimit(line, remaining)
+			if errors.Is(err, account.ErrTooMany) {
+				return nil, tooMany(lineNo, kind, line), 0
+			}
 			if err != nil {
-				errs = append(errs, ItemError{Line: lineNo, Input: redact(kind, line), Err: err})
+				failed.add(lineNo, kind, line, err)
 				continue
 			}
-			accts = append(accts, parsed...)
+			accts = appendSized(accts, rest, remaining, parsed...)
 		case OTPAuth:
 			a, err := otpauth.Parse(line)
 			if err != nil {
-				errs = append(errs, ItemError{Line: lineNo, Input: redact(kind, line), Err: err})
+				failed.add(lineNo, kind, line, err)
 				continue
 			}
-			accts = append(accts, a)
+			if remaining < 1 {
+				return nil, tooMany(lineNo, kind, line), 0
+			}
+			accts = appendSized(accts, rest, remaining, a)
 		case ExportJSON, ExportCSV, ExportBinary:
-			parsed, source, ok, err := importers.Parse([]byte(line))
+			parsed, source, ok, err := importers.ParseLimit([]byte(line), remaining)
 			if !ok {
-				errs = append(errs, ItemError{Line: lineNo, Input: redact(Invalid, line), Err: fmt.Errorf("unrecognized export")})
+				failed.add(lineNo, Invalid, line, errUnrecognizedExport)
 				continue
+			}
+			if errors.Is(err, account.ErrTooMany) {
+				return nil, tooMany(lineNo, kind, source), 0
 			}
 			if err != nil {
-				errs = append(errs, ItemError{Line: lineNo, Input: redact(kind, source), Err: err})
+				failed.add(lineNo, kind, source, err)
 				continue
 			}
-			accts = append(accts, parsed...)
+			accts = appendSized(accts, rest, remaining, parsed...)
 		case SetupKey:
-			accts = append(accts, setupKeyAccount(line))
+			if remaining < 1 {
+				return nil, tooMany(lineNo, kind, line), 0
+			}
+			accts = appendSized(accts, rest, remaining, setupKeyAccount(line))
 		default:
-			errs = append(errs, ItemError{Line: lineNo, Input: redact(Invalid, line), Err: fmt.Errorf("unrecognized input")})
+			failed.add(lineNo, Invalid, line, errUnrecognizedInput)
 		}
 	}
-	return accts, errs
+	return accts, failed.kept, failed.omitted
+}
+
+// appendSized appends found to accts. The first accounts size the list for
+// one account per line of rest, at most limit of them.
+func appendSized(accts []account.Account, rest string, limit int, found ...account.Account) []account.Account {
+	if accts == nil {
+		accts = make([]account.Account, 0, max(len(found), min(strings.Count(rest, "\n")+1, limit)))
+	}
+	return append(accts, found...)
+}
+
+// tooMany is the report of an input that yields more than
+// account.MaxPerInput accounts: one error, at the line of the first account
+// past the cap.
+func tooMany(line int, kind Kind, input string) []ItemError {
+	return []ItemError{{Line: line, Input: redact(kind, input), Err: account.ErrTooMany}}
+}
+
+// firstLineNumber is the number of the first line of text that holds more
+// than white space.
+func firstLineNumber(text string) int {
+	lead := len(text) - len(strings.TrimLeftFunc(text, unicode.IsSpace))
+	return strings.Count(text[:lead], "\n") + 1
 }
 
 // setupKeyAccount builds a TOTP account from a bare base32 setup key with the

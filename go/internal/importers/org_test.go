@@ -155,7 +155,7 @@ func TestOnePUXOrganisationMembersKeepTypeErrors(t *testing.T) {
 
 func TestPlaceGroupsKeepsLongNames(t *testing.T) {
 	long := strings.Repeat("n", 10000)
-	folder, tags := placeGroups([]string{"", "  ", long, long, "b"})
+	folder, tags := placeGroups([]string{"", long, long, "b"})
 	if folder != long || !slices.Equal(tags, []string{"b"}) {
 		t.Fatalf("folder length %d, tags %q", len(folder), tags)
 	}
@@ -166,7 +166,7 @@ func TestCleanTagsLargeInputIsLinear(t *testing.T) {
 	for i := range tags {
 		tags[i] = "t" + strings.Repeat("x", i%7)
 	}
-	if got := cleanTags(tags); len(got) != 7 {
+	if got := cleanTags(slices.Values(tags)); len(got) != 7 {
 		t.Fatalf("got %d tags, want 7", len(got))
 	}
 }

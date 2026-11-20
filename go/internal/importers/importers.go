@@ -19,24 +19,33 @@ import (
 // when data is not a recognized app export (the caller may fall back to parsing
 // otpauth lines). A recognized-but-encrypted export, and a recognized export
 // that holds no OTP entries, return ok=true with an error so the caller
-// surfaces the real reason.
+// surfaces the real reason. An export with more than account.MaxPerInput
+// accounts fails with account.ErrTooMany.
 func Parse(data []byte) (accts []account.Account, source string, ok bool, err error) {
+	return ParseLimit(data, account.MaxPerInput)
+}
+
+// ParseLimit is Parse for an export that may yield at most limit accounts: the
+// first account past it fails the parse with account.ErrTooMany. A caller that
+// already holds accounts from the same input passes what is left of
+// account.MaxPerInput.
+func ParseLimit(data []byte, limit int) (accts []account.Account, source string, ok bool, err error) {
 	trimmed := bytes.TrimSpace(data)
 	if len(trimmed) == 0 {
 		return nil, "", false, nil
 	}
 	switch trimmed[0] {
 	case '[':
-		return parseJSONArrayExport(trimmed)
+		return parseJSONArrayExport(trimmed, limit)
 	case '{':
-		return parseJSONObjectExport(trimmed)
+		return parseJSONObjectExport(trimmed, limit)
 	}
 	if f, has := matchCSVHeader(data); has {
-		accts, err := parseCSV(data, f)
+		accts, err := parseCSV(data, f, limit)
 		return recognized(f.name, accts, err)
 	}
 	if IsZip(data) {
-		accts, err := parse1PUX(data)
+		accts, err := parse1PUX(data, limit)
 		return recognized("1Password", accts, err)
 	}
 	if IsStratumEncrypted(data) {
@@ -57,15 +66,40 @@ func recognized(source string, accts []account.Account, err error) ([]account.Ac
 	return accts, source, true, err
 }
 
+// accountList collects one export's accounts and fails at the first one past
+// its limit.
+type accountList struct {
+	accts []account.Account
+	limit int
+}
+
+// newAccountList sizes the list for n entries, at most limit of them.
+func newAccountList(limit, n int) *accountList {
+	return &accountList{accts: make([]account.Account, 0, max(0, min(n, limit))), limit: limit}
+}
+
+func (l *accountList) add(a account.Account) error {
+	if len(l.accts) >= l.limit {
+		return account.ErrTooMany
+	}
+	l.accts = append(l.accts, a)
+	return nil
+}
+
 // parseJSONObjectExport walks the top-level key ladder of /spec/otpauth.md.
 // Each app's encrypted probe precedes its plaintext probe.
-func parseJSONObjectExport(trimmed []byte) ([]account.Account, string, bool, error) {
-	var probe map[string]json.RawMessage
-	if json.Unmarshal(trimmed, &probe) != nil {
+func parseJSONObjectExport(trimmed []byte, limit int) ([]account.Account, string, bool, error) {
+	if !json.Valid(trimmed) {
 		return nil, "", false, nil
 	}
+	probe := map[string]json.RawMessage{}
+	for name, value := range rawMembers(trimmed) {
+		if probeKeys[name] {
+			probe[name] = value
+		}
+	}
 	if _, has := probe["db"]; has {
-		accts, err := parseAegis(trimmed)
+		accts, err := parseAegis(trimmed, limit)
 		return recognized("Aegis", accts, err)
 	}
 	// Encrypted 2FAS backups carry BOTH an empty "services" array and the
@@ -77,7 +111,7 @@ func parseJSONObjectExport(trimmed []byte) ([]account.Account, string, bool, err
 		}
 	}
 	if _, has := probe["services"]; has {
-		accts, err := parse2FAS(trimmed)
+		accts, err := parse2FAS(trimmed, limit)
 		return recognized("2FAS", accts, err)
 	}
 	_, hasEncryptedData := probe["encryptedData"]
@@ -102,7 +136,7 @@ func parseJSONObjectExport(trimmed []byte) ([]account.Account, string, bool, err
 		if hasFolders || hasCollections {
 			source = "Bitwarden"
 		}
-		accts, err := parseBitwardenItems(trimmed)
+		accts, err := parseBitwardenItems(trimmed, limit)
 		return recognized(source, accts, err)
 	}
 	_, hasEntries := probe["entries"]
@@ -112,42 +146,53 @@ func parseJSONObjectExport(trimmed []byte) ([]account.Account, string, bool, err
 		return nil, "Proton Authenticator", true, errors.New("Proton Authenticator export is encrypted; in Proton Authenticator export again without a password")
 	}
 	if raw, has := probe["entries"]; has && isJSONArray(raw) {
-		accts, err := parseProton(trimmed)
+		accts, err := parseProton(trimmed, limit)
 		return recognized("Proton Authenticator", accts, err)
 	}
 	_, hasTokens := probe["tokens"]
 	if _, hasOrder := probe["tokenOrder"]; hasTokens && hasOrder {
-		accts, err := parseFreeOTPPlus(trimmed)
+		accts, err := parseFreeOTPPlus(trimmed, limit)
 		return recognized("FreeOTP+", accts, err)
 	}
 	if _, has := probe["Authenticators"]; has {
-		accts, err := parseStratum(trimmed)
+		accts, err := parseStratum(trimmed, limit)
 		return recognized("Stratum", accts, err)
 	}
 	if raw, has := probe["accounts"]; has && firstElementHasKey(raw, "vaults") {
-		accts, err := parse1PUXData(trimmed)
+		accts, err := parse1PUXData(trimmed, limit)
 		return recognized("1Password", accts, err)
 	}
 	return nil, "", false, nil
 }
 
+// probeKeys are the top-level keys the object ladder reads.
+var probeKeys = map[string]bool{
+	"db": true, "servicesEncrypted": true, "services": true, "encryptedData": true,
+	"encryptionNonce": true, "encrypted": true, "items": true, "folders": true,
+	"collections": true, "entries": true, "salt": true, "content": true,
+	"tokens": true, "tokenOrder": true, "Authenticators": true, "accounts": true,
+}
+
 // parseJSONArrayExport probes the first element's keys: Raivo types its numbers
-// as strings and uses "kind"; andOTP uses "type" plus "label".
-func parseJSONArrayExport(trimmed []byte) ([]account.Account, string, bool, error) {
-	var elems []map[string]json.RawMessage
-	if json.Unmarshal(trimmed, &elems) != nil {
+// as strings and uses "kind"; andOTP uses "type" plus "label". Like decoding
+// into a slice of maps, it accepts an array of objects and nulls only.
+func parseJSONArrayExport(trimmed []byte, limit int) ([]account.Account, string, bool, error) {
+	if !json.Valid(trimmed) {
 		return nil, "", false, nil
 	}
-	if len(elems) == 0 {
+	first, ok := objectArray(trimmed)
+	if !ok {
+		return nil, "", false, nil
+	}
+	if first == nil {
 		return recognized("Raivo", nil, nil)
 	}
-	if _, has := elems[0]["kind"]; has {
-		accts, err := parseRaivo(trimmed)
+	if hasMember(first, "kind") {
+		accts, err := parseRaivo(trimmed, limit)
 		return recognized("Raivo", accts, err)
 	}
-	_, hasType := elems[0]["type"]
-	if _, hasLabel := elems[0]["label"]; hasType && hasLabel {
-		accts, err := parseAndOTP(trimmed)
+	if hasMember(first, "type") && hasMember(first, "label") {
+		accts, err := parseAndOTP(trimmed, limit)
 		return recognized("andOTP", accts, err)
 	}
 	return nil, "", false, nil
@@ -159,10 +204,6 @@ func isJSONArray(raw json.RawMessage) bool {
 }
 
 func firstElementHasKey(raw json.RawMessage, key string) bool {
-	var elems []map[string]json.RawMessage
-	if json.Unmarshal(raw, &elems) != nil || len(elems) == 0 {
-		return false
-	}
-	_, has := elems[0][key]
-	return has
+	first, ok := objectArray(raw)
+	return ok && first != nil && hasMember(first, key)
 }

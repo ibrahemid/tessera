@@ -13,31 +13,32 @@ extension Importers {
         var counter: Int64 = 0
     }
 
-    static func parseStratum(_ doc: GoJSON) throws -> [Account] {
-        var entries = GoSlice<StratumEntry>()
+    static func parseStratum(_ doc: GoJSON, limit: Int) throws -> [Account] {
+        var entries = GoStream<StratumEntry>()
         var categoryList: Int?
         var membershipList: Int?
+        let d = GoJSONDecoder(doc, root: "stratumFile")
+        func entry(_ e: Int, _ x: inout StratumEntry) throws {
+            try d.object(e, type: "importers.stratumEntry",
+                         fields: ["Type", "Issuer", "Username", "Secret", "Algorithm", "Digits", "Period", "Counter"]) { f, v in
+                switch f {
+                case 0: try d.int(v, &x.type)
+                case 1: try d.string(v, &x.issuer)
+                case 2: try d.string(v, &x.username)
+                case 3: try d.string(v, &x.secret)
+                case 4: try d.int(v, &x.algorithm)
+                case 5: try d.int(v, &x.digits)
+                case 6: try d.int(v, &x.period)
+                default: try d.int64(v, &x.counter)
+                }
+            }
+        }
         try wrapping("stratum: ") {
-            let d = GoJSONDecoder(doc, root: "stratumFile")
             try d.object(doc.root, type: "importers.stratumFile",
                          fields: ["Authenticators", "Categories", "AuthenticatorCategories"]) { f, v in
                 if f == 1 { categoryList = v; return }
                 if f == 2 { membershipList = v; return }
-                try d.slice(v, &entries, type: "[]importers.stratumEntry", zero: StratumEntry()) { e, x in
-                    try d.object(e, type: "importers.stratumEntry",
-                                 fields: ["Type", "Issuer", "Username", "Secret", "Algorithm", "Digits", "Period", "Counter"]) { f, v in
-                        switch f {
-                        case 0: try d.int(v, &x.type)
-                        case 1: try d.string(v, &x.issuer)
-                        case 2: try d.string(v, &x.username)
-                        case 3: try d.string(v, &x.secret)
-                        case 4: try d.int(v, &x.algorithm)
-                        case 5: try d.int(v, &x.digits)
-                        case 6: try d.int(v, &x.period)
-                        default: try d.int64(v, &x.counter)
-                        }
-                    }
-                }
+                try d.stream(v, &entries, type: "[]importers.stratumEntry", zero: StratumEntry(), entry)
             }
         }
         let categories = indexGroups(doc, categoryList, idKey: "Id")
@@ -47,23 +48,31 @@ extension Importers {
                   let secret = rawString(doc, m[1]) else { continue }
             memberships[Array(secret.utf8), default: []].append(m[0])
         }
-        var out: [Account] = []
-        out.reserveCapacity(entries.count)
-        for e in entries.items {
+        var placed: [[UInt8]: (folder: String, tags: [String])] = [:]
+        var out = AccountList(limit: limit, count: entries.count)
+        try d.each(entries, zero: StratumEntry(), entry) { e in
             var a = try wrapping("stratum entry \(GoText.quoteValue(e.issuer)): ") {
                 let typ = try stratumType(e.type)
                 let algo = try stratumAlgorithm(e.algorithm)
                 return try buildAccount(type: typ, issuer: e.issuer, acct: e.username, secretB32: e.secret,
                                         algo: algo, digits: e.digits, period: e.period, counter: e.counter)
             }
-            var names: [String] = []
-            for id in memberships[Array(e.secret.utf8)] ?? [] {
-                groupName(&names, categories, doc, id)
+            let secret = Array(e.secret.utf8)
+            if let ids = memberships[secret] {
+                if let p = placed[secret] {
+                    (a.folder, a.tags) = p
+                } else {
+                    var names: [String] = []
+                    for id in ids { groupName(&names, categories, doc, id) }
+                    let p = placeGroups(names)
+                    placed[secret] = p
+                    (a.folder, a.tags) = p
+                }
             }
-            (a.folder, a.tags) = placeGroups(names)
-            out.append(a)
+            try out.add(a)
+            return true
         }
-        return out
+        return out.accounts
     }
 
     private static func stratumType(_ t: Int) throws -> String {

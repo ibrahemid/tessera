@@ -171,7 +171,7 @@ func TestImportReportsAnAccountThatFailsValidation(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	cmd.SetOut(&stdout)
 	cmd.SetErr(&stderr)
-	reportImport(cmd, s, merged, nil, false)
+	reportImport(cmd, s, merged, problemList{}, false)
 	if stdout.String() != "Imported 0, failed 1\n" {
 		t.Fatalf("stdout = %q", stdout.String())
 	}
@@ -180,7 +180,7 @@ func TestImportReportsAnAccountThatFailsValidation(t *testing.T) {
 	}
 
 	stdout.Reset()
-	reportImport(cmd, s, merged, nil, true)
+	reportImport(cmd, s, merged, problemList{}, true)
 	var report importReport
 	if err := json.Unmarshal(stdout.Bytes(), &report); err != nil {
 		t.Fatal(err)
@@ -188,5 +188,94 @@ func TestImportReportsAnAccountThatFailsValidation(t *testing.T) {
 	if report.Failed != 1 || len(report.Items) != 1 || report.Items[0].Status != "failed" ||
 		*report.Items[0].Issuer != "Broken" || report.Items[0].Reason == "" || report.Items[0].ID != "" {
 		t.Fatalf("report = %+v", report)
+	}
+}
+
+// writeManyFailures writes one new account on line 121 between 150 lines that
+// are not accounts.
+func writeManyFailures(t *testing.T) string {
+	t.Helper()
+	src := filepath.Join(t.TempDir(), "many.txt")
+	text := strings.Repeat("not an account\n", 120) +
+		"otpauth://totp/Dropbox:me?secret=" + freshSecretB32 + "&issuer=Dropbox\n" +
+		strings.Repeat("not an account\n", 30)
+	if err := os.WriteFile(src, []byte(text), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return src
+}
+
+func TestImportListsTheFirstProblemsAndCountsTheRest(t *testing.T) {
+	path := sealGitHubVault(t)
+	src := writeManyFailures(t)
+	stdout, stderr, err := runRootStreams(t, "import", src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "Added Dropbox (me) as " + handleOf(t, path, "Dropbox") + "\nImported 1, failed 150\n"
+	if stdout != want {
+		t.Fatalf("stdout:\n%s\nwant:\n%s", stdout, want)
+	}
+	lines := strings.Split(strings.TrimSuffix(stderr, "\n"), "\n")
+	if len(lines) != maxListedProblems+2 {
+		t.Fatalf("stderr has %d lines, want %d:\n%s", len(lines), maxListedProblems+2, stderr)
+	}
+	if lines[0] != "Could not import 150 items:" ||
+		!strings.HasPrefix(lines[1], "  "+src+" line 1: ") ||
+		!strings.HasPrefix(lines[maxListedProblems], "  "+src+" line 100: ") ||
+		lines[maxListedProblems+1] != "  and 50 more" {
+		t.Fatalf("stderr:\n%s", stderr)
+	}
+}
+
+func TestImportReportJSONCountsUnlistedProblems(t *testing.T) {
+	sealGitHubVault(t)
+	src := writeManyFailures(t)
+	stdout, stderr, err := runRootStreams(t, "import", src, "--json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stderr != "" {
+		t.Fatalf("--json wrote to stderr: %q", stderr)
+	}
+	var report importReport
+	if err := json.Unmarshal([]byte(stdout), &report); err != nil {
+		t.Fatalf("not JSON: %v\n%s", err, stdout)
+	}
+	if report.Added != 1 || report.Failed != 150 || report.Unlisted != 50 || len(report.Items) != 1+maxListedProblems {
+		t.Fatalf("added %d, failed %d, unlisted %d, %d items", report.Added, report.Failed, report.Unlisted, len(report.Items))
+	}
+	if last := report.Items[maxListedProblems]; last.Status != "failed" || last.Source != src+" line 100" {
+		t.Fatalf("last item = %+v", last)
+	}
+}
+
+func TestImportReportJSONOmitsUnlistedWhenEveryProblemIsListed(t *testing.T) {
+	sealGitHubVault(t)
+	stdout, _, err := runRootStreams(t, "import", writeImportFile(t), "--json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(stdout), &fields); err != nil {
+		t.Fatalf("not JSON: %v\n%s", err, stdout)
+	}
+	if _, ok := fields["unlisted"]; ok {
+		t.Fatalf("report has unlisted: %s", stdout)
+	}
+}
+
+func TestImportNothingReadableCountsEveryProblem(t *testing.T) {
+	sealGitHubVault(t)
+	src := filepath.Join(t.TempDir(), "junk.txt")
+	if err := os.WriteFile(src, []byte(strings.Repeat("not an account\n", 250)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, stderr, err := runRootStreams(t, "import", src)
+	if !errors.Is(err, errNothingImported) {
+		t.Fatalf("err = %v, want errNothingImported", err)
+	}
+	if !strings.HasPrefix(stderr, "Could not import 250 items:\n") || !strings.Contains(stderr, "\n  and 150 more\n") {
+		t.Fatalf("stderr:\n%s", stderr)
 	}
 }

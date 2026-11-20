@@ -36,6 +36,8 @@ public enum Importers {
             }
         }
         public var errorDescription: String? { description }
+
+        static let tooManyAccounts = ImporterError.malformed(.tooManyAccounts, TooManyAccountsError().description)
     }
 
     /// The app whose encrypted export was recognized.
@@ -75,6 +77,8 @@ public enum Importers {
         case invalidLink
         /// An entry is invalid for another reason.
         case invalidEntry
+        /// The export holds more than `Account.maxPerInput` accounts.
+        case tooManyAccounts
     }
 
     /// The largest text, JSON, CSV or archive input accepted
@@ -97,7 +101,7 @@ public enum Importers {
     /// would never reach their messages.
     public static func parse(_ data: Data) throws -> (accounts: [Account], source: String)? {
         if data.count > maxInputBytes { throw ImporterError.malformed(.tooLarge, inputTooLarge) }
-        guard let outcome = detect([UInt8](data)) else { return nil }
+        guard let outcome = detect([UInt8](data), limit: Account.maxPerInput) else { return nil }
         switch outcome {
         case .success(let found): return found
         case .failure(_, let error): throw error
@@ -109,24 +113,26 @@ public enum Importers {
         case failure(source: String, ImporterError)
     }
 
-    /// Go `importers.Parse`: nil when the data is not a recognized export,
-    /// otherwise the result or the failure together with the source name.
-    static func detect(_ data: [UInt8]) -> Outcome? {
-        let trimmed = Array(GoText.trimSpace(bytes: data))
+    /// Go `importers.ParseLimit`: nil when the data is not a recognized
+    /// export, otherwise the result or the failure together with the source
+    /// name. The first account past `limit` fails the parse.
+    static func detect(_ data: [UInt8], limit: Int) -> Outcome? {
+        let slice = GoText.trimSpace(bytes: data)
+        let trimmed = slice.count == data.count ? data : Array(slice)
         guard let first = trimmed.first else { return nil }
         switch first {
         case UInt8(ascii: "["):
-            return parseJSONArrayExport(trimmed)
+            return parseJSONArrayExport(trimmed, limit)
         case UInt8(ascii: "{"):
-            return parseJSONObjectExport(trimmed)
+            return parseJSONObjectExport(trimmed, limit)
         default:
             break
         }
         if let format = matchCSVHeader(data) {
-            return recognized(format.name) { try parseCSV(data, format) }
+            return recognized(format.name) { try parseCSV(data, format, limit: limit) }
         }
         if isZip(data) {
-            return recognized("1Password") { try parse1PUX(data) }
+            return recognized("1Password") { try parse1PUX(data, limit: limit) }
         }
         if isStratumEncrypted(data) {
             return .failure(source: "Stratum", .encrypted(.stratum, "Stratum backup is encrypted; in Stratum choose Settings > Backup > Export unencrypted and try again"))
@@ -152,20 +158,44 @@ public enum Importers {
         }
     }
 
+    /// One export's accounts; the first one past `limit` fails the parse.
+    struct AccountList {
+        private(set) var accounts: [Account] = []
+        let limit: Int
+
+        /// Sizes the list for `count` entries, at most `limit` of them.
+        init(limit: Int, count: Int) {
+            self.limit = limit
+            accounts.reserveCapacity(max(0, min(count, limit)))
+        }
+
+        mutating func add(_ account: Account) throws(ImporterError) {
+            if accounts.count >= limit { throw ImporterError.tooManyAccounts }
+            accounts.append(account)
+        }
+    }
+
     private static func has(_ probe: [[UInt8]: Int], _ key: String) -> Bool {
         probe[Array(key.utf8)] != nil
     }
 
+    /// The top-level keys the object ladder reads.
+    private static let probeKeys: Set<[UInt8]> = Set([
+        "db", "servicesEncrypted", "services", "encryptedData", "encryptionNonce", "encrypted",
+        "items", "folders", "collections", "entries", "salt", "content", "tokens", "tokenOrder",
+        "Authenticators", "accounts",
+    ].map { Array($0.utf8) })
+
     /// Walks the top-level key ladder of `/spec/otpauth.md`. Each app's
     /// encrypted probe precedes its plaintext probe. Keys match byte for byte
     /// and a repeated key keeps its last value, as in a Go map.
-    private static func parseJSONObjectExport(_ trimmed: [UInt8]) -> Outcome? {
+    private static func parseJSONObjectExport(_ trimmed: [UInt8], _ limit: Int) -> Outcome? {
         guard let doc = GoJSON(trimmed), doc.kind(doc.root) == .object else { return nil }
-        let probe = doc.probe(doc.root)
+        let probe = doc.probe(doc.root, keys: probeKeys)
         func raw(_ key: String) -> Int? { probe[Array(key.utf8)] }
 
         if has(probe, "db") {
-            return recognized("Aegis") { try parseAegis(doc) }
+            return recognized("Aegis") { try parseAegis(doc, limit: limit) }
         }
         // Encrypted 2FAS backups carry BOTH an empty "services" array and the
         // ciphertext in "servicesEncrypted" — check the ciphertext first.
@@ -173,7 +203,7 @@ public enum Importers {
             return .failure(source: "2FAS", .encrypted(.twoFAS, "2FAS export is encrypted; in 2FAS turn off the backup password (or decrypt) and export again"))
         }
         if has(probe, "services") {
-            return recognized("2FAS") { try parse2FAS(doc) }
+            return recognized("2FAS") { try parse2FAS(doc, limit: limit) }
         }
         if has(probe, "encryptedData"), has(probe, "encryptionNonce") {
             return .failure(source: "Ente Auth", .encrypted(.enteAuth, "Ente Auth export is encrypted; in Ente Auth choose Export > plain text (unencrypted) and try again"))
@@ -187,49 +217,55 @@ public enum Importers {
             // which changes only the reported source: one walker parses both.
             let isPasswordManager = has(probe, "folders") || has(probe, "collections")
             let source = isPasswordManager ? "Bitwarden" : "Bitwarden Authenticator"
-            return recognized(source) { try parseBitwardenItems(doc) }
+            return recognized(source) { try parseBitwardenItems(doc, limit: limit) }
         }
         if has(probe, "salt"), has(probe, "content"), !has(probe, "entries") {
             return .failure(source: "Proton Authenticator", .encrypted(.protonAuthenticator, "Proton Authenticator export is encrypted; in Proton Authenticator export again without a password"))
         }
         if let entries = raw("entries"), doc.kind(entries) == .array {
-            return recognized("Proton Authenticator") { try parseProton(doc) }
+            return recognized("Proton Authenticator") { try parseProton(doc, limit: limit) }
         }
         if has(probe, "tokens"), has(probe, "tokenOrder") {
-            return recognized("FreeOTP+") { try parseFreeOTPPlus(doc) }
+            return recognized("FreeOTP+") { try parseFreeOTPPlus(doc, limit: limit) }
         }
         if has(probe, "Authenticators") {
-            return recognized("Stratum") { try parseStratum(doc) }
+            return recognized("Stratum") { try parseStratum(doc, limit: limit) }
         }
-        if let accounts = raw("accounts"), let elems = doc.arrayOfProbes(accounts),
-           let first = elems.first, has(first, "vaults") {
-            return recognized("1Password") { try parse1PUXData(doc) }
+        if let accounts = raw("accounts"), case (true, let first?) = doc.objectArray(accounts),
+           doc.hasMember(first, "vaults") {
+            return recognized("1Password") { try parse1PUXData(doc, limit: limit) }
         }
         return nil
     }
 
     /// Probes the first element's keys: Raivo types its numbers as strings and
-    /// uses "kind"; andOTP uses "type" plus "label".
-    private static func parseJSONArrayExport(_ trimmed: [UInt8]) -> Outcome? {
-        guard let doc = GoJSON(trimmed), doc.kind(doc.root) == .array,
-              let elems = doc.arrayOfProbes(doc.root) else { return nil }
-        guard let first = elems.first else {
+    /// uses "kind"; andOTP uses "type" plus "label". Like decoding into a slice
+    /// of maps, it accepts an array of objects and nulls only.
+    private static func parseJSONArrayExport(_ trimmed: [UInt8], _ limit: Int) -> Outcome? {
+        guard let doc = GoJSON(trimmed) else { return nil }
+        let (ok, first) = doc.objectArray(doc.root)
+        guard ok else { return nil }
+        guard let first else {
             return recognized("Raivo") { [] }
         }
-        if has(first, "kind") {
-            return recognized("Raivo") { try parseRaivo(doc) }
+        if doc.hasMember(first, "kind") {
+            return recognized("Raivo") { try parseRaivo(doc, limit: limit) }
         }
-        if has(first, "type"), has(first, "label") {
-            return recognized("andOTP") { try parseAndOTP(doc) }
+        if doc.hasMember(first, "type"), doc.hasMember(first, "label") {
+            return recognized("andOTP") { try parseAndOTP(doc, limit: limit) }
         }
         return nil
     }
 
     // MARK: - Binary container magics
 
+    private static let zipMagic: [UInt8] = [0x50, 0x4b, 0x03, 0x04]
+    private static let stratumMagic = Array("AUTHENTICATORPRO".utf8)
+    private static let stratumLegacyMagic = Array("AuthenticatorPro".utf8)
+
     /// Reports whether data begins with the zip local-file-header magic.
     static func isZip<D: Collection>(_ data: D) -> Bool where D.Element == UInt8 {
-        data.starts(with: [0x50, 0x4b, 0x03, 0x04])
+        data.starts(with: zipMagic)
     }
 
     /// Reports the 16-byte ASCII magic of an encrypted Stratum / Authenticator
@@ -237,7 +273,6 @@ public enum Importers {
     /// This check MUST run before the base32 setup-key rule: both spellings are
     /// 16 letters that decode cleanly as base32.
     static func isStratumEncrypted<D: Collection>(_ data: D) -> Bool where D.Element == UInt8 {
-        data.starts(with: Array("AUTHENTICATORPRO".utf8)) ||
-            data.starts(with: Array("AuthenticatorPro".utf8))
+        data.starts(with: stratumMagic) || data.starts(with: stratumLegacyMagic)
     }
 }

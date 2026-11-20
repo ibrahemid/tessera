@@ -146,6 +146,42 @@
     ]
   },
   {
+    "file": "apple-passwords-long-row.csv",
+    "source": "Apple Passwords",
+    "accounts": [
+      { "type": "totp", "issuer": "Example", "account": "alice", "secret_b32": "JBSWY3DPEHPK3PXP", "algorithm": "SHA1", "digits": 6, "period": 30, "counter": 0, "note": "line one\nline two" }
+    ]
+  },
+  {
+    "file": "apple-passwords-bare-quote.csv",
+    "source": "Apple Passwords",
+    "reject": "invalid-csv",
+    "message_contains": "Apple Passwords csv: parse error on line 2, column 1002: bare \" in non-quoted-field"
+  },
+  {
+    "file": "2fas-repeated-keys.json",
+    "source": "2FAS",
+    "accounts": [
+      { "type": "totp", "issuer": "C", "account": "c1", "secret_b32": "JBSWY3DPEHPK3PXP", "algorithm": "SHA1", "digits": 6, "period": 30, "counter": 0 },
+      { "type": "totp", "issuer": "D", "account": "", "secret_b32": "GEZDGNBVGY3TQOJQ", "algorithm": "SHA1", "digits": 8, "period": 30, "counter": 0 }
+    ]
+  },
+  {
+    "file": "2fas-reset-keys.json",
+    "source": "2FAS",
+    "accounts": [
+      { "type": "totp", "issuer": "C", "account": "", "secret_b32": "GEZDGNBVGY3TQOJQ", "algorithm": "SHA1", "digits": 6, "period": 30, "counter": 0 },
+      { "type": "totp", "issuer": "D", "account": "", "secret_b32": "JBSWY3DPEHPK3PXP", "algorithm": "SHA1", "digits": 8, "period": 30, "counter": 0 }
+    ]
+  },
+  {
+    "file": "1password-repeated-keys.data.json",
+    "source": "1Password",
+    "accounts": [
+      { "type": "totp", "issuer": "T", "account": "u2", "secret_b32": "MFRGGZDFMZTWQ2LK", "algorithm": "SHA1", "digits": 6, "period": 30, "counter": 0, "folder": "V" }
+    ]
+  },
+  {
     "file": "1password-export.data.json",
     "source": "1Password",
     "accounts": [

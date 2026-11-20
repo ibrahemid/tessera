@@ -112,6 +112,37 @@ final class MigrationTests: XCTestCase {
         }
     }
 
+    func testDataDecodesPaddingAndLineBreaksAsGo() {
+        let cases: [(data: String, want: String)] = [
+            ("CgMKAUE=", "1"),
+            ("CgMKAUEKAwoBQQ==", "2"),
+            ("CgMKAUEKAwoBQQoDCgFB", "3"),
+            ("CgMK%0AAUE=", "1"),
+            ("CgMKAUE%0D%0A=", "1"),
+            ("CgMKAUE=%0A", "1"),
+            ("CgMKAUE=A", "migration: base64-decode data: illegal base64 data at input byte 8"),
+            ("CgMKAUE", "migration: base64-decode data: illegal base64 data at input byte 4"),
+            ("CgMKAU==", "migration: malformed otp_parameters: unexpected EOF"),
+            ("CgMKAUE==", "migration: base64-decode data: illegal base64 data at input byte 8"),
+            ("=AAA", "migration: base64-decode data: illegal base64 data at input byte 0"),
+            ("CgMKA=UE", "migration: base64-decode data: illegal base64 data at input byte 5"),
+            ("CgMKAU=%0A=", "migration: malformed otp_parameters: unexpected EOF"),
+            ("CgMKAU=", "migration: base64-decode data: illegal base64 data at input byte 7"),
+            ("CgMKAU=x", "migration: base64-decode data: illegal base64 data at input byte 6"),
+            ("CgMKAUE=%0D%0AX", "migration: base64-decode data: illegal base64 data at input byte 10"),
+        ]
+        for (data, want) in cases {
+            do {
+                let accounts = try Migration.parse("otpauth-migration://offline?data=" + data)
+                XCTAssertEqual(String(accounts.count), want, data)
+            } catch AccountError.invalid(let m) {
+                XCTAssertEqual(m, want, data)
+            } catch {
+                XCTFail("\(data): \(error) is not AccountError.invalid")
+            }
+        }
+    }
+
     // MARK: - building
 
     private func sha256Hex(_ d: Data) -> String {

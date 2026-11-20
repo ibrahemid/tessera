@@ -91,10 +91,10 @@ func TestAddScreenNamesEachQRInTheSelection(t *testing.T) {
 	if len(accts) != 1 || accts[0].Issuer != "Screen" {
 		t.Fatalf("accounts = %+v", accts)
 	}
-	if len(problems) != 1 {
+	if len(problems.listed) != 1 || problems.unlisted != 0 {
 		t.Fatalf("problems = %+v", problems)
 	}
-	if src := problems[0].source; src != "screen (QR 1) line 1" && src != "screen (QR 2) line 1" {
+	if src := problems.listed[0].source; src != "screen (QR 1) line 1" && src != "screen (QR 2) line 1" {
 		t.Fatalf("problem source = %q, want the QR code's place in the selection", src)
 	}
 }

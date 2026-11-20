@@ -1,7 +1,6 @@
 package importers
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -29,13 +28,15 @@ type freeOTPPlusToken struct {
 	Period    int    `json:"period"`
 }
 
-func parseFreeOTPPlus(data []byte) ([]account.Account, error) {
+func parseFreeOTPPlus(data []byte, limit int) ([]account.Account, error) {
 	var f freeOTPPlusFile
-	if err := json.Unmarshal(data, &f); err != nil {
+	sd, err := decodeStream(data, "freeOTPPlusFile", &f,
+		streamSlice[freeOTPPlusToken](), streamSlice[string](), streamSlice[int]())
+	if err != nil {
 		return nil, fmt.Errorf("freeotp+: %w", err)
 	}
-	out := make([]account.Account, 0, len(f.Tokens))
-	for _, tk := range f.Tokens {
+	out := newAccountList(limit, streamLen(sd, &f.Tokens))
+	err = streamEach(sd, &f.Tokens, func(tk *freeOTPPlusToken) error {
 		issuer := tk.IssuerExt
 		if issuer == "" {
 			issuer = tk.IssuerInt
@@ -54,9 +55,9 @@ func parseFreeOTPPlus(data []byte) ([]account.Account, error) {
 		if strings.EqualFold(issuer, "Steam") && strings.EqualFold(typ, "TOTP") {
 			typ = "steam"
 		}
-		secret, err := javaSignedBytes(tk.Secret)
+		secret, err := javaSignedBytes(sd, &tk.Secret)
 		if err != nil {
-			return nil, fmt.Errorf("freeotp+ token %s: %w", otpauth.QuoteValue(issuer), err)
+			return fmt.Errorf("freeotp+ token %s: %w", otpauth.QuoteValue(issuer), err)
 		}
 		counter := tk.Counter
 		if strings.EqualFold(tk.Type, "HOTP") {
@@ -67,27 +68,34 @@ func parseFreeOTPPlus(data []byte) ([]account.Account, error) {
 		a, err := buildAccountRaw(typ, issuer, label, secret,
 			tk.Algo, tk.Digits, tk.Period, counter)
 		if err != nil {
-			return nil, fmt.Errorf("freeotp+ token %s: %w", otpauth.QuoteValue(issuer), err)
+			return fmt.Errorf("freeotp+ token %s: %w", otpauth.QuoteValue(issuer), err)
 		}
-		out = append(out, a)
+		return out.add(a)
+	})
+	if err != nil {
+		return nil, err
 	}
-	return out, nil
+	return out.accts, nil
 }
+
+var errSecretByteRange = errors.New("secret byte out of range")
 
 // javaSignedBytes converts Gson's byte[] rendering — a JSON array of Java
 // signed bytes, -128..127 — into raw key bytes.
-func javaSignedBytes(vals []int) ([]byte, error) {
-	if len(vals) == 0 {
-		return nil, errors.New("missing secret")
-	}
-	out := make([]byte, len(vals))
-	for _, v := range vals {
-		if v < -128 || v > 255 {
-			return nil, errors.New("secret byte out of range")
+func javaSignedBytes(sd *streamDecoder, vals *[]int) ([]byte, error) {
+	var out []byte
+	err := streamEach(sd, vals, func(v *int) error {
+		if *v < -128 || *v > 255 {
+			return errSecretByteRange
 		}
+		out = append(out, byte(*v))
+		return nil
+	})
+	if err != nil {
+		return nil, err
 	}
-	for i, v := range vals {
-		out[i] = byte(v)
+	if len(out) == 0 {
+		return nil, errors.New("missing secret")
 	}
 	return out, nil
 }

@@ -136,12 +136,15 @@ extension Importers {
     }
 
     /// Decodes a validated JSON document into a format's file struct, giving
-    /// Go's `encoding/json` error text on a type mismatch.
+    /// Go's `encoding/json` error text on a type mismatch. Returns the decoder,
+    /// which walks the struct's streamed slices.
+    @discardableResult
     static func decodeJSON<T>(_ doc: GoJSON, root: String, at node: Int? = nil, into value: inout T,
-                              _ decode: (GoJSONDecoder, Int, inout T) throws -> Void) throws {
+                              _ decode: (GoJSONDecoder, Int, inout T) throws -> Void) throws -> GoJSONDecoder {
         let decoder = GoJSONDecoder(doc, root: root)
         do { try decode(decoder, node ?? doc.root, &value) }
         catch let e as GoJSONTypeError { throw ImporterError.malformed(.invalidJSON, e.message) }
+        return decoder
     }
 }
 

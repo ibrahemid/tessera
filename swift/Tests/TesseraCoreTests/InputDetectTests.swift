@@ -260,6 +260,7 @@ final class InputDetectTests: XCTestCase {
             (.invalid, "--==", "invalid --=="),
             (.invalid, "e\u{301}\u{301}xyz", "invalid e\u{301}\u{301}x…"),
             (.exportJSON, "Aegis", "export-json Aegi…"),
+            (.exportJSON, "Ente", "export-json Ente"),
         ]
         for (kind, raw, want) in cases {
             XCTAssertEqual(Array(InputDetect.redact(kind, raw).unicodeScalars), Array(want.unicodeScalars), raw)
@@ -277,6 +278,28 @@ final class InputDetectTests: XCTestCase {
     func testClassifyByteOrderMarkIsInvalid() {
         XCTAssertEqual(InputDetect.classify("\u{feff}otpauth://totp/A?secret=JBSWY3DPEHPK3PXP"), .invalid)
         XCTAssertEqual(InputDetect.classify("\u{feff}[]"), .invalid)
+    }
+
+    func testParseTextKeepsTheFirstErrorsAndCountsTheRest() {
+        let link = "otpauth://totp/A?secret=JBSWY3DPEHPK3PXP"
+        let text = link + "\n" + String(repeating: "nope\n\n", count: InputDetect.maxItemErrors + 30) + link + "\n"
+        let report = InputDetect.parseTextReport(text)
+        XCTAssertEqual(report.accounts.count, 2)
+        XCTAssertEqual(report.errors.count, InputDetect.maxItemErrors)
+        XCTAssertEqual(report.omittedErrors, 30)
+        for (i, e) in report.errors.enumerated() {
+            XCTAssertEqual(e, InputDetect.ItemError(line: 2 + 2 * i, display: "invalid (4 characters)",
+                                                    reason: "unrecognized input", kind: .unrecognizedInput))
+        }
+        let (accounts, errors) = InputDetect.parseText(text)
+        XCTAssertEqual(accounts, report.accounts)
+        XCTAssertEqual(errors, report.errors)
+    }
+
+    func testParseTextReportCountsNothingUnderTheCap() {
+        let report = InputDetect.parseTextReport("nope\notpauth://totp/A\n")
+        XCTAssertEqual(report.errors.map(\.line), [1, 2])
+        XCTAssertEqual(report.omittedErrors, 0)
     }
 
     func testParseTextSkipsBlankLines() {

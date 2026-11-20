@@ -94,7 +94,7 @@ final class ImportersOrgTests: XCTestCase {
 
     func testPlaceGroupsKeepsLongNames() {
         let long = String(repeating: "n", count: 10000)
-        let placed = Importers.placeGroups(["", "  ", long, long, "b"])
+        let placed = Importers.placeGroups(["", long, long, "b"])
         XCTAssertEqual(placed.folder, long)
         XCTAssertEqual(placed.tags, ["b"])
     }

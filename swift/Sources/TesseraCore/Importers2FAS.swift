@@ -21,41 +21,41 @@ extension Importers {
 
     private static let twofasOTPType = #"struct { Account string "json:\"account\""; Issuer string "json:\"issuer\""; Digits int "json:\"digits\""; Period int "json:\"period\""; Algorithm string "json:\"algorithm\""; TokenType string "json:\"tokenType\""; Counter int64 "json:\"counter\"" }"#
 
-    static func parse2FAS(_ doc: GoJSON) throws -> [Account] {
-        var services = GoSlice<TwofasService>()
+    static func parse2FAS(_ doc: GoJSON, limit: Int) throws -> [Account] {
+        var services = GoStream<TwofasService>()
         var groupList: Int?
-        try wrapping("2fas: ") {
-            let d = GoJSONDecoder(doc, root: "twofasFile")
-            try d.object(doc.root, type: "importers.twofasFile", fields: ["services", "groups"]) { f, v in
-                if f == 1 { groupList = v; return }
-                try d.slice(v, &services, type: "[]importers.twofasService", zero: TwofasService()) { e, s in
-                    try d.object(e, type: "importers.twofasService", fields: ["name", "secret", "otp", "groupId"]) { f, v in
+        let d = GoJSONDecoder(doc, root: "twofasFile")
+        func service(_ e: Int, _ s: inout TwofasService) throws {
+            try d.object(e, type: "importers.twofasService", fields: ["name", "secret", "otp", "groupId"]) { f, v in
+                switch f {
+                case 0: try d.string(v, &s.name)
+                case 1: try d.string(v, &s.secret)
+                case 3: s.groupID = v
+                default:
+                    try d.object(v, type: twofasOTPType,
+                                 fields: ["account", "issuer", "digits", "period", "algorithm", "tokenType", "counter"]) { f, v in
                         switch f {
-                        case 0: try d.string(v, &s.name)
-                        case 1: try d.string(v, &s.secret)
-                        case 3: s.groupID = v
-                        default:
-                            try d.object(v, type: twofasOTPType,
-                                         fields: ["account", "issuer", "digits", "period", "algorithm", "tokenType", "counter"]) { f, v in
-                                switch f {
-                                case 0: try d.string(v, &s.otp.account)
-                                case 1: try d.string(v, &s.otp.issuer)
-                                case 2: try d.int(v, &s.otp.digits)
-                                case 3: try d.int(v, &s.otp.period)
-                                case 4: try d.string(v, &s.otp.algorithm)
-                                case 5: try d.string(v, &s.otp.tokenType)
-                                default: try d.int64(v, &s.otp.counter)
-                                }
-                            }
+                        case 0: try d.string(v, &s.otp.account)
+                        case 1: try d.string(v, &s.otp.issuer)
+                        case 2: try d.int(v, &s.otp.digits)
+                        case 3: try d.int(v, &s.otp.period)
+                        case 4: try d.string(v, &s.otp.algorithm)
+                        case 5: try d.string(v, &s.otp.tokenType)
+                        default: try d.int64(v, &s.otp.counter)
                         }
                     }
                 }
             }
         }
+        try wrapping("2fas: ") {
+            try d.object(doc.root, type: "importers.twofasFile", fields: ["services", "groups"]) { f, v in
+                if f == 1 { groupList = v; return }
+                try d.stream(v, &services, type: "[]importers.twofasService", zero: TwofasService(), service)
+            }
+        }
         let groups = indexGroups(doc, groupList, idKey: "id")
-        var out: [Account] = []
-        out.reserveCapacity(services.count)
-        for s in services.items {
+        var out = AccountList(limit: limit, count: services.count)
+        try d.each(services, zero: TwofasService(), service) { s in
             var issuer = s.otp.issuer
             if issuer.isEmpty { issuer = s.name }
             var a: Account
@@ -69,8 +69,9 @@ extension Importers {
             var names: [String] = []
             groupName(&names, groups, doc, s.groupID)
             (a.folder, a.tags) = placeGroups(names)
-            out.append(a)
+            try out.add(a)
+            return true
         }
-        return out
+        return out.accounts
     }
 }

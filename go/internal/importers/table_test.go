@@ -99,7 +99,7 @@ func runFixture(t *testing.T, e expectedEntry, data []byte) ([]account.Account, 
 		}
 		return accts, source, err
 	case "detect":
-		accts, errs := detect.ParseText(string(data))
+		accts, errs, _ := detect.ParseText(string(data))
 		if len(errs) > 0 {
 			return accts, "", errs[0]
 		}

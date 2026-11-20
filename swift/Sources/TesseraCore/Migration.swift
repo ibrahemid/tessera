@@ -20,7 +20,18 @@ public enum Migration {
     static let maxAccountsPerBatch = 10
     static let maxPayloadBytes = 800
 
+    /// Decodes an `otpauth-migration://` link into its accounts. A payload with
+    /// more than `Account.maxPerInput` parameters fails with
+    /// `TooManyAccountsError`.
     public static func parse(_ uri: String) throws -> [Account] {
+        try parse(uri, limit: Account.maxPerInput)
+    }
+
+    /// `parse` for a link that may yield at most `limit` accounts. The whole
+    /// payload is checked first; its parameters are then converted in order,
+    /// and the first one past `limit` fails the parse with
+    /// `TooManyAccountsError`.
+    static func parse(_ uri: String, limit: Int) throws -> [Account] {
         let u: GoURL
         do { u = try GoURL.parse(GoText.trimSpace(uri)) } catch {
             throw AccountError.invalid("migration: invalid URI")
@@ -42,15 +53,25 @@ public enum Migration {
         do { raw = try decodeBase64(data) } catch let e as Base64Error {
             throw AccountError.invalid("migration: base64-decode data: \(e.message)")
         }
-        let params = try decodePayload(raw[...])
-        if params.isEmpty {
+        var count = 0
+        try decodePayload(raw[...]) { _ in count += 1 }
+        if count == 0 {
             throw AccountError.invalid("migration: payload contained no otp parameters")
         }
-        return try params.enumerated().map { i, p in
-            do { return try p.toAccount() } catch let ParamError.invalid(m) {
-                throw AccountError.invalid("migration: otp parameter \(i): \(m)")
+        let keep = count <= limit
+        var accounts: [Account] = []
+        if keep { accounts.reserveCapacity(count) }
+        var converted = 0
+        try decodePayload(raw[...]) { p in
+            let a: Account
+            do { a = try p.toAccount() } catch let ParamError.invalid(m) {
+                throw AccountError.invalid("migration: otp parameter \(converted): \(m)")
             }
+            if converted >= limit { throw TooManyAccountsError() }
+            converted += 1
+            if keep { accounts.append(a) }
         }
+        return accounts
     }
 
     /// Splits `accounts` into transfer batches: at most ten accounts and 800
@@ -111,6 +132,7 @@ public enum Migration {
     /// ignored, the error offset as Go reports it.
     private static func decodeBase64(_ src: [UInt8]) throws -> [UInt8] {
         var out: [UInt8] = []
+        out.reserveCapacity(src.count / 4 * 3 + 3)
         var si = 0
         while si < src.count { si = try decodeQuantum(src, si, &out) }
         return out
@@ -132,7 +154,7 @@ public enum Migration {
     private static func decodeQuantum(_ src: [UInt8], _ start: Int, _ out: inout [UInt8]) throws -> Int {
         let pad = UInt8(ascii: "=")
         var si = start
-        var dbuf = [UInt8](repeating: 0, count: 4)
+        var val: UInt32 = 0
         var dlen = 4
         var j = 0
         while j < 4 {
@@ -143,7 +165,7 @@ public enum Migration {
             let c = src[si]
             si += 1
             if let v = base64Value(c) {
-                dbuf[j] = v
+                val |= UInt32(v) << (18 - 6 * j)
                 j += 1
                 continue
             }
@@ -160,17 +182,16 @@ public enum Migration {
             dlen = j
             break
         }
-        let val = UInt32(dbuf[0]) << 18 | UInt32(dbuf[1]) << 12 | UInt32(dbuf[2]) << 6 | UInt32(dbuf[3])
-        let bytes = [UInt8(truncatingIfNeeded: val >> 16), UInt8(truncatingIfNeeded: val >> 8),
-                     UInt8(truncatingIfNeeded: val)]
-        out.append(contentsOf: bytes[0..<(dlen - 1)])
+        out.append(UInt8(truncatingIfNeeded: val >> 16))
+        if dlen > 2 { out.append(UInt8(truncatingIfNeeded: val >> 8)) }
+        if dlen > 3 { out.append(UInt8(truncatingIfNeeded: val)) }
         return si
     }
 
     private struct OtpParams {
-        var secret: [UInt8] = []
-        var name: [UInt8] = []
-        var issuer: [UInt8] = []
+        var secret = ArraySlice<UInt8>()
+        var name = ArraySlice<UInt8>()
+        var issuer = ArraySlice<UInt8>()
         var algorithm: Int64 = 0
         var digits: Int64 = 0
         var otpType: Int64 = 0
@@ -216,9 +237,10 @@ public enum Migration {
         }
     }
 
-    private static func decodePayload(_ input: ArraySlice<UInt8>) throws -> [OtpParams] {
+    /// Calls `body` with each otp parameter of the payload in order; the
+    /// parameters' byte fields are slices of `input`.
+    private static func decodePayload(_ input: ArraySlice<UInt8>, _ body: (OtpParams) throws -> Void) throws {
         var b = input
-        var out: [OtpParams] = []
         while !b.isEmpty {
             let (num, typ) = try wire(Wire.consumeTag(&b), "migration: malformed payload tag")
             switch num {
@@ -227,7 +249,7 @@ public enum Migration {
                     throw AccountError.invalid("migration: otp_parameters has wire type \(typ), want bytes")
                 }
                 let sub = try wire(Wire.consumeBytes(&b), "migration: malformed otp_parameters")
-                out.append(try decodeOtpParameters(sub))
+                try body(try decodeOtpParameters(sub))
             case 2, 3, 4, 5:
                 guard typ == Wire.varintType else {
                     throw AccountError.invalid("migration: payload field \(num) has wire type \(typ), want varint")
@@ -237,17 +259,16 @@ public enum Migration {
                 try wire(Wire.consumeFieldValue(num, typ, &b), "migration: malformed unknown field \(num)")
             }
         }
-        return out
     }
 
     private static func decodeOtpParameters(_ input: ArraySlice<UInt8>) throws -> OtpParams {
         var b = input
         var p = OtpParams()
-        func bytesField(_ name: String, _ typ: Int) throws -> [UInt8] {
+        func bytesField(_ name: String, _ typ: Int) throws -> ArraySlice<UInt8> {
             guard typ == Wire.bytesType else {
                 throw AccountError.invalid("migration: \(name) has wire type \(typ), want bytes")
             }
-            return Array(try wire(Wire.consumeBytes(&b), "migration: malformed \(name)"))
+            return try wire(Wire.consumeBytes(&b), "migration: malformed \(name)")
         }
         func varintField(_ name: String, _ typ: Int) throws -> UInt64 {
             guard typ == Wire.varintType else {

@@ -9,26 +9,37 @@ import (
 )
 
 type onePUXFile struct {
-	Accounts []struct {
-		Vaults []struct {
-			Attrs json.RawMessage `json:"attrs"`
-			Items []onePUXItem    `json:"items"`
-		} `json:"vaults"`
-	} `json:"accounts"`
+	Accounts []onePUXAccount `json:"accounts"`
+}
+
+// Aliases keep type errors naming the unnamed struct types nested literals give.
+type onePUXAccount = struct {
+	Vaults []onePUXVault `json:"vaults"`
+}
+
+type onePUXVault = struct {
+	Attrs json.RawMessage `json:"attrs"`
+	Items []onePUXItem    `json:"items"`
+}
+
+type onePUXLoginField = struct {
+	Value       string `json:"value"`
+	Designation string `json:"designation"`
+}
+
+type onePUXSection = struct {
+	Fields []onePUXField `json:"fields"`
+}
+
+type onePUXField = struct {
+	Value json.RawMessage `json:"value"`
 }
 
 type onePUXItem struct {
 	Details struct {
-		NotesPlain  string `json:"notesPlain"`
-		LoginFields []struct {
-			Value       string `json:"value"`
-			Designation string `json:"designation"`
-		} `json:"loginFields"`
-		Sections []struct {
-			Fields []struct {
-				Value json.RawMessage `json:"value"`
-			} `json:"fields"`
-		} `json:"sections"`
+		NotesPlain  string             `json:"notesPlain"`
+		LoginFields []onePUXLoginField `json:"loginFields"`
+		Sections    []onePUXSection    `json:"sections"`
 	} `json:"details"`
 	Overview struct {
 		Title string          `json:"title"`
@@ -43,49 +54,60 @@ type onePUXVaultAttrs struct {
 
 // parse1PUXData reads the export.data document at the heart of a 1Password
 // 1PUX archive.
-func parse1PUXData(data []byte) ([]account.Account, error) {
+func parse1PUXData(data []byte, limit int) ([]account.Account, error) {
 	var f onePUXFile
-	if err := json.Unmarshal(data, &f); err != nil {
+	sd, err := decodeStream(data, "onePUXFile", &f,
+		streamSlice[onePUXAccount](), streamSlice[onePUXVault](), streamSlice[onePUXItem](),
+		streamSlice[onePUXLoginField](), streamSlice[onePUXSection](), streamSlice[onePUXField]())
+	if err != nil {
 		return nil, fmt.Errorf("1password: %w", err)
 	}
-	var out []account.Account
-	for _, acct := range f.Accounts {
-		for _, vault := range acct.Vaults {
+	out := newAccountList(limit, 0)
+	err = streamEach(sd, &f.Accounts, func(acct *onePUXAccount) error {
+		return streamEach(sd, &acct.Vaults, func(vault *onePUXVault) error {
 			var attrs onePUXVaultAttrs
 			rawObject(vault.Attrs, &attrs)
 			vaultName, _ := rawString(attrs.Name)
-			for _, item := range vault.Items {
+			folder := account.CleanText(vaultName)
+			return streamEach(sd, &vault.Items, func(item *onePUXItem) error {
 				username := ""
-				for _, lf := range item.Details.LoginFields {
+				err := streamEach(sd, &item.Details.LoginFields, func(lf *onePUXLoginField) error {
 					if lf.Designation == "username" {
 						username = lf.Value
-						break
+						return errStopStream
 					}
+					return nil
+				})
+				if err != nil {
+					return err
 				}
-				for _, section := range item.Details.Sections {
-					for _, field := range section.Fields {
+				return streamEach(sd, &item.Details.Sections, func(section *onePUXSection) error {
+					return streamEach(sd, &section.Fields, func(field *onePUXField) error {
 						var v struct {
 							TOTP string `json:"totp"`
 						}
 						if len(field.Value) == 0 || json.Unmarshal(field.Value, &v) != nil {
-							continue
+							return nil
 						}
 						a, ok, err := parseOTPValue(v.TOTP, item.Overview.Title, username)
 						if err != nil {
-							return nil, fmt.Errorf("1password item %s: %w", otpauth.QuoteValue(item.Overview.Title), err)
+							return fmt.Errorf("1password item %s: %w", otpauth.QuoteValue(item.Overview.Title), err)
 						}
 						if !ok {
-							continue
+							return nil
 						}
 						a.Note = account.CleanNote(item.Details.NotesPlain)
-						a.Folder = account.CleanText(vaultName)
+						a.Folder = folder
 						a.Tags = cleanTags(rawStrings(item.Overview.Tags))
 						a.Pinned = rawIsPositive(item.FavIndex)
-						out = append(out, a)
-					}
-				}
-			}
-		}
+						return out.add(a)
+					})
+				})
+			})
+		})
+	})
+	if err != nil {
+		return nil, err
 	}
-	return out, nil
+	return out.accts, nil
 }

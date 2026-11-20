@@ -30,15 +30,17 @@ type stratumEntry struct {
 	Counter   int64  `json:"Counter"`
 }
 
-func parseStratum(data []byte) ([]account.Account, error) {
+func parseStratum(data []byte, limit int) ([]account.Account, error) {
 	var f stratumFile
-	if err := json.Unmarshal(data, &f); err != nil {
+	sd, err := decodeStream(data, "stratumFile", &f, streamSlice[stratumEntry]())
+	if err != nil {
 		return nil, fmt.Errorf("stratum: %w", err)
 	}
 	categories := indexGroups[idGroup](f.Categories)
 	memberships := map[string][]json.RawMessage{}
-	for _, raw := range rawElements(f.AuthenticatorCategories) {
-		var m stratumMembership
+	var m stratumMembership
+	for raw := range rawElems(f.AuthenticatorCategories) {
+		m = stratumMembership{}
 		if !rawObject(raw, &m) {
 			continue
 		}
@@ -46,29 +48,43 @@ func parseStratum(data []byte) ([]account.Account, error) {
 			memberships[secret] = append(memberships[secret], m.CategoryID)
 		}
 	}
-	out := make([]account.Account, 0, len(f.Authenticators))
-	for _, e := range f.Authenticators {
+	placed := map[string]struct {
+		folder string
+		tags   []string
+	}{}
+	out := newAccountList(limit, streamLen(sd, &f.Authenticators))
+	err = streamEach(sd, &f.Authenticators, func(e *stratumEntry) error {
 		typ, err := stratumType(e.Type)
 		if err != nil {
-			return nil, fmt.Errorf("stratum entry %s: %w", otpauth.QuoteValue(e.Issuer), err)
+			return fmt.Errorf("stratum entry %s: %w", otpauth.QuoteValue(e.Issuer), err)
 		}
 		algo, err := stratumAlgorithm(e.Algorithm)
 		if err != nil {
-			return nil, fmt.Errorf("stratum entry %s: %w", otpauth.QuoteValue(e.Issuer), err)
+			return fmt.Errorf("stratum entry %s: %w", otpauth.QuoteValue(e.Issuer), err)
 		}
 		a, err := buildAccount(typ, e.Issuer, e.Username, e.Secret,
 			algo, e.Digits, e.Period, e.Counter)
 		if err != nil {
-			return nil, fmt.Errorf("stratum entry %s: %w", otpauth.QuoteValue(e.Issuer), err)
+			return fmt.Errorf("stratum entry %s: %w", otpauth.QuoteValue(e.Issuer), err)
 		}
-		var names []string
-		for _, id := range memberships[e.Secret] {
-			names = groupName(names, categories, id)
+		if ids, ok := memberships[e.Secret]; ok {
+			p, done := placed[e.Secret]
+			if !done {
+				var names []string
+				for _, id := range ids {
+					names = groupName(names, categories, id)
+				}
+				p.folder, p.tags = placeGroups(names)
+				placed[e.Secret] = p
+			}
+			a.Folder, a.Tags = p.folder, p.tags
 		}
-		a.Folder, a.Tags = placeGroups(names)
-		out = append(out, a)
+		return out.add(a)
+	})
+	if err != nil {
+		return nil, err
 	}
-	return out, nil
+	return out.accts, nil
 }
 
 func stratumType(t int) (string, error) {

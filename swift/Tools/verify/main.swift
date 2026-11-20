@@ -11,6 +11,9 @@ func check(_ cond: Bool, _ msg: String) {
     if cond { print("ok   - \(msg)") } else { print("FAIL - \(msg)"); failures += 1 }
 }
 
+if CommandLine.arguments.count == 4, CommandLine.arguments[1] == memoryProbeFlag {
+    runMemoryProbe(CommandLine.arguments[2], CommandLine.arguments[3])
+}
 guard CommandLine.arguments.count >= 2 else {
     FileHandle.standardError.write(Data("usage: verify <spec-dir> [importer-testdata-dir]\n".utf8)); exit(2)
 }
@@ -601,6 +604,7 @@ runOTPChecks(V, check)
 runExportChecks(vectorRoot, check)
 runMergeChecks(vectorRoot, check)
 runEnvelopeChecks(vectorRoot, check)
+runLimitChecks(check)
 
 print("")
 if failures == 0 { print("ALL SWIFT INTEROP CHECKS PASSED") } else { print("\(failures) CHECK(S) FAILED") }

@@ -7,7 +7,6 @@ import (
 	"os"
 
 	"github.com/ibrahemid/tessera/go/internal/account"
-	"github.com/ibrahemid/tessera/go/internal/detect"
 	"github.com/ibrahemid/tessera/go/internal/qr"
 	"github.com/ibrahemid/tessera/go/internal/screenshot"
 )
@@ -41,33 +40,28 @@ func (e *screenReadError) Unwrap() []error { return []error{e.reason, e.err} }
 // selection. The PNG holds a cleartext secret, so it lives for the length of
 // the call and no longer: the scratch directory is removed, and so is a
 // capture the desktop portal saved elsewhere.
-func addFromScreen(ctx context.Context) ([]account.Account, []importProblem, error) {
+func addFromScreen(ctx context.Context) ([]account.Account, problemList, error) {
 	dir, err := screenshot.ScratchDir()
 	if err != nil {
-		return nil, nil, err
+		return nil, problemList{}, err
 	}
 	defer os.RemoveAll(dir)
 
 	path, err := captureScreenPNG(ctx, dir)
 	if err != nil {
-		return nil, nil, err
+		return nil, problemList{}, err
 	}
 	defer removeCapture(path)
 	payloads, err := qr.DecodeFileAll(path)
 	if err != nil {
-		return nil, nil, &screenReadError{reason: screenReadReason(err), err: err}
+		return nil, problemList{}, &screenReadError{reason: screenReadReason(err), err: err}
 	}
-	var accts []account.Account
-	var problems []importProblem
-	for i, payload := range payloads {
-		src := screenSourceName
+	accts, problems := parseQRPayloads(payloads, func(i int) string {
 		if len(payloads) > 1 {
-			src = fmt.Sprintf(screenSourceNameMulti, i+1)
+			return fmt.Sprintf(screenSourceNameMulti, i+1)
 		}
-		parsed, errs := detect.ParseText(payload)
-		accts = append(accts, parsed...)
-		problems = append(problems, itemProblems(src, errs)...)
-	}
+		return screenSourceName
+	}, true)
 	return accts, problems, nil
 }
 

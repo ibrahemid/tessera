@@ -6,6 +6,7 @@
 package migration
 
 import (
+	"bytes"
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/hex"
@@ -103,8 +104,16 @@ func wireFailure(n int) error {
 
 // Parse decodes an otpauth-migration:// URI into one or more accounts. When the
 // export spans multiple QR codes (batch_size > 1), only the parameters present
-// in this single URI are returned; the caller merges batches.
+// in this single URI are returned; the caller merges batches. A payload with
+// more than account.MaxPerInput parameters fails with account.ErrTooMany.
 func Parse(uri string) ([]account.Account, error) {
+	return ParseLimit(uri, account.MaxPerInput)
+}
+
+// ParseLimit is Parse for a link that may yield at most limit accounts. The
+// whole payload is checked first; its parameters are then converted in order,
+// and the first one past limit fails the parse with account.ErrTooMany.
+func ParseLimit(uri string, limit int) ([]account.Account, error) {
 	u, err := url.Parse(strings.TrimSpace(uri))
 	if err != nil {
 		// url.Error embeds the URL, and the data parameter is the export
@@ -131,21 +140,36 @@ func Parse(uri string) ([]account.Account, error) {
 		return nil, fmt.Errorf("migration: base64-decode data: %w", err)
 	}
 
-	params, err := decodePayload(raw)
-	if err != nil {
+	count := 0
+	if err := decodePayload(raw, func(otpParams) error { count++; return nil }); err != nil {
 		return nil, err
 	}
-	if len(params) == 0 {
+	if count == 0 {
 		return nil, fmt.Errorf("migration: payload contained no otp parameters")
 	}
 
-	accounts := make([]account.Account, 0, len(params))
-	for i, p := range params {
+	keep := count <= limit
+	var accounts []account.Account
+	if keep {
+		accounts = make([]account.Account, 0, count)
+	}
+	converted := 0
+	err = decodePayload(raw, func(p otpParams) error {
 		a, err := p.toAccount()
 		if err != nil {
-			return nil, fmt.Errorf("migration: otp parameter %d: %w", i, err)
+			return fmt.Errorf("migration: otp parameter %d: %w", converted, err)
 		}
-		accounts = append(accounts, a)
+		if converted >= limit {
+			return account.ErrTooMany
+		}
+		converted++
+		if keep {
+			accounts = append(accounts, a)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
 	}
 	return accounts, nil
 }
@@ -175,62 +199,64 @@ func rawQueryValue(rawQuery, name string) (string, bool) {
 	return "", false
 }
 
-// otpParams holds the decoded fields of one OtpParameters message.
+// otpParams holds the decoded fields of one OtpParameters message; secret,
+// name and issuer point into the payload.
 type otpParams struct {
 	secret    []byte
-	name      string
-	issuer    string
+	name      []byte
+	issuer    []byte
 	algorithm int64
 	digits    int64
 	otpType   int64
 	counter   int64
 }
 
-// decodePayload walks the MigrationPayload wire bytes, collecting every
-// OtpParameters submessage. Unknown fields are skipped. Malformed wire data is
-// rejected with context.
-func decodePayload(b []byte) ([]otpParams, error) {
-	var out []otpParams
+// decodePayload walks the MigrationPayload wire bytes and calls fn with every
+// OtpParameters submessage in order. Unknown fields are skipped. Malformed wire
+// data is rejected with context; an error from fn ends the walk.
+func decodePayload(b []byte, fn func(otpParams) error) error {
 	for len(b) > 0 {
 		num, typ, n := protowire.ConsumeTag(b)
 		if n < 0 {
-			return nil, fmt.Errorf("migration: malformed payload tag: %w", wireFailure(n))
+			return fmt.Errorf("migration: malformed payload tag: %w", wireFailure(n))
 		}
 		b = b[n:]
 
 		switch num {
 		case fieldOtpParameters:
 			if typ != protowire.BytesType {
-				return nil, fmt.Errorf("migration: otp_parameters has wire type %d, want bytes", typ)
+				return fmt.Errorf("migration: otp_parameters has wire type %d, want bytes", typ)
 			}
 			sub, n := protowire.ConsumeBytes(b)
 			if n < 0 {
-				return nil, fmt.Errorf("migration: malformed otp_parameters: %w", wireFailure(n))
+				return fmt.Errorf("migration: malformed otp_parameters: %w", wireFailure(n))
 			}
 			b = b[n:]
 			p, err := decodeOtpParameters(sub)
 			if err != nil {
-				return nil, err
+				return err
 			}
-			out = append(out, p)
+			if err := fn(p); err != nil {
+				return err
+			}
 		case fieldVersion, fieldBatchSize, fieldBatchIndex, fieldBatchID:
 			if typ != protowire.VarintType {
-				return nil, fmt.Errorf("migration: payload field %d has wire type %d, want varint", num, typ)
+				return fmt.Errorf("migration: payload field %d has wire type %d, want varint", num, typ)
 			}
 			_, n := protowire.ConsumeVarint(b)
 			if n < 0 {
-				return nil, fmt.Errorf("migration: malformed payload field %d: %w", num, wireFailure(n))
+				return fmt.Errorf("migration: malformed payload field %d: %w", num, wireFailure(n))
 			}
 			b = b[n:]
 		default:
 			n := protowire.ConsumeFieldValue(num, typ, b)
 			if n < 0 {
-				return nil, fmt.Errorf("migration: malformed unknown field %d: %w", num, wireFailure(n))
+				return fmt.Errorf("migration: malformed unknown field %d: %w", num, wireFailure(n))
 			}
 			b = b[n:]
 		}
 	}
-	return out, nil
+	return nil
 }
 
 // decodeOtpParameters walks one OtpParameters submessage.
@@ -253,12 +279,12 @@ func decodeOtpParameters(b []byte) (otpParams, error) {
 				return p, fmt.Errorf("migration: malformed secret: %w", wireFailure(n))
 			}
 			b = b[n:]
-			p.secret = append([]byte(nil), v...)
+			p.secret = v
 		case paramName:
 			if typ != protowire.BytesType {
 				return p, fmt.Errorf("migration: name has wire type %d, want bytes", typ)
 			}
-			v, n := protowire.ConsumeString(b)
+			v, n := protowire.ConsumeBytes(b)
 			if n < 0 {
 				return p, fmt.Errorf("migration: malformed name: %w", wireFailure(n))
 			}
@@ -268,7 +294,7 @@ func decodeOtpParameters(b []byte) (otpParams, error) {
 			if typ != protowire.BytesType {
 				return p, fmt.Errorf("migration: issuer has wire type %d, want bytes", typ)
 			}
-			v, n := protowire.ConsumeString(b)
+			v, n := protowire.ConsumeBytes(b)
 			if n < 0 {
 				return p, fmt.Errorf("migration: malformed issuer: %w", wireFailure(n))
 			}
@@ -338,7 +364,7 @@ func (p otpParams) toAccount() (account.Account, error) {
 	}
 
 	a := account.Account{
-		Secret:    p.secret,
+		Secret:    bytes.Clone(p.secret),
 		Algorithm: "SHA1",
 		Digits:    6,
 		Period:    30,
@@ -352,14 +378,14 @@ func (p otpParams) toAccount() (account.Account, error) {
 	a.ID = id
 
 	// Label name may be "issuer:account"; split on the first ':'.
-	if before, after, ok := strings.Cut(p.name, ":"); ok {
+	if before, after, ok := strings.Cut(string(p.name), ":"); ok {
 		a.Issuer = account.CleanText(before)
 		a.Account = account.CleanText(after)
 	} else {
-		a.Account = account.CleanText(p.name)
+		a.Account = account.CleanText(string(p.name))
 	}
 	// The explicit issuer field, when present, is authoritative.
-	if iss := account.CleanText(p.issuer); iss != "" {
+	if iss := account.CleanText(string(p.issuer)); iss != "" {
 		a.Issuer = iss
 	}
 

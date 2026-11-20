@@ -36,7 +36,7 @@ type aegisEntry struct {
 	Favorite json.RawMessage `json:"favorite"`
 }
 
-func parseAegis(data []byte) ([]account.Account, error) {
+func parseAegis(data []byte, limit int) ([]account.Account, error) {
 	var f aegisFile
 	if err := json.Unmarshal(data, &f); err != nil {
 		return nil, fmt.Errorf("aegis: %w", err)
@@ -47,25 +47,29 @@ func parseAegis(data []byte) ([]account.Account, error) {
 		return nil, fmt.Errorf("Aegis export is encrypted; export with encryption off (Aegis: Settings > Import/Export > Export, untick encryption) and try again")
 	}
 	var db aegisDB
-	if err := json.Unmarshal(f.DB, &db); err != nil {
+	sd, err := decodeStream(f.DB, "aegisDB", &db, streamSlice[aegisEntry]())
+	if err != nil {
 		return nil, fmt.Errorf("aegis db: %w", err)
 	}
 	groups := indexGroups[uuidGroup](db.Groups)
-	out := make([]account.Account, 0, len(db.Entries))
-	for _, e := range db.Entries {
+	out := newAccountList(limit, streamLen(sd, &db.Entries))
+	err = streamEach(sd, &db.Entries, func(e *aegisEntry) error {
 		a, err := buildAccount(e.Type, e.Issuer, e.Name, e.Info.Secret,
 			e.Info.Algo, e.Info.Digits, e.Info.Period, e.Info.Counter)
 		if err != nil {
-			return nil, fmt.Errorf("aegis entry %s: %w", otpauth.QuoteValue(e.Name), err)
+			return fmt.Errorf("aegis entry %s: %w", otpauth.QuoteValue(e.Name), err)
 		}
 		a.Note = account.CleanNote(e.Note)
 		names := groupNames(nil, groups, e.Groups)
 		if legacy, ok := rawString(e.Group); ok {
-			names = append(names, legacy)
+			names = append(names, account.CleanText(legacy))
 		}
 		a.Folder, a.Tags = placeGroups(names)
 		a.Pinned = rawIsTrue(e.Favorite)
-		out = append(out, a)
+		return out.add(a)
+	})
+	if err != nil {
+		return nil, err
 	}
-	return out, nil
+	return out.accts, nil
 }

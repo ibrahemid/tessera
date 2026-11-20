@@ -91,6 +91,10 @@ public struct Account: Sendable, Equatable {
     /// The largest HOTP counter a vault may store; advancing from it is refused.
     public static let maxCounter: Int64 = Int64.max - 1
 
+    /// The most accounts one input may yield; a parse fails at the next one
+    /// with `TooManyAccountsError` (`/spec/otpauth.md`, input limits).
+    public static let maxPerInput = 100_000
+
     /// Whether the account is in the trash.
     public var isTrashed: Bool { deletedAt > 0 }
 
@@ -228,6 +232,13 @@ public enum PayloadError: Error, Equatable, Sendable, CustomStringConvertible, L
 public struct CounterRangeError: Error, Equatable, Sendable, CustomStringConvertible, LocalizedError {
     public let counter: Int64
     public var description: String { "counter outside 0..\(Account.maxCounter): cannot advance \(counter)" }
+    public var errorDescription: String? { description }
+}
+
+/// The error of a parse that meets an account past `Account.maxPerInput`.
+public struct TooManyAccountsError: Error, Equatable, Sendable, CustomStringConvertible, LocalizedError {
+    public init() {}
+    public var description: String { "input has more than \(Account.maxPerInput) accounts" }
     public var errorDescription: String? { description }
 }
 

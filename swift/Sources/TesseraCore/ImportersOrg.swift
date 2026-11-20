@@ -20,9 +20,8 @@ extension Importers {
         return mantissa.contains { $0 >= 0x31 && $0 <= 0x39 }
     }
 
-    static func rawElements(_ doc: GoJSON, _ node: Int?) -> [Int] {
-        guard let node, doc.kind(node) == .array else { return [] }
-        return doc.elements(node)
+    static func rawElements(_ doc: GoJSON, _ node: Int?) -> GoJSON.Elements {
+        doc.elements(ifArray: node)
     }
 
     static func rawObject(_ doc: GoJSON, _ node: Int?, fields: [String]) -> [Int?]? {
@@ -33,8 +32,8 @@ extension Importers {
         return values
     }
 
-    static func rawStrings(_ doc: GoJSON, _ node: Int?) -> [String] {
-        rawElements(doc, node).compactMap { rawString(doc, $0) }
+    static func rawStrings(_ doc: GoJSON, _ node: Int?) -> some Sequence<String> {
+        rawElements(doc, node).lazy.compactMap { rawString(doc, $0) }
     }
 
     static func indexGroups(_ doc: GoJSON, _ node: Int?, idKey: String) -> [[UInt8]: String] {
@@ -43,7 +42,7 @@ extension Importers {
             guard let g = rawObject(doc, e, fields: [idKey, "name"]),
                   let id = rawString(doc, g[0]),
                   let name = rawString(doc, g[1]) else { continue }
-            idx[Array(id.utf8)] = name
+            idx[Array(id.utf8)] = TextClean.text(name)
         }
         return idx
     }
@@ -57,7 +56,7 @@ extension Importers {
         for e in rawElements(doc, node) { groupName(&names, idx, doc, e) }
     }
 
-    static func cleanTags(_ tags: [String]) -> [String] {
+    static func cleanTags<S: Sequence<String>>(_ tags: S) -> [String] {
         var out: [String] = []
         var seen = Set<[UInt8]>()
         for t in tags {
@@ -68,8 +67,14 @@ extension Importers {
         return out
     }
 
+    /// Puts cleaned group names in a folder and tags, sharing each name with
+    /// every account in its group.
     static func placeGroups(_ names: [String]) -> (folder: String, tags: [String]) {
-        let clean = cleanTags(names)
+        var clean: [String] = []
+        var seen = Set<[UInt8]>()
+        for n in names where !n.isEmpty && seen.insert(Array(n.utf8)).inserted {
+            clean.append(n)
+        }
         guard let first = clean.first else { return ("", []) }
         return (first, Array(clean.dropFirst()))
     }

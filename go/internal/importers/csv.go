@@ -2,8 +2,8 @@ package importers
 
 import (
 	"bytes"
-	"encoding/csv"
 	"fmt"
+	"io"
 	"strings"
 
 	"github.com/ibrahemid/tessera/go/internal/account"
@@ -30,6 +30,11 @@ var csvHeaders = map[string]csvFormat{
 	"Title,Url,Username,Password,OTPAuth,Favorite,Archived,Tags,Notes": {name: "1Password", titleCol: 0, userCol: 2, otpCol: 4, noteCol: 8, pinCol: 5, tagsCol: 7},
 }
 
+// width is the number of leading fields a row's columns read.
+func (f csvFormat) width() int {
+	return max(f.titleCol, f.userCol, f.otpCol, f.noteCol, f.pinCol, f.tagsCol) + 1
+}
+
 var utf8BOM = []byte("\xef\xbb\xbf")
 
 // matchCSVHeader compares the first line of data, byte for byte, against the
@@ -51,45 +56,54 @@ func MatchCSVHeader(data []byte) bool {
 	return ok
 }
 
-func parseCSV(data []byte, f csvFormat) ([]account.Account, error) {
-	r := csv.NewReader(bytes.NewReader(bytes.TrimPrefix(data, utf8BOM)))
-	r.FieldsPerRecord = -1
-	rows, err := r.ReadAll()
-	if err != nil {
-		return nil, fmt.Errorf("%s csv: %w", f.name, err)
-	}
-	out := make([]account.Account, 0, len(rows))
-	for i, row := range rows {
-		if i == 0 {
+func parseCSV(data []byte, f csvFormat, limit int) ([]account.Account, error) {
+	data = bytes.TrimPrefix(data, utf8BOM)
+	r := newCSVReader(data, f.width())
+	out := newAccountList(limit, bytes.Count(data, []byte{'\n'}))
+	// A malformed record anywhere fails the whole file before any row error.
+	var rowErr error
+	for i := 0; ; i++ {
+		row, n, err := r.read()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return nil, fmt.Errorf("%s csv: %w", f.name, err)
+		}
+		if i == 0 || rowErr != nil {
 			continue
 		}
-		if f.otpCol >= len(row) {
+		if f.otpCol >= n {
 			continue
 		}
 		title, user := "", ""
-		if f.titleCol < len(row) {
+		if f.titleCol < n {
 			title = row[f.titleCol]
 		}
-		if f.userCol < len(row) {
+		if f.userCol < n {
 			user = row[f.userCol]
 		}
 		a, ok, err := parseOTPValue(row[f.otpCol], title, user)
 		if err != nil {
-			return nil, fmt.Errorf("%s row %d: %w", f.name, i+1, err)
+			rowErr = fmt.Errorf("%s row %d: %w", f.name, i+1, err)
+			continue
 		}
 		if !ok {
 			continue
 		}
-		if f.noteCol < len(row) {
+		if f.noteCol < n {
 			a.Note = account.CleanNote(row[f.noteCol])
 		}
-		if f.pinCol >= 0 && f.pinCol < len(row) {
+		if f.pinCol >= 0 && f.pinCol < n {
 			a.Pinned = strings.EqualFold(strings.TrimSpace(row[f.pinCol]), "true")
 		}
-		if f.tagsCol >= 0 && f.tagsCol < len(row) {
-			a.Tags = cleanTags(strings.Split(row[f.tagsCol], ";"))
+		if f.tagsCol >= 0 && f.tagsCol < n {
+			a.Tags = cleanTags(strings.SplitSeq(row[f.tagsCol], ";"))
 		}
-		out = append(out, a)
+		rowErr = out.add(a)
 	}
-	return out, nil
+	if rowErr != nil {
+		return nil, rowErr
+	}
+	return out.accts, nil
 }

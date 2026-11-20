@@ -291,9 +291,12 @@ func parseWatchAdd(add tui.Add) ([]account.Account, []string, error) {
 	if err != nil {
 		return nil, nil, watchErr{userMessage(err), err}
 	}
-	reasons := make([]string, 0, len(problems))
-	for _, p := range problems {
+	reasons := make([]string, 0, len(problems.listed)+1)
+	for _, p := range problems.listed {
 		reasons = append(reasons, p.source+": "+p.reason)
+	}
+	if problems.unlisted > 0 {
+		reasons = append(reasons, fmt.Sprintf("and %d more", problems.unlisted))
 	}
 	if len(accts) == 0 {
 		if len(reasons) > 0 {
