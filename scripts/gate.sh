@@ -184,6 +184,13 @@ check_app_release_settings() (
   grep -q 'keychain-access-groups' "$entitlements" || { printf '%s lacks keychain-access-groups\n' "$entitlements"; exit 1; }
 )
 
+# A warning in the app's own Swift sources fails the gate: the three logs cover the Debug build, the tests and Release.
+check_app_warnings() {
+  found="$(cat "$LOG_DIR/xcodebuild.log" "$LOG_DIR/xcodebuild-unit.log" "$LOG_DIR/xcodebuild-release.log" 2>/dev/null |
+    grep -E '\.swift:[0-9]+:[0-9]+: warning:' | sed "s#^$ROOT/##" | sort -u | head -n 20)"
+  [ -z "$found" ] || { printf '%s\n' "$found"; return 1; }
+}
+
 # Text a person reads uses the ellipsis character; three dots closing a string literal are a typing slip.
 check_app_ellipsis() {
   found="$(grep -rnE --include='*.swift' '[A-Za-z0-9 ]\.\.\."' "$ROOT/swift/App/Sources")"
@@ -222,6 +229,7 @@ gate_app() {
   run_check app-release-build check_app_release_build
   run_check app-release-symbols check_app_release_symbols
   run_check app-release-settings check_app_release_settings
+  run_check app-warnings check_app_warnings
 }
 
 gate_shell() {
