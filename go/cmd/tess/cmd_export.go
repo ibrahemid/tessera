@@ -31,7 +31,7 @@ func newExportCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "export [query]",
 		Short: "Export accounts as otpauth URIs, base32 secrets, QR images, another app's export, or an encrypted vault copy",
-		Long: `Export account data (CLEARTEXT secrets — handle with care):
+		Long: `Export account data. All output except --file holds secrets in cleartext:
 
   tess export --uri                 # all accounts as otpauth:// URIs (bulk backup / migrate)
   tess export --uri github          # one account's otpauth URI

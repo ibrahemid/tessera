@@ -40,7 +40,7 @@ exits non-zero when any check failed. It adds `$(go env GOPATH)/bin` to `PATH`.
 | `swift` | `swift-verify`: the interop verifier against `spec/` and the importer fixtures; `swift-test`: `swift test` | swiftc; full Xcode for `swift test` |
 | `app` | `app-entitlements`: `keychain-access-groups` in `Tessera.entitlements` is a one-entry array holding `$(AppIdentifierPrefix)$(PRODUCT_BUNDLE_IDENTIFIER)`, and without it the file equals `Tessera-AdHoc.entitlements`; `app-ellipsis`: no Swift string literal in `App/Sources` ends with a letter, digit or space followed by three periods; `app-build`: Debug build for testing, signed ad hoc with `App/Resources/Tessera-AdHoc.entitlements`, warnings as errors; `app-unit`: the `TesseraAppTests` unit tests, 60 seconds per test by default and 120 at most; `app-release-build`: a Release build, signed ad hoc, warnings as errors; `app-release-symbols`: the Release binary holds none of the test doubles `InMemoryKeyItemStore`, `SoftwareEnclaveKey` and `UITestOwnerAuthenticator` | full Xcode, xcodegen |
 | `shell` | shellcheck on `install.sh`, `test/install_test.sh`, `scripts/gate.sh`, `scripts/release-check.sh`, `test/linux/run.sh`, `test/linux/digest.sh`, `test/linux/fake-slurp` and `integrations/alfred/build.sh`, then `test/install_test.sh` | shellcheck |
-| `site` | `site-test`: `node --test scripts/release-model.test.mjs`; `site-build`: `npm run build`; `site-dist`: `scripts/check-dist.mjs` on `dist/`, which checks one `h1` per page, a meta description of at most 160 characters, that root-relative links and anchors resolve, and that each `og:image` exists | Node 22.23.4 or later, `npm ci` in `site/` first |
+| `site` | `site-test`: `node --test scripts/release-model.test.mjs scripts/cli-docs.test.mjs`; `site-cli-docs`: `scripts/cli-docs.mjs --check`, which builds `tess` from `go/` and fails when `src/data/cli.json` differs from what it prints; `site-build`: `npm run build`; `site-dist`: `scripts/check-dist.mjs` on `dist/`, which checks one `h1` per page, a meta description of at most 160 characters, that root-relative links and anchors resolve, and that each `og:image` exists | Node 22.23.4 or later, Go, `npm ci` in `site/` first |
 | `integrations` | Raycast build, eslint, prettier, tsc and vitest; Alfred tests, plist lint and build; both launchers' tests against a real `tess` and a scratch vault, which fail when any test is skipped | Node, Go; runs `npm ci` in `integrations/raycast` when `node_modules` is missing |
 | `release` | `scripts/release-check.sh` (below) | Docker, a `vX.Y.Z` tag |
 | `linux` | `linux-test`: `test/linux/run.sh --go-test`, `go vet` and `go test` in the `golang:1.27` container; then `test/linux/run.sh` with every suite (below), against the release check's packages when `.status/gate/release/tree-a/go/dist` exists | Docker |
@@ -201,8 +201,10 @@ Every job except `windows` prints the gate logs when it fails.
 | `integrations` | `scripts/gate.sh integrations` |
 | `shell` | `scripts/gate.sh shell` |
 
-`.github/workflows/site.yml` runs for changes under `site/`: `npm ci`, the
-release model test, `npm run build` and `scripts/check-dist.mjs`.
+`.github/workflows/site.yml` runs for changes under `site/` and `go/` (except
+`_test.go` files), to `README.md` and to itself: `npm ci`, the release model and CLI
+docs tests, `scripts/cli-docs.mjs --check`, `npm run build` and
+`scripts/check-dist.mjs`.
 
 ## Releases
 

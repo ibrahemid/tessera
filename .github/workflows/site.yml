@@ -3,9 +3,9 @@ name: site
 on:
   push:
     branches: [main]
-    paths: ["site/**"]
+    paths: ["site/**", "go/**", "!go/**/*_test.go", "README.md", ".github/workflows/site.yml"]
   pull_request:
-    paths: ["site/**"]
+    paths: ["site/**", "go/**", "!go/**/*_test.go", "README.md", ".github/workflows/site.yml"]
 
 permissions:
   contents: read
@@ -23,7 +23,12 @@ jobs:
           node-version: 26
           cache: npm
           cache-dependency-path: site/package-lock.json
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go/go.mod
+          cache-dependency-path: go/go.sum
       - run: npm ci
-      - run: node --test scripts/release-model.test.mjs
+      - run: node --test scripts/release-model.test.mjs scripts/cli-docs.test.mjs
+      - run: node scripts/cli-docs.mjs --check
       - run: npm run build
       - run: node scripts/check-dist.mjs dist
