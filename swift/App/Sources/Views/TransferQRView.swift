@@ -1,0 +1,152 @@
+import AppKit
+import SwiftUI
+import TesseraCore
+
+/// Google Authenticator transfer codes, one batch at a time. The codes carry
+/// the secrets, so the sheet stays out of screen capture and closes on lock.
+struct TransferQRView: View {
+    @EnvironmentObject var model: AppModel
+    @Environment(\.dismiss) var dismiss
+    @StateObject private var batches: TransferBatches
+    @State private var images: [String: NSImage] = [:]
+
+    init(accounts: [Account]) {
+        _batches = StateObject(wrappedValue: TransferBatches(accounts: accounts))
+    }
+
+    #if DEBUG
+    init(accounts: [Account], batchID: Int32, showing index: Int) {
+        let batches = TransferBatches(accounts: accounts, batchID: batchID)
+        batches.show(index)
+        _batches = StateObject(wrappedValue: batches)
+    }
+    #endif
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("Transfer to Google Authenticator").font(Typo.display(18)).foregroundStyle(Palette.textPrimary)
+            if let batch = batches.current {
+                Text("In Google Authenticator, tap Transfer accounts, then Import accounts, and scan each code.")
+                    .font(Typo.label(12)).foregroundStyle(Palette.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                code(batch)
+                names(batch)
+            } else if batches.skipped.isEmpty {
+                Text("No accounts to transfer.")
+                    .font(Typo.label(12)).foregroundStyle(Palette.textSecondary)
+            } else {
+                Text("Google Authenticator can’t store any of these accounts.")
+                    .font(Typo.label(12)).foregroundStyle(Palette.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if !batches.skipped.isEmpty { ExportSkipList(skipped: batches.skipped, maxHeight: 96) }
+            footer
+        }
+        .padding(20).frame(width: 400).background(Palette.background)
+        .background(CaptureShield())
+        .onAppear(perform: renderImages)
+        .onChange(of: batches.batches) { _, _ in renderImages() }
+        .onChange(of: model.isLocked) { _, locked in if locked { dismiss() } }
+    }
+
+    private func renderImages() {
+        var made: [String: NSImage] = [:]
+        for batch in batches.batches { made[batch.uri] = images[batch.uri] ?? QRImage.generate(from: batch.uri) }
+        images = made
+    }
+
+    private func code(_ batch: TransferBatch) -> some View {
+        VStack(spacing: 8) {
+            Group {
+                if let rendered = images[batch.uri] {
+                    Image(nsImage: rendered).interpolation(.none).resizable()
+                } else {
+                    Color.white
+                }
+            }
+            .frame(width: 240, height: 240)
+            .padding(10)
+            .background(.white, in: RoundedRectangle(cornerRadius: 8))
+            .accessibilityLabel("QR code \(batch.index + 1) of \(batch.count)")
+            Text("\(batch.index + 1) of \(batch.count)")
+                .font(Typo.label(12, .medium)).foregroundStyle(Palette.textSecondary)
+                .accessibilityHidden(true)
+        }
+        .frame(maxWidth: .infinity)
+    }
+
+    private func names(_ batch: TransferBatch) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            SectionLabel(batch.names.count == 1 ? "1 account" : "\(batch.names.count) accounts")
+            CappedScroll(maxHeight: 96) {
+                VStack(alignment: .leading, spacing: 3) {
+                    ForEach(Array(batch.names.enumerated()), id: \.offset) { _, name in
+                        Text(name).font(Typo.label(12)).foregroundStyle(Palette.textPrimary)
+                            .lineLimit(1).truncationMode(.middle)
+                    }
+                }
+                .padding(.horizontal, 4)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+    }
+
+    private var footer: some View {
+        HStack(spacing: 10) {
+            if batches.batches.count > 1 {
+                Button("Previous") { batches.previous() }
+                    .disabled(!batches.canGoBack)
+                    .keyboardShortcut(.leftArrow, modifiers: [])
+                Button("Next") { batches.next() }
+                    .disabled(!batches.canGoForward)
+                    .keyboardShortcut(.rightArrow, modifiers: [])
+            }
+            Spacer()
+            ActionButton("Done") { dismiss() }
+        }
+    }
+}
+
+/// Accounts an export left out, or wrote without a field, with the reason.
+struct ExportSkipList: View {
+    let skipped: [ExportSkip]
+    var maxHeight: CGFloat = 120
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            SectionLabel("Left out")
+            CappedScroll(maxHeight: maxHeight) {
+                VStack(alignment: .leading, spacing: 6) {
+                    ForEach(Array(skipped.enumerated()), id: \.offset) { _, skip in
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(skip.label).font(Typo.label(12, .medium)).foregroundStyle(Palette.textPrimary)
+                                .lineLimit(1).truncationMode(.middle)
+                            Text(skip.reason).font(Typo.label(11)).foregroundStyle(Palette.textSecondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        .accessibilityElement(children: .combine)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .padding(.horizontal, 11).padding(.vertical, 9)
+            .background(Palette.surfaceHi, in: RoundedRectangle(cornerRadius: 9))
+            .overlay(RoundedRectangle(cornerRadius: 9).stroke(Palette.border, lineWidth: 1))
+        }
+    }
+}
+
+/// A scroll view as tall as its content, up to `maxHeight`.
+struct CappedScroll<Content: View>: View {
+    let maxHeight: CGFloat
+    @ViewBuilder let content: Content
+    @State private var contentHeight: CGFloat?
+
+    var body: some View {
+        ScrollView {
+            content.onGeometryChange(for: CGFloat.self) { $0.size.height } action: { contentHeight = $0 }
+        }
+        .scrollBounceBehavior(.basedOnSize)
+        .frame(height: min(contentHeight ?? maxHeight, maxHeight))
+    }
+}
