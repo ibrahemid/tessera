@@ -9,22 +9,36 @@ extension AppModel {
         clipboard.copy(value, kind: kind, to: pasteboard)
     }
 
-    /// Copy an account's otpauth setup link (cleartext secret) to the clipboard.
+    enum SetupSecret { case link, key }
+
+    /// Copy an account's otpauth setup link (cleartext secret) to the clipboard
+    /// once the Mac's owner confirms.
     func copySetupLink(_ account: Account, to pasteboard: any SecretPasteboard = NSPasteboard.general) {
-        guard copyToPasteboard(otpauthURI(for: account), kind: .secret, to: pasteboard) else {
-            present(.failure(UserMessage.copyFailed))
-            return
-        }
-        present(.info("Copied setup link for \(account.displayName)"))
+        Task { await copySetupSecret(.link, of: account, to: pasteboard) }
     }
 
-    /// Copy an account's base32 setup key (cleartext secret) to the clipboard.
+    /// Copy an account's base32 setup key (cleartext secret) to the clipboard
+    /// once the Mac's owner confirms.
     func copySecretKey(_ account: Account, to pasteboard: any SecretPasteboard = NSPasteboard.general) {
-        guard copyToPasteboard(secretBase32(for: account), kind: .secret, to: pasteboard) else {
+        Task { await copySetupSecret(.key, of: account, to: pasteboard) }
+    }
+
+    func copySetupSecret(_ secret: SetupSecret, of account: Account,
+                         to pasteboard: any SecretPasteboard = NSPasteboard.general) async {
+        switch await confirmOwner(to: secret == .link ? .copySetupLink : .copySetupKey) {
+        case .passed: break
+        case .cancelled: return
+        case .failed(let text):
+            present(.failure(text))
+            return
+        }
+        let value = secret == .link ? otpauthURI(for: account) : secretBase32(for: account)
+        guard copyToPasteboard(value, kind: .secret, to: pasteboard) else {
             present(.failure(UserMessage.copyFailed))
             return
         }
-        present(.info("Copied setup key for \(account.displayName)"))
+        present(.info(secret == .link ? "Copied setup link for \(account.displayName)"
+                                      : "Copied setup key for \(account.displayName)"))
     }
 }
 

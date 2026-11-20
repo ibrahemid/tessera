@@ -16,6 +16,12 @@ extension NoticeAction {
 
 enum NoticeSource { case action, background }
 
+/// A report kept for the vault it is about.
+struct HeldKeyChangeReport: Equatable {
+    let text: String
+    let vaultPath: String
+}
+
 extension AppModel.Notice {
     /// How long the capsule stays up while the pointer is outside it.
     var lifetime: Duration {
@@ -91,5 +97,24 @@ extension AppModel {
         pendingNotice = nil
         guard !isLocked else { return }
         notice = next
+    }
+
+    /// Shows `text` once the main window is key with this vault open: an
+    /// unlock in the quick access panel has no capsule to show it in.
+    func presentKeyChangeReport(_ text: String) {
+        heldKeyChangeReport = HeldKeyChangeReport(text: text, vaultPath: store.vaultURL.path)
+        showHeldKeyChangeReport()
+    }
+
+    func mainWindowKeyChanged(_ isKey: Bool) {
+        isMainWindowKey = isKey
+        showHeldKeyChangeReport()
+    }
+
+    func showHeldKeyChangeReport() {
+        guard isMainWindowKey, !isLocked, let held = heldKeyChangeReport else { return }
+        heldKeyChangeReport = nil
+        guard held.vaultPath == store.vaultURL.path else { return }
+        present(.info(held.text))
     }
 }

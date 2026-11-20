@@ -1,8 +1,6 @@
 import Foundation
 
 extension UserMessage {
-    enum RestoreSource: Equatable { case backup, rollback }
-
     static let notAVault = "That file isn’t a Tessera vault."
     static let couldNotOpenVault = "Couldn’t open that vault."
     static let cancelButton = "Cancel"
@@ -15,6 +13,16 @@ extension UserMessage {
     static let restoreDamagedConfirm = "Restore"
 
     static func nowUsing(_ path: String) -> String { "Now using \(path)" }
+
+    static func newerFormat(_ name: String) -> String {
+        "\(name) was saved by a newer version of Tessera. Update Tessera to open it."
+    }
+
+    /// A reset that stopped before changing anything.
+    static func vaultNotTrashed(_ error: Error, fileName: String) -> String {
+        let reason = (error as NSError).localizedFailureReason.map { " \($0)" } ?? ""
+        return "Couldn’t move \(fileName) to the Trash, so nothing was reset.\(reason)"
+    }
 
     static func vaultSwitchTitle(_ fileName: String) -> String { "Use “\(fileName)” as your vault?" }
 
@@ -36,9 +44,43 @@ extension UserMessage {
 
     static func restoreDamagedTitle(vaultName: String) -> String { "Restore \(vaultName)?" }
 
-    static func restoreDamagedBody(source: RestoreSource, vaultName: String) -> String {
+    static func restoreDamagedBody(source: VaultCopy, vaultName: String) -> String {
         let copy = source == .backup ? "the previous version" : "the copy from before the key change"
         return "Tessera replaces it with \(copy) and keeps the damaged file as \(vaultName).damaged."
+    }
+
+    /// What a reset left of the old vault, nil when it left nothing.
+    static func resetLeftovers(_ leftovers: ResetLeftovers) -> String? {
+        var lines: [String] = []
+        var kept = leftovers.keptCopies.map(oldCopyName)
+        if leftovers.keptKeys > 0 {
+            kept.append(leftovers.keptKeys == 1
+                        ? "a key of the old vault in this Mac’s Keychain"
+                        : "\(leftovers.keptKeys) keys of the old vault in this Mac’s Keychain")
+        }
+        if !kept.isEmpty {
+            lines.append("Tessera started over, but couldn’t remove \(listed(kept)). It tries again each time the vault opens.")
+        }
+        if !leftovers.deletedCopies.isEmpty {
+            let names = listed(leftovers.deletedCopies.map(oldCopyName))
+            let pronoun = leftovers.deletedCopies.count == 1 ? "it" : "them"
+            lines.append(sentenceStart(names) + " couldn’t go to the Trash, so Tessera deleted \(pronoun).")
+        }
+        return lines.isEmpty ? nil : lines.joined(separator: " ")
+    }
+
+    private static func oldCopyName(_ copy: VaultCopy) -> String {
+        copy == .backup ? "the old vault’s previous version" : "the old vault’s copy from before the key change"
+    }
+
+    private static func listed(_ items: [String]) -> String {
+        guard items.count > 1 else { return items.first ?? "" }
+        return items.dropLast().joined(separator: ", ") + " and " + items[items.count - 1]
+    }
+
+    private static func sentenceStart(_ s: String) -> String {
+        guard let first = s.first else { return s }
+        return first.uppercased() + s.dropFirst()
     }
 
     static func text(for e: VaultWriteError) -> String {
@@ -51,6 +93,8 @@ extension UserMessage {
             return "\(url.lastPathComponent) already exists."
         case .unparseable(let url):
             return "\(url.lastPathComponent) is damaged or from a newer Tessera. Restore from a backup."
+        case .newerFormat(let url):
+            return UserMessage.newerFormat(url.lastPathComponent)
         case .noWraps:
             return "Couldn’t save a vault with no way to unlock it."
         case .concurrentChange(let url):

@@ -15,6 +15,40 @@ struct TestArgon2: Argon2idProvider {
     }
 }
 
+/// Blocks the threads that pass it while held, for synchronous work that a
+/// test must stop part way.
+final class BlockingGate: Sendable {
+    private struct State {
+        var isHeld = false
+        var waiting = 0
+    }
+
+    private let state = OSAllocatedUnfairLock(initialState: State())
+    private let opened = DispatchSemaphore(value: 0)
+
+    var waiting: Int { state.withLock { $0.waiting } }
+
+    func hold() { state.withLock { $0.isHeld = true } }
+
+    func release() {
+        let blocked = state.withLock { s -> Int in
+            s.isHeld = false
+            defer { s.waiting = 0 }
+            return s.waiting
+        }
+        for _ in 0..<blocked { opened.signal() }
+    }
+
+    func pass() {
+        let mustWait = state.withLock { s -> Bool in
+            guard s.isHeld else { return false }
+            s.waiting += 1
+            return true
+        }
+        if mustWait { opened.wait() }
+    }
+}
+
 /// An in-memory key item store whose operations can be made to fail or to
 /// return other bytes than were written.
 final class FaultyKeyItemStore: KeyItemStore, Sendable {
@@ -28,6 +62,8 @@ final class FaultyKeyItemStore: KeyItemStore, Sendable {
     }
 
     let base = InMemoryKeyItemStore()
+    /// Blocks item reads while held; reads run off the main actor.
+    let readGate = BlockingGate()
     private let faults = OSAllocatedUnfairLock(initialState: Faults())
 
     func setFaults(_ change: (inout Faults) -> Void) {
@@ -40,6 +76,7 @@ final class FaultyKeyItemStore: KeyItemStore, Sendable {
     }
 
     func read(account: String) throws(KeyItemError) -> KeyItem {
+        readGate.pass()
         let current = faults.withLock { $0 }
         if let error = current.read { throw error }
         let item = try base.read(account: account)

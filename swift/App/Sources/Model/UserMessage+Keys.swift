@@ -4,17 +4,38 @@ import TesseraCore
 
 extension UserMessage {
     static let changeRecoveryPassphraseReason = "change the recovery passphrase"
+    static let addRecoveryPassphraseReason = "add a recovery passphrase to Tessera"
+    static let resetReason = "reset Tessera"
     static let turnOnTouchIDReason = "turn on Touch ID for Tessera"
     static let turnOffTouchIDReason = "turn off Touch ID for Tessera"
     static let recoveryPassphraseUnchanged = "The recovery passphrase is unchanged."
+    static let recoveryPassphraseSaved = "Recovery passphrase saved."
+    static let keyChangeFinished = "Key change finished."
 
-    private static let keyEntryDamaged = "This vault’s key for this Mac is damaged. Open the vault with its recovery passphrase."
-    private static let keyMissing = "This Mac’s key for the vault isn’t in the Keychain. Open the vault with its recovery passphrase."
+    static let touchIDRecoveryTitle = "Add a recovery passphrase"
+    static let touchIDRecoveryExplanation = "With Touch ID on, changing your enrolled fingerprints locks this vault. A recovery passphrase still opens it, on this Mac and with the tess CLI. At least \(PasswordRule.minLength) characters."
+    static let touchIDWithoutRecoveryAction = "Turn on without one…"
+    static let touchIDWithoutRecoveryTitle = "Turn on Touch ID without a recovery passphrase?"
+    static let touchIDWithoutRecoveryMessage = "If your enrolled fingerprints change, nothing opens this vault again. Only an encrypted backup brings its accounts back."
+
+    static let pendingKeyChangeFinish = "The vault’s old key is still in it. Enter the recovery passphrase to finish moving to the new key."
+    static let pendingKeyChangeNeedsPassphrase = "The vault’s old key is still in it. Setting a recovery passphrase finishes moving to the new key."
+    static let finishKeyChangeExplanation = "Enter the vault’s recovery passphrase. The passphrase stays the same."
+
+    /// A finished key change's line, followed by what it removed, if anything.
+    static func keyChangeLine(_ done: String, report: String?) -> String {
+        report.map { "\(done) \($0)" } ?? done
+    }
+
+    private static let withoutThisMacsKey = "Open the vault with its recovery passphrase. Without one, reset Tessera and restore an encrypted backup."
+    private static let keyEntryDamaged = "This vault’s key for this Mac is damaged. " + withoutThisMacsKey
+    private static let keyMissing = "This Mac’s key for the vault isn’t in the Keychain. " + withoutThisMacsKey
 
     static func text(for e: SEKeyError) -> String {
         switch e {
         case .notAvailable: return "This Mac has no Secure Enclave, so Touch ID can’t protect the vault."
-        case .noWrap: return "This vault has no key for this Mac. Open it with its recovery passphrase."
+        case .noWrap:
+            return "This vault has no key for this Mac. Open it with its recovery passphrase, or on the Mac that holds its key."
         case .keyItemMissing: return keyMissing
         case .readBackMismatch: return "The Keychain returned a different key than Tessera saved, so nothing changed. Try again."
         case .verifyFailed: return "The new key didn’t open the vault, so Tessera kept the old one. Try again."
@@ -43,7 +64,7 @@ extension UserMessage {
         case .verificationFailed:
             return "Tessera couldn’t confirm the updated vault, so it kept the previous version. Try again."
         case .restoreFailed:
-            return "Tessera couldn’t put back the previous vault after a failed key update. Open the vault with its recovery passphrase or restore from a backup."
+            return "Tessera couldn’t put back the previous vault after a failed key update. " + withoutThisMacsKey
         case .changedByAnotherApp:
             return "Another app changed the vault while Tessera was updating its key. Tessera kept that version. Try again."
         }
@@ -60,7 +81,7 @@ extension UserMessage {
         switch e {
         case .noWraps: return "This vault has no way to open it. Restore from a backup."
         case .tooManyWraps: return "This vault already has 16 ways to open it, the most it can hold, so Tessera can’t add another."
-        case .appOnlyVault: return "This vault has no passphrase. It opens only with this Mac’s key."
+        case .appOnlyVault: return "This vault has no passphrase. Open it on the Mac that holds its key."
         case .invalidSecureEnclaveWrap: return keyEntryDamaged
         case .backupNeedsPassphrase: return "Only a vault with a recovery passphrase can be backed up. Set one in Settings, then try again."
         }

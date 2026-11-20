@@ -214,7 +214,9 @@ struct VaultWriter: VaultTransaction {
     }
 
     private static func snapshot(of bytes: Data, at url: URL) throws -> VaultSnapshot {
-        guard let envelope = try? Envelope.decode(bytes) else { throw VaultWriteError.unparseable(url) }
+        guard let envelope = try? Envelope.decode(bytes) else {
+            throw Envelope.isNewerFormat(bytes) ? VaultWriteError.newerFormat(url) : VaultWriteError.unparseable(url)
+        }
         return VaultSnapshot(bytes: bytes, envelope: envelope, modifiedAt: DurableFile.modificationDate(of: url))
     }
 

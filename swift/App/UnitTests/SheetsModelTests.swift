@@ -73,30 +73,45 @@ final class SheetsDuplicateScanTests: XCTestCase {
 
 final class SheetsResetConfirmationTests: XCTestCase {
     func testExternalVaultDisconnectsWithoutDeleting() {
-        let c = ResetConfirmation(isExternal: true, vaultPath: "~/vault.json", accountCount: 3, lastBackup: nil)
+        let c = ResetConfirmation(isExternal: true, vaultPath: "~/vault.json", accountCount: 3, lastBackup: nil, copies: [])
         XCTAssertEqual(c.action, "Disconnect vault")
         XCTAssertTrue(c.message.contains("~/vault.json"))
         XCTAssertTrue(c.message.contains("isn’t deleted"))
     }
 
     func testBuiltInVaultNamesWhatIsDeletedAndMissingBackup() {
-        let c = ResetConfirmation(isExternal: false, vaultPath: "~/Library/vault.json", accountCount: 2, lastBackup: nil)
+        let c = ResetConfirmation(isExternal: false, vaultPath: "~/Library/vault.json", accountCount: 2, lastBackup: nil, copies: [])
         XCTAssertEqual(c.title, "Reset Tessera?")
         XCTAssertEqual(c.action, "Delete vault")
-        XCTAssertTrue(c.message.hasPrefix("Deletes 2 accounts, the vault file at ~/Library/vault.json and its key in this Mac’s Keychain."))
+        XCTAssertTrue(c.message.hasPrefix("Moves the vault file at ~/Library/vault.json, with its 2 accounts, to the Trash and deletes its key in this Mac’s Keychain."))
         XCTAssertTrue(c.message.contains("No backup of this vault is on record. Export one first"))
     }
 
     func testLockedVaultWithoutBackupSaysAccountsCannotBeRecovered() {
-        let c = ResetConfirmation(isExternal: false, vaultPath: "v.json", accountCount: nil, lastBackup: nil)
-        XCTAssertTrue(c.message.hasPrefix("Deletes the vault file at v.json"))
+        let c = ResetConfirmation(isExternal: false, vaultPath: "v.json", accountCount: nil, lastBackup: nil, copies: [])
+        XCTAssertTrue(c.message.hasPrefix("Moves the vault file at v.json to the Trash"))
         XCTAssertTrue(c.message.hasSuffix("Without one, its accounts can’t be recovered."))
+    }
+
+    func testCopiesOfTheBuiltInVaultAreNamed() {
+        let both = ResetConfirmation(isExternal: false, vaultPath: "v.json", accountCount: 1, lastBackup: nil,
+                                     copies: [.backup, .rollback])
+        XCTAssertTrue(both.message.contains("Its previous version and its copy from before the key change go to the Trash too."))
+        let backup = ResetConfirmation(isExternal: false, vaultPath: "v.json", accountCount: 1, lastBackup: nil,
+                                       copies: [.backup])
+        XCTAssertTrue(backup.message.contains("Its previous version goes to the Trash too."))
+        let rollback = ResetConfirmation(isExternal: false, vaultPath: "v.json", accountCount: 1, lastBackup: nil,
+                                         copies: [.rollback])
+        XCTAssertTrue(rollback.message.contains("Its copy from before the key change goes to the Trash too."))
+        let external = ResetConfirmation(isExternal: true, vaultPath: "v.json", accountCount: 1, lastBackup: nil,
+                                         copies: [.backup])
+        XCTAssertFalse(external.message.contains("Trash"))
     }
 
     func testRecordedBackupIsNamed() {
         let date = Date(timeIntervalSince1970: 1_800_000_000)
-        let c = ResetConfirmation(isExternal: false, vaultPath: "v.json", accountCount: 1, lastBackup: date)
-        XCTAssertTrue(c.message.contains("Deletes 1 account,"))
+        let c = ResetConfirmation(isExternal: false, vaultPath: "v.json", accountCount: 1, lastBackup: date, copies: [])
+        XCTAssertTrue(c.message.contains("with its 1 account, to the Trash"))
         XCTAssertTrue(c.message.contains("Last backup exported \(date.formatted(date: .abbreviated, time: .shortened))."))
     }
 }
@@ -158,6 +173,28 @@ final class SheetsBackupFileTests: XCTestCase {
         XCTAssertTrue(export.hasSuffix(" Choose another folder."))
         let save = UserMessage.text(for: CocoaError(.fileWriteNoPermission), context: .save, url: url)
         XCTAssertFalse(save.hasSuffix(" Choose another folder."))
+    }
+
+    func testSaveFailureStatesTheReasonOnce() {
+        let url = URL(fileURLWithPath: "/tmp/tessera-backup.json")
+        let error = CocoaError(.fileWriteNoPermission, userInfo: [NSFilePathErrorKey: url.path])
+        let text = UserMessage.text(for: error, context: .save, url: url)
+        XCTAssertEqual(text, "Couldn’t save to tessera-backup.json: \((error as NSError).localizedFailureReason ?? "")")
+        XCTAssertFalse(text.contains((error as NSError).localizedDescription))
+        XCTAssertEqual(text.components(separatedBy: "tessera-backup.json").count, 2)
+    }
+
+    func testSaveFailureFallsBackToThePOSIXReason() {
+        let url = URL(fileURLWithPath: "/tmp/tessera-backup.json")
+        let error = CocoaError(.fileWriteUnknown, userInfo: [NSUnderlyingErrorKey: POSIXError(.ENOSPC)])
+        XCTAssertEqual(UserMessage.text(for: error, context: .save, url: url),
+                       "Couldn’t save to tessera-backup.json: \(String(cString: strerror(ENOSPC))).")
+    }
+
+    func testSaveFailureWithNoReasonNamesTheFileOnly() {
+        let url = URL(fileURLWithPath: "/tmp/tessera-backup.json")
+        XCTAssertEqual(UserMessage.text(for: CocoaError(.fileWriteUnknown), context: .save, url: url),
+                       "Couldn’t save to tessera-backup.json.")
     }
 
     func testRestoreOutcomeLines() {

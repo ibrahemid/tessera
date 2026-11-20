@@ -5,18 +5,26 @@ import XCTest
 
 @MainActor
 final class ResetKeysTests: XCTestCase {
-    func testResetDeletesTheKeysBackupAndRollbackCopyAndKeepsTheLockFile() async throws {
+    func testResetTrashesTheVaultBackupAndRollbackCopyDeletesTheKeysAndKeepsTheLockFile() async throws {
         let rig = try makeModelRig()
         let model = try await rig.openedModel()
         let oldDEK = try XCTUnwrap(model.dek)
         let old = try rig.thisMacKey(rig.fileEnvelope())
+        let vaultBytes = try rig.fileBytes()
         try rig.writeBytes(Data("backup".utf8), to: rig.backupURL)
-        try rig.rollback.save(try rig.fileBytes(), for: rig.vaultPath)
+        try rig.rollback.save(Data("rollback".utf8), for: rig.vaultPath)
+        let rollbackName = try XCTUnwrap(rig.rollback.pending(for: rig.vaultPath)).lastPathComponent
         if !FileManager.default.fileExists(atPath: rig.lockURL.path) { try rig.writeBytes(Data(), to: rig.lockURL) }
 
         await model.resetVault()
         await model.settlePendingCommits()
 
+        let trashed = rig.trash.moved
+        XCTAssertEqual(trashed.map(\.lastPathComponent),
+                       ["0-vault.json", "1-\(rig.backupURL.lastPathComponent)", "2-\(rollbackName)"])
+        XCTAssertEqual(try trashed.map { try Data(contentsOf: $0) },
+                       [vaultBytes, Data("backup".utf8), Data("rollback".utf8)])
+        XCTAssertNil(model.notice)
         XCTAssertFalse(rig.hasItem(old.id))
         XCTAssertFalse(rig.registry.ids(for: rig.vaultPath).contains(old.id))
         XCTAssertFalse(FileManager.default.fileExists(atPath: rig.backupURL.path))
@@ -72,5 +80,186 @@ final class ResetKeysTests: XCTestCase {
         XCTAssertNil(rig.defaults.data(forKey: VaultStore.bookmarkKey))
         XCTAssertEqual(try Data(contentsOf: external), bytes)
         XCTAssertEqual(model.store.vaultURL, rig.vaultURL)
+    }
+
+    func testResetMovesTheVaultFileToTheTrash() async throws {
+        let rig = try makeModelRig()
+        let model = try await rig.openedModel()
+        let bytes = try rig.fileBytes()
+
+        await model.resetVault()
+        await model.settlePendingCommits()
+
+        XCTAssertEqual(rig.trash.moved.count, 1)
+        XCTAssertEqual(try Data(contentsOf: try XCTUnwrap(rig.trash.moved.first)), bytes)
+        XCTAssertNotEqual(try rig.fileBytes(), bytes)
+    }
+
+    func testResetThatCannotMoveTheFileChangesNothingAndSaysSo() async throws {
+        let rig = try makeModelRig()
+        let model = try await rig.openedModel()
+        let bytes = try rig.fileBytes()
+        let old = try rig.thisMacKey(rig.fileEnvelope())
+        let failure = CocoaError(.fileWriteNoPermission)
+        rig.trash.fail(with: failure)
+
+        await model.resetVault()
+        await model.settlePendingCommits()
+
+        XCTAssertEqual(model.notice, .failure("Couldn’t move vault.json to the Trash, so nothing was reset. "
+                                              + ((failure as NSError).localizedFailureReason ?? "")))
+        XCTAssertFalse(model.isLocked)
+        XCTAssertEqual(try rig.fileBytes(), bytes)
+        XCTAssertTrue(rig.hasItem(old.id))
+        XCTAssertEqual(rig.registry.ids(for: rig.vaultPath), [old.id])
+        XCTAssertTrue(rig.trash.moved.isEmpty)
+    }
+
+    func testResetOfALockedVaultThatCannotMoveTheFileShowsTheReasonOnTheLockScreen() async throws {
+        let rig = try makeModelRig()
+        _ = try await rig.openedModel()
+        try rig.writeBytes(Data("not a vault".utf8))
+        let model = rig.makeModel()
+        await model.open()
+        rig.trash.fail(with: CocoaError(.fileWriteVolumeReadOnly))
+
+        await model.resetVault()
+
+        XCTAssertEqual(model.errorMessage,
+                       UserMessage.vaultNotTrashed(CocoaError(.fileWriteVolumeReadOnly), fileName: "vault.json"))
+        XCTAssertNotNil(model.damagedVault)
+        XCTAssertEqual(try rig.fileBytes(), Data("not a vault".utf8))
+    }
+
+    func testCopyThatCannotGoToTheTrashIsDeletedByTheCleanupAndReported() async throws {
+        let rig = try makeModelRig()
+        let model = try await rig.openedModel()
+        try rig.writeBytes(try rig.fileBytes(), to: rig.backupURL)
+        rig.trash.fail(with: CocoaError(.fileWriteNoPermission), named: rig.backupURL.lastPathComponent)
+
+        await model.resetVault()
+        await model.settlePendingCommits()
+
+        XCTAssertFalse(model.isLocked)
+        XCTAssertEqual(rig.trash.moved.map(\.lastPathComponent), ["0-vault.json"])
+        XCTAssertFalse(FileManager.default.fileExists(atPath: rig.backupURL.path))
+        let expected = try XCTUnwrap(UserMessage.resetLeftovers(ResetLeftovers(deletedCopies: [.backup])))
+        XCTAssertEqual(model.notice, .failure(expected))
+    }
+
+    func testCopyThatStaysIsReported() async throws {
+        let rig = try makeModelRig()
+        let model = try await rig.openedModel()
+        try rig.writeBytes(Data("backup".utf8), to: rig.backupURL)
+        rig.trash.fail(with: CocoaError(.fileWriteNoPermission), named: rig.backupURL.lastPathComponent)
+
+        await model.resetVault()
+        await model.settlePendingCommits()
+
+        XCTAssertFalse(model.isLocked)
+        XCTAssertEqual(try Data(contentsOf: rig.backupURL), Data("backup".utf8))
+        let expected = try XCTUnwrap(UserMessage.resetLeftovers(ResetLeftovers(keptCopies: [.backup])))
+        XCTAssertEqual(model.notice, .failure(expected))
+    }
+
+    // MARK: Owner check
+
+    func testCancelledOwnerCheckAfterAManualLockChangesNothingAndTheNextOpenStillAsks() async throws {
+        let rig = try makeModelRig()
+        let model = try await rig.openedModel()
+        let bytes = try rig.fileBytes()
+        let key = try rig.thisMacKey(rig.fileEnvelope())
+        model.lock()
+        rig.authenticator.fail(with: .userCancel)
+
+        await model.resetVault()
+        await model.settlePendingCommits()
+
+        XCTAssertEqual(rig.authenticator.reasons, [UserMessage.resetReason])
+        XCTAssertTrue(model.isLocked)
+        XCTAssertNil(model.errorMessage)
+        XCTAssertTrue(model.isOwnerAuthRequired)
+        XCTAssertEqual(try rig.fileBytes(), bytes)
+        XCTAssertTrue(rig.hasItem(key.id))
+        XCTAssertTrue(rig.trash.moved.isEmpty)
+
+        model.lock(reason: .screenLocked)
+        await model.open()
+
+        XCTAssertTrue(model.isLocked)
+        XCTAssertNil(model.dek)
+        XCTAssertEqual(rig.authenticator.reasons, [UserMessage.resetReason, AppModel.unlockReason])
+    }
+
+    func testCancelledOwnerCheckKeepsTheSharedVault() async throws {
+        let rig = try makeModelRig()
+        let external = rig.directory.appendingPathComponent("shared.json")
+        let envelope = try Envelope.create(accounts: KeyFixture.accounts, passphrase: "cli-passphrase-1",
+                                           argon2: rig.argon2)
+        try rig.writeBytes(try envelope.encoded(), to: external)
+        let model = rig.makeModel()
+        XCTAssertTrue(model.store.setExternal(external))
+        model.lock()
+        rig.authenticator.fail(with: .userCancel)
+
+        await model.resetVault()
+
+        XCTAssertTrue(model.store.isExternal)
+        XCTAssertTrue(model.isOwnerAuthRequired)
+        XCTAssertEqual(rig.authenticator.reasons, [UserMessage.resetReason])
+    }
+
+    func testResetAfterAManualLockAsksOnceAndTheFreshVaultKeepsTheCheck() async throws {
+        let rig = try makeModelRig()
+        let model = try await rig.openedModel()
+        model.lock()
+
+        await model.resetVault()
+        await model.settlePendingCommits()
+
+        XCTAssertFalse(model.isLocked)
+        XCTAssertEqual(rig.authenticator.reasons, [UserMessage.resetReason])
+        XCTAssertTrue(model.isOwnerAuthRequired)
+
+        model.lock(reason: .screenLocked)
+        await model.open()
+
+        XCTAssertFalse(model.isLocked)
+        XCTAssertEqual(rig.authenticator.reasons, [UserMessage.resetReason, AppModel.unlockReason])
+        XCTAssertFalse(model.isOwnerAuthRequired)
+    }
+
+    func testResetAfterAScreenLockAsksNoOne() async throws {
+        let rig = try makeModelRig()
+        let model = try await rig.openedModel()
+        model.lock(reason: .screenLocked)
+
+        await model.resetVault()
+        await model.settlePendingCommits()
+
+        XCTAssertFalse(model.isLocked)
+        XCTAssertTrue(rig.authenticator.reasons.isEmpty)
+        XCTAssertFalse(model.isOwnerAuthRequired)
+    }
+
+    func testBackupLedgerUsesTheModelDefaults() async throws {
+        let rig = try makeModelRig()
+        let model = rig.makeModel()
+        let when = Date(timeIntervalSince1970: 1_800_000_000)
+
+        model.backupLedger.recordExport(forVaultAt: model.store.vaultURL.path, at: when)
+
+        XCTAssertEqual(BackupLedger(defaults: rig.defaults).lastExport(forVaultAt: model.store.vaultURL.path), when)
+        XCTAssertEqual(model.lastBackupExport, when)
+    }
+
+    func testQuickAccessSettingsUseTheModelDefaults() throws {
+        let rig = try makeModelRig()
+        rig.defaults.set(false, forKey: QuickAccessSettings.menuBarKey)
+        let model = rig.makeModel()
+
+        XCTAssertFalse(model.quickAccess.showsInMenuBar)
+        model.quickAccess.setShowsInMenuBar(true)
+        XCTAssertEqual(rig.defaults.object(forKey: QuickAccessSettings.menuBarKey) as? Bool, true)
     }
 }

@@ -3,6 +3,27 @@ import AppKit
 import UniformTypeIdentifiers
 import TesseraCore
 
+/// A copy of the vault kept next to it or by Tessera that a damaged vault can
+/// be restored from and that a reset moves to the Trash.
+enum VaultCopy: CaseIterable, Sendable, Hashable {
+    /// The `.bak` file: the vault before its last save.
+    case backup
+    /// The vault before its last key change.
+    case rollback
+}
+
+extension DamagedVaultInfo {
+    /// The copies on disk, the previous version first.
+    var copies: [VaultCopy] { VaultCopy.allCases.filter { url(of: $0) != nil } }
+
+    func url(of copy: VaultCopy) -> URL? {
+        switch copy {
+        case .backup: return backup
+        case .rollback: return rollback
+        }
+    }
+}
+
 extension AppModel {
     enum FolderGrant: Equatable { case granted, wrongFolder, cancelled, failed }
 
@@ -27,7 +48,7 @@ extension AppModel {
         guard panel.runModal() == .OK, let url = panel.url else { return nil }
         // Reject anything that isn't a Tessera vault before touching the bookmark,
         // so a stray file never becomes the configured vault.
-        guard Self.isVault(at: url) else { return UserMessage.notAVault }
+        if let problem = Self.vaultFileProblem(at: url) { return problem }
         if guardSwitch, !confirmVaultSwitch(to: url) { return nil }
         guard store.setExternal(url) else { return UserMessage.couldNotOpenVault }
         let grantMessage = folderGrantMessage(requestFolderAccess(for: url), file: url)
@@ -44,8 +65,10 @@ extension AppModel {
         return folderGrantMessage(result, file: file)
     }
 
-    func restoreDamagedVault(from source: URL) async -> String? {
-        guard let info = damagedVault else { return nil }
+    /// Puts back one of the copies the damaged vault offers, after the person
+    /// confirms. Returns what went wrong, nil when it worked or was cancelled.
+    func restoreDamagedVault(_ copy: VaultCopy) async -> String? {
+        guard let source = damagedVault?.url(of: copy) else { return nil }
         if !store.location.hasDirectoryAccess {
             let file = DurableFile.resolvedTarget(store.vaultURL)
             let result = requestFolderAccess(for: file)
@@ -58,8 +81,7 @@ extension AppModel {
         }
         let vaultName = store.vaultURL.lastPathComponent
         let title = UserMessage.restoreDamagedTitle(vaultName: vaultName)
-        let body = UserMessage.restoreDamagedBody(source: source == info.rollback ? .rollback : .backup,
-                                                  vaultName: vaultName)
+        let body = UserMessage.restoreDamagedBody(source: copy, vaultName: vaultName)
         do {
             let restored = try await DamagedVaultRestore(location: store.location).run(from: source) {
                 Self.confirmRestore(title: title, body: body)
@@ -98,9 +120,18 @@ extension AppModel {
         }
     }
 
-    private static func isVault(at url: URL) -> Bool {
-        guard let data = try? DurableFile.read(url) else { return false }
-        return (try? Envelope.decode(data)) != nil
+    /// Nil when `url` holds a Tessera vault, else why it can't be used.
+    nonisolated static func vaultFileProblem(at url: URL) -> String? {
+        let data: Data
+        do {
+            data = try InputFile.read(url, limit: .fileBytes)
+        } catch let e as InputLimitError {
+            return UserMessage.text(for: e)
+        } catch {
+            return UserMessage.notAVault
+        }
+        guard (try? Envelope.decode(data)) == nil else { return nil }
+        return Envelope.isNewerFormat(data) ? UserMessage.newerFormat(url.lastPathComponent) : UserMessage.notAVault
     }
 
     /// Modal confirmation naming the file before the app repoints at it. Returns
@@ -130,14 +161,18 @@ extension AppModel {
         reopenFromStore()
     }
 
-    /// Clear in-memory state and re-run the open flow after the vault source
-    /// changed (external ↔ built-in).
+    /// Drops the open vault, as a lock does without asking for the owner, and
+    /// re-runs the open flow after the vault source changed (external ↔
+    /// built-in). An open still in flight for the old source is dropped.
     private func reopenFromStore() {
-        vaultAccounts = []; dek = nil; appKey = nil; envelope = nil
-        isLocked = true; errorMessage = nil; clearNotice()
+        let wasUnlocked = !isLocked
+        lockSignal.advance()
+        clearSession()
+        if wasUnlocked { postLock(reason: .keyChanged) }
         vaultUnreachable = false; needsReset = false; needsPassphrase = false; needsRecovery = false
         passphraseIsRecovery = false
         damagedVault = nil
+        newerFormatVault = nil
         vaultExists = store.exists
         isOpening = true
         Task { await open(reason: "Unlock your Tessera vault") }

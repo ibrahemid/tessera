@@ -1,4 +1,5 @@
 import Darwin
+import LocalAuthentication
 import os
 import XCTest
 import TesseraCore
@@ -225,6 +226,46 @@ final class MergeModelTests: XCTestCase {
         XCTAssertEqual(try setup.rig.fileBytes(), localBefore)
         XCTAssertEqual(VaultFixture.ids(setup.model.accounts), ["local-1"])
         XCTAssertEqual(VaultFixture.ids(try setup.sourceAccounts()).sorted(), ["local-1", "source-1"])
+    }
+
+    func testWritingTheOtherFileAsksTheOwnerFirst() async throws {
+        for direction in [MergeDirection.both, .intoOtherFile] {
+            let setup = try await makeSetup(local: [github])
+            try setup.writeSource([dropbox])
+            let before = setup.rig.authenticator.reasons.count
+            let result = await setup.model.mergeVault(with: try await opened(setup), direction: direction)
+            guard case .merged = result else { return XCTFail("\(direction): \(result)") }
+            XCTAssertEqual(Array(setup.rig.authenticator.reasons.dropFirst(before)), [SecretRelease.twoWayMerge.reason])
+        }
+    }
+
+    func testMergingIntoThisVaultDoesNotAskTheOwner() async throws {
+        let setup = try await makeSetup(local: [github])
+        try setup.writeSource([dropbox])
+        let before = setup.rig.authenticator.reasons.count
+        _ = await setup.model.mergeVault(with: try await opened(setup), direction: .intoThisVault)
+        XCTAssertEqual(setup.rig.authenticator.reasons.count, before)
+    }
+
+    func testAFailedOrCancelledOwnerCheckWritesNeitherFile() async throws {
+        let failed = UserMessage.text(for: LAError(.authenticationFailed), context: .export)
+        let cases: [(LAError.Code, MergeRunResult)] = [(.authenticationFailed, .failed(failed, partial: MergeReport())),
+                                                       (.userCancel, .cancelled)]
+        for (code, expected) in cases {
+            for direction in [MergeDirection.both, .intoOtherFile] {
+                let setup = try await makeSetup(local: [github])
+                let sourceBefore = try setup.writeSource([dropbox])
+                let localBefore = try setup.rig.fileBytes()
+                let source = try await opened(setup)
+                setup.rig.authenticator.fail(with: code)
+                let result = await setup.model.mergeVault(with: source, direction: direction)
+                XCTAssertEqual(result, expected, "\(code) \(direction)")
+                XCTAssertEqual(setup.log.sides, [])
+                XCTAssertEqual(try Data(contentsOf: setup.sourceURL), sourceBefore)
+                XCTAssertEqual(try setup.rig.fileBytes(), localBefore)
+                XCTAssertEqual(VaultFixture.ids(setup.model.accounts), ["local-1"])
+            }
+        }
     }
 
     func testNothingNewWritesNothing() async throws {

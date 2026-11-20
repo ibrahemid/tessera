@@ -197,6 +197,20 @@ final class UnlockFlowTests: XCTestCase {
         XCTAssertTrue(rig.authenticator.reasons.isEmpty)
     }
 
+    func testASelfTestLaunchNeverOpensOrCreatesTheVault() async throws {
+        let rig = try makeModelRig()
+        let model = rig.makeModel()
+
+        await model.openOnLaunch(arguments: ["Tessera", "--selftest-se"])
+        await model.openOnLaunch(arguments: ["Tessera", "--selftest"])
+        XCTAssertTrue(model.isLocked)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: rig.vaultURL.path))
+        XCTAssertTrue(rig.authenticator.reasons.isEmpty)
+
+        await model.openOnLaunch(arguments: ["Tessera"])
+        XCTAssertTrue(FileManager.default.fileExists(atPath: rig.vaultURL.path))
+    }
+
     // MARK: Damaged and unopenable vaults
 
     func testUnparseableFileNamesTheVaultAndItsBackupAndChangesNothing() async throws {
@@ -209,12 +223,67 @@ final class UnlockFlowTests: XCTestCase {
         await model.open()
 
         XCTAssertTrue(model.isLocked)
-        XCTAssertNotNil(model.errorMessage)
+        XCTAssertNil(model.errorMessage, "the damaged vault screen states the cause once")
+        XCTAssertEqual(QuickAccessLockState(model), .needsWindow)
         XCTAssertEqual(model.damagedVault?.vault, rig.vaultURL)
         XCTAssertEqual(model.damagedVault?.backup?.path, rig.backupURL.path)
         XCTAssertNil(model.damagedVault?.rollback)
         XCTAssertEqual(try rig.fileBytes(), garbage)
         XCTAssertEqual(try Data(contentsOf: rig.backupURL), Data("backup".utf8))
+    }
+
+    func testAVaultFromANewerTesseraIsNotDamagedAndChangesNothing() async throws {
+        let rig = try makeModelRig()
+        let newer = try VaultFiles.newerFormat()
+        try rig.writeBytes(newer)
+        try rig.writeBytes(Data("backup".utf8), to: rig.backupURL)
+        let model = rig.makeModel()
+
+        await model.open()
+
+        XCTAssertTrue(model.isLocked)
+        XCTAssertEqual(model.newerFormatVault, rig.vaultURL)
+        XCTAssertNil(model.damagedVault, "a newer vault offers no restore over itself")
+        XCTAssertNil(model.errorMessage)
+        XCTAssertFalse(model.needsReset)
+        XCTAssertFalse(model.vaultUnreachable)
+        XCTAssertEqual(QuickAccessLockState(model), .needsWindow)
+        XCTAssertEqual(try rig.fileBytes(), newer)
+        XCTAssertEqual(try Data(contentsOf: rig.backupURL), Data("backup".utf8))
+        XCTAssertTrue(rig.authenticator.reasons.isEmpty)
+    }
+
+    func testANewerExternalVaultIsNotReportedAsUnreachable() async throws {
+        let rig = try makeModelRig()
+        let external = rig.directory.appendingPathComponent("shared.json")
+        let newer = try VaultFiles.newerFormat()
+        try rig.writeBytes(newer, to: external)
+        let model = rig.makeModel()
+        XCTAssertTrue(model.store.setExternal(external))
+
+        await model.open()
+
+        XCTAssertTrue(model.isLocked)
+        XCTAssertEqual(model.newerFormatVault?.lastPathComponent, "shared.json")
+        XCTAssertFalse(model.vaultUnreachable)
+        XCTAssertNil(model.damagedVault)
+        XCTAssertEqual(try Data(contentsOf: external), newer)
+    }
+
+    func testTryingAgainLeavesTheNewerVaultScreenOnlyForAVaultThatReads() async throws {
+        let rig = try makeModelRig()
+        let model = try await rig.openedModel()
+        let current = try rig.fileBytes()
+        try rig.writeBytes(try VaultFiles.newerFormat())
+        model.lock(reason: .screenLocked)
+        await model.open()
+        XCTAssertNotNil(model.newerFormatVault)
+
+        try rig.writeBytes(current)
+        await model.open()
+
+        XCTAssertFalse(model.isLocked)
+        XCTAssertNil(model.newerFormatVault)
     }
 
     func testVaultWithNoKeyHereAndNoPassphraseNeedsReset() async throws {
@@ -278,6 +347,24 @@ final class UnlockFlowTests: XCTestCase {
         await model.open()
         XCTAssertFalse(model.isLocked)
         XCTAssertEqual(model.dek, dek)
+    }
+
+    func testPayloadThatDoesNotOpenShowsTheDamagedVaultOnce() async throws {
+        let rig = try makeModelRig()
+        let model = try await rig.openedModel()
+        var envelope = try rig.fileEnvelope()
+        var ct = try XCTUnwrap(Data(base64Encoded: envelope.payload.ct))
+        ct[ct.startIndex] ^= 0xFF
+        envelope.payload.ct = ct.base64EncodedString()
+        try rig.writeBytes(try envelope.encoded())
+
+        model.lock(reason: .screenLocked)
+        await model.open()
+
+        XCTAssertTrue(model.isLocked)
+        XCTAssertNil(model.errorMessage, "the damaged vault screen states the cause once")
+        XCTAssertEqual(model.damagedVault?.vault, rig.vaultURL)
+        XCTAssertEqual(QuickAccessLockState(model), .needsWindow)
     }
 
     func testUnusableKeyWithoutAPassphraseNeedsRecovery() async throws {
@@ -347,6 +434,62 @@ final class UnlockFlowTests: XCTestCase {
         XCTAssertNil(failure)
         XCTAssertEqual(model.notice, .info(try XCTUnwrap(UserMessage.removedWrapsNotice([.secureEnclave, .unknown("")]))))
         XCTAssertEqual(try rig.fileEnvelope().wraps.count, 2)
+    }
+
+    func testAnUnlockAwayFromTheMainWindowKeepsTheReportUntilTheWindowIsKey() async throws {
+        let rig = try makeModelRig()
+        try await rig.writeLegacyVault(passphrase: Self.recovery,
+                                       extraWraps: [try KeyFixture.foreignCurrentWrap(), KeyFixture.unknownWrap()])
+        let model = try await rig.openedModel()
+        let report = try XCTUnwrap(UserMessage.removedWrapsNotice([.secureEnclave, .unknown("")]))
+        model.mainWindowKeyChanged(false)
+        model.lock(reason: .screenLocked)
+
+        await model.unlockWithPassphrase(Self.recovery)
+
+        XCTAssertFalse(model.isLocked)
+        XCTAssertFalse(model.isRotationPending)
+        XCTAssertNil(model.notice)
+        XCTAssertEqual(model.heldKeyChangeReport?.text, report)
+
+        model.mainWindowKeyChanged(true)
+
+        XCTAssertEqual(model.notice, .info(report))
+        XCTAssertNil(model.heldKeyChangeReport)
+    }
+
+    func testAKeptReportWaitsForTheNextUnlockWhenTheWindowShowsLocked() async throws {
+        let rig = try makeModelRig()
+        try await rig.writeLegacyVault(passphrase: Self.recovery,
+                                       extraWraps: [try KeyFixture.foreignCurrentWrap(), KeyFixture.unknownWrap()])
+        let model = try await rig.openedModel()
+        let report = try XCTUnwrap(UserMessage.removedWrapsNotice([.secureEnclave, .unknown("")]))
+        model.mainWindowKeyChanged(false)
+        model.lock(reason: .screenLocked)
+        await model.unlockWithPassphrase(Self.recovery)
+        model.lock(reason: .screenLocked)
+
+        model.mainWindowKeyChanged(true)
+
+        XCTAssertNil(model.notice)
+        XCTAssertEqual(model.heldKeyChangeReport?.text, report)
+        await model.open()
+        XCTAssertFalse(model.isLocked)
+        XCTAssertEqual(model.notice, .info(report))
+        XCTAssertNil(model.heldKeyChangeReport)
+    }
+
+    func testAnUnlockAtTheMainWindowShowsTheReportAtOnce() async throws {
+        let rig = try makeModelRig()
+        try await rig.writeLegacyVault(passphrase: Self.recovery,
+                                       extraWraps: [try KeyFixture.foreignCurrentWrap(), KeyFixture.unknownWrap()])
+        let model = try await rig.openedModel()
+        model.lock(reason: .screenLocked)
+
+        await model.unlockWithPassphrase(Self.recovery)
+
+        XCTAssertEqual(model.notice, .info(try XCTUnwrap(UserMessage.removedWrapsNotice([.secureEnclave, .unknown("")]))))
+        XCTAssertNil(model.heldKeyChangeReport)
     }
 
     // MARK: Dependencies

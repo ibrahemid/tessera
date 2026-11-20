@@ -96,7 +96,8 @@ enum QuickAccessLockState: Equatable {
 
     @MainActor
     init(_ model: AppModel) {
-        if model.needsReset || model.needsRecovery || model.vaultUnreachable || model.needsPassphrase {
+        if model.needsReset || model.needsRecovery || model.vaultUnreachable || model.needsPassphrase
+            || (model.isLocked && (model.damagedVault != nil || model.newerFormatVault != nil)) {
             self = .needsWindow
         } else if model.isLocked || model.isOpening {
             self = .locked(touchID: model.requireBiometrics)

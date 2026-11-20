@@ -7,6 +7,8 @@ enum TouchIDChangeResult: Equatable {
     /// Turning Touch ID on with no recovery passphrase: a fingerprint change
     /// would leave nothing that opens the vault.
     case needsRecoveryPassphrase
+    /// The owner check or the Touch ID prompt was cancelled; nothing changed.
+    case cancelled
     case failed(String)
 }
 
@@ -44,13 +46,6 @@ extension AppModel {
         }
         guard dependencies.keyring.isAvailable else { return changeAppKeyGating(on, generation: generation) }
         return await runInWriteOrder { await self.replaceEnclaveKey(requireBiometrics: on, generation: generation) }
-    }
-
-    /// The Touch ID toggle's call before the Security tab handles
-    /// `TouchIDChangeResult`: nil on success or cancel, else the reason.
-    func setRequireBiometrics(_ on: Bool) async -> String? {
-        if case .failed(let text) = await setRequireBiometrics(on, withoutRecovery: true) { return text }
-        return nil
     }
 
     private func replaceEnclaveKey(requireBiometrics on: Bool, generation: UInt64) async -> TouchIDChangeResult {
@@ -105,27 +100,30 @@ extension AppModel {
     }
 
     private func touchIDResult(_ failure: String?) -> TouchIDChangeResult {
-        failure.map { .failed($0) } ?? .done
+        failure.map { .failed($0) } ?? .cancelled
     }
 
     // MARK: Recovery passphrase
 
-    /// The first recovery passphrase adds a wrap. A change, or any save while a
-    /// key change is pending, asks for the Mac's owner and moves the vault to a
-    /// fresh key with the new passphrase.
+    /// Asks for the Mac's owner first: a recovery passphrase opens the vault
+    /// anywhere. The first one adds a wrap. A change, or any save while a key
+    /// change is pending, moves the vault to a fresh key with the new
+    /// passphrase.
     func saveRecoveryPassphrase(_ passphrase: String) async -> RecoveryPassphraseResult {
         guard !isLocked, dek != nil else { return .failed(Self.vaultClosedText) }
         guard passphrase.count >= PasswordRule.minLength else {
             return .failed(PasswordRule.text(for: .tooShort, noun: "passphrase"))
         }
         let generation = lockGeneration
-        guard hasRecoveryPassphrase || isRotationPending else {
-            return await runInWriteOrder { await self.addRecoveryPassphrase(passphrase, generation: generation) }
-        }
+        let isAdding = !hasRecoveryPassphrase && !isRotationPending
         do {
-            try await dependencies.authenticator.authenticate(reason: UserMessage.changeRecoveryPassphraseReason)
+            try await dependencies.authenticator.authenticate(
+                reason: isAdding ? UserMessage.addRecoveryPassphraseReason : UserMessage.changeRecoveryPassphraseReason)
         } catch {
             return recoveryResult(keyChangeFailure(error, generation: generation))
+        }
+        guard !isAdding else {
+            return await runInWriteOrder { await self.addRecoveryPassphrase(passphrase, generation: generation) }
         }
         return await runInWriteOrder { await self.rotateRecoveryPassphrase(passphrase, generation: generation) }
     }
@@ -217,6 +215,14 @@ extension AppModel {
 
     private func recoveryResult(_ failure: String?) -> RecoveryPassphraseResult {
         failure.map { .failed($0) } ?? .cancelled
+    }
+
+    /// The report a key change left in `notice` since `token`, taken out of
+    /// it so the report shows next to the control that made the change.
+    func takeKeyChangeReport(since token: UUID) -> String? {
+        guard noticeToken != token, case .info(let text)? = notice else { return nil }
+        clearNotice()
+        return text
     }
 
     // MARK: Shared

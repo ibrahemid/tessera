@@ -14,6 +14,8 @@ struct AppDependencies {
     var argon2: any Argon2idProvider
     var environment: [String: String]
     var containerVaultURL: URL?
+    /// Takes away each file a reset of the built-in vault removes.
+    var trashFile: @Sendable (URL) throws -> Void
     var checkpoint: any MigrationCheckpoint = NoCheckpoint()
 
     var keyring: SEKeyring { SEKeyring(items: keyItems, enclave: enclave, registry: registry) }
@@ -38,7 +40,8 @@ struct AppDependencies {
             appKeys: KeychainAppKeyStore(),
             argon2: Argon2Reference(),
             environment: ProcessInfo.processInfo.environment,
-            containerVaultURL: nil)
+            containerVaultURL: nil,
+            trashFile: { try FileManager.default.trashItem(at: $0, resultingItemURL: nil) })
     }
 
     #if DEBUG
@@ -47,7 +50,8 @@ struct AppDependencies {
     static let demoSuiteName = "com.ibrahemid.tessera.demo"
 
     /// In-memory key stores and a software enclave over a defaults suite of
-    /// their own, cleared first.
+    /// their own, cleared first. Reset removes files instead of
+    /// filling the Trash.
     static func inMemory(suiteName: String, rollbackFolder: String) -> AppDependencies {
         let defaults = UserDefaults(suiteName: suiteName) ?? .standard
         defaults.removePersistentDomain(forName: suiteName)
@@ -63,7 +67,8 @@ struct AppDependencies {
             appKeys: InMemoryAppKeyStore(),
             argon2: Argon2Reference(),
             environment: ProcessInfo.processInfo.environment,
-            containerVaultURL: nil)
+            containerVaultURL: nil,
+            trashFile: { try DurableFile.remove($0) })
     }
 
     static func uiTest() -> AppDependencies {

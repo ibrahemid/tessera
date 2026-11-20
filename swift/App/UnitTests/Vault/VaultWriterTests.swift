@@ -188,6 +188,18 @@ final class VaultWriterTests: XCTestCase {
         }
     }
 
+    func testAFileFromANewerTesseraIsReportedAsNewer() async throws {
+        for access in allAccess {
+            let location = try makeLocation(access)
+            let newer = try VaultFiles.newerFormat()
+            try VaultFiles.write(newer, to: location.fileURL, mode: 0o600)
+            await assertWriteError(.newerFormat(location.fileURL)) {
+                _ = try await VaultWriter(location: location, queue: self.makeQueue()).read()
+            }
+            XCTAssertEqual(try Data(contentsOf: location.fileURL), newer)
+        }
+    }
+
     func testFolderCommitKeepsAPrivateCopyOfThePreviousFile() async throws {
         let location = try makeLocation(.folder)
         let created = try await makeVault(at: location)

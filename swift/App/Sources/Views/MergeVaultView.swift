@@ -193,6 +193,7 @@ struct MergeVaultView: View {
             busy = nil
             switch result {
             case .merged(let done): report = done
+            case .cancelled: break
             case .failed(let text, let partial):
                 error = text
                 if partial.here != nil || partial.there != nil { report = partial }

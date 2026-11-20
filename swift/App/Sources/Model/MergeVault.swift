@@ -76,6 +76,7 @@ enum MergeOpening {
 
 enum MergeRunResult: Equatable {
     case merged(MergeReport)
+    case cancelled
     case failed(String, partial: MergeReport)
 }
 

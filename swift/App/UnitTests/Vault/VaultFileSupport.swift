@@ -44,6 +44,15 @@ enum VaultFiles {
         return (envelope, dek)
     }
 
+    /// The bytes of a vault a newer Tessera would save: version 3, otherwise this vault.
+    static func newerFormat() throws -> Data {
+        let text = String(decoding: try makeEnvelope().0.encoded(), as: UTF8.self)
+        let newer = text.replacingOccurrences(of: #""version"\s*:\s*\d+"#, with: "\"version\": 3",
+                                              options: .regularExpression)
+        guard newer != text else { throw VaultWriteError.unparseable(URL(fileURLWithPath: "/")) }
+        return Data(newer.utf8)
+    }
+
     static func appending(_ account: Account, dek: Data, policy: BackupPolicy = .copyCurrent,
                           runs: CallCounter? = nil) -> @Sendable (OpenedVault) throws -> VaultCommit {
         { opened in

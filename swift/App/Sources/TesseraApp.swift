@@ -53,13 +53,16 @@ struct InertTestHostApp: App {
 struct TesseraApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     @StateObject private var model: AppModel
-    @AppStorage("tessera.theme") private var theme: AppTheme = .system
-    @AppStorage("tessera.compact") private var compact = false
+    @AppStorage private var theme: AppTheme
+    @AppStorage private var compact: Bool
     private let lockPolicy: LockPolicy?
 
     init() {
         let model = AppModel.makeForLaunch()
         _model = StateObject(wrappedValue: model)
+        let defaults = model.dependencies.defaults
+        _theme = AppStorage(wrappedValue: .system, "tessera.theme", store: defaults)
+        _compact = AppStorage(wrappedValue: false, AppModel.compactPrefKey, store: defaults)
         guard AppSession.isEnabled else {
             lockPolicy = nil
             return
@@ -88,6 +91,7 @@ struct TesseraApp: App {
         }
         .defaultSize(width: 920, height: 620)
         .commands { VaultCommands(model: model) }
+        .defaultAppStorage(model.dependencies.defaults)
 
         // MenuBarExtra(.window) with a window scene spun the CPU; the menu bar item is an NSStatusItem.
 
@@ -96,5 +100,6 @@ struct TesseraApp: App {
                 .environmentObject(model)
                 .preferredColorScheme(theme.colorScheme)
         }
+        .defaultAppStorage(model.dependencies.defaults)
     }
 }

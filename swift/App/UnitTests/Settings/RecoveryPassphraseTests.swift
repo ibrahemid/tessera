@@ -24,7 +24,37 @@ final class RecoveryPassphraseTests: XCTestCase {
         XCTAssertEqual(try rig.thisMacKey(envelope).id, key.id)
         XCTAssertEqual(model.dek, dek)
         XCTAssertTrue(model.hasRecoveryPassphrase)
-        XCTAssertTrue(rig.authenticator.reasons.isEmpty)
+        XCTAssertEqual(rig.authenticator.reasons, [UserMessage.addRecoveryPassphraseReason])
+    }
+
+    func testCancelledOwnerCheckAddsNoFirstPassphrase() async throws {
+        let rig = try makeModelRig()
+        let model = try await rig.openedModel()
+        let bytes = try rig.fileBytes()
+        rig.authenticator.fail(with: .userCancel)
+
+        let result = await model.saveRecoveryPassphrase(Self.first)
+
+        XCTAssertEqual(result, .cancelled)
+        XCTAssertEqual(rig.authenticator.reasons, [UserMessage.addRecoveryPassphraseReason])
+        XCTAssertEqual(try rig.fileBytes(), bytes)
+        XCTAssertFalse(try rig.fileEnvelope().wraps.contains(where: \.isPassphraseWrap))
+        XCTAssertFalse(model.hasRecoveryPassphrase)
+        XCTAssertNil(model.notice)
+    }
+
+    func testFailedOwnerCheckAddsNoFirstPassphraseAndSaysWhy() async throws {
+        let rig = try makeModelRig()
+        let model = try await rig.openedModel()
+        let bytes = try rig.fileBytes()
+        rig.authenticator.fail(with: .authenticationFailed)
+
+        let result = await model.saveRecoveryPassphrase(Self.first)
+
+        guard case .failed(let text) = result else { return XCTFail("\(result)") }
+        XCTAssertFalse(text.isEmpty)
+        XCTAssertEqual(try rig.fileBytes(), bytes)
+        XCTAssertFalse(model.hasRecoveryPassphrase)
     }
 
     func testChangingThePassphraseAsksTheOwnerAndMovesToANewKey() async throws {
@@ -37,7 +67,8 @@ final class RecoveryPassphraseTests: XCTestCase {
         let result = await model.saveRecoveryPassphrase(Self.second)
 
         XCTAssertEqual(result, .saved)
-        XCTAssertEqual(rig.authenticator.reasons, [UserMessage.changeRecoveryPassphraseReason])
+        XCTAssertEqual(rig.authenticator.reasons,
+                       [UserMessage.addRecoveryPassphraseReason, UserMessage.changeRecoveryPassphraseReason])
         let envelope = try rig.fileEnvelope()
         let dek = try XCTUnwrap(model.dek)
         XCTAssertNotEqual(dek, oldDEK)

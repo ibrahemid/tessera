@@ -16,8 +16,9 @@ final class AppSession {
         shared = AppSession(model: model)
     }
 
-    static var isEnabled: Bool {
-        let args = CommandLine.arguments
+    static var isEnabled: Bool { isEnabled(arguments: CommandLine.arguments) }
+
+    static func isEnabled(arguments args: [String]) -> Bool {
         if args.contains("--selftest") || args.contains("--selftest-se") { return false }
         #if DEBUG
         if Screenshots.isRequested || args.contains("--marketing") { return false }
@@ -40,7 +41,25 @@ final class AppSession {
         })
     }
 
+    private func trackMainWindowKey() {
+        let center = NotificationCenter.default
+        let changes: [(Notification.Name, Bool)] = [(NSWindow.didBecomeKeyNotification, true),
+                                                    (NSWindow.didResignKeyNotification, false),
+                                                    (NSWindow.willCloseNotification, false)]
+        for (name, isKey) in changes {
+            observers.append(center.addObserver(forName: name, object: nil, queue: .main) { [weak self] note in
+                let window = note.object as? NSWindow
+                MainActor.assumeIsolated {
+                    guard window?.identifier?.rawValue == AppDelegate.mainWindowID else { return }
+                    self?.model.mainWindowKeyChanged(isKey)
+                }
+            })
+        }
+        model.mainWindowKeyChanged(mainWindow?.isKeyWindow == true)
+    }
+
     private func finishLaunching() {
+        trackMainWindowKey()
         let controller = StatusItemController(model: model, settings: model.quickAccess) { [weak self] in
             self?.showMainWindow()
         }

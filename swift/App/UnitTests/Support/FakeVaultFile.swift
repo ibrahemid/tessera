@@ -231,7 +231,9 @@ struct FakeVaultFile: VaultTransaction {
     }
 
     private func snapshot(_ bytes: Data, modifiedAt: Date?, url: URL) throws -> VaultSnapshot {
-        guard let envelope = try? Envelope.decode(bytes) else { throw VaultWriteError.unparseable(url) }
+        guard let envelope = try? Envelope.decode(bytes) else {
+            throw Envelope.isNewerFormat(bytes) ? VaultWriteError.newerFormat(url) : VaultWriteError.unparseable(url)
+        }
         return VaultSnapshot(bytes: bytes, envelope: envelope, modifiedAt: modifiedAt)
     }
 }

@@ -6,7 +6,7 @@ struct BackupLedger {
     static let defaultsKey = "tessera.backupExports"
     let defaults: UserDefaults
 
-    init(defaults: UserDefaults = .standard) {
+    init(defaults: UserDefaults) {
         self.defaults = defaults
     }
 
@@ -43,7 +43,8 @@ struct ResetConfirmation: Equatable {
     ///   - vaultPath: the vault file as the user sees it.
     ///   - accountCount: accounts in the vault, nil while it can't be opened.
     ///   - lastBackup: when a backup was last exported from this vault, if ever.
-    init(isExternal: Bool, vaultPath: String, accountCount: Int?, lastBackup: Date?) {
+    ///   - copies: the copies of the built-in vault on disk, which go with it.
+    init(isExternal: Bool, vaultPath: String, accountCount: Int?, lastBackup: Date?, copies: [VaultCopy]) {
         title = "Reset Tessera?"
         if isExternal {
             action = "Disconnect vault"
@@ -53,9 +54,15 @@ struct ResetConfirmation: Equatable {
         action = "Delete vault"
         var parts: [String] = []
         if let n = accountCount {
-            parts.append("Deletes \(n) account\(n == 1 ? "" : "s"), the vault file at \(vaultPath) and its key in this Mac’s Keychain.")
+            parts.append("Moves the vault file at \(vaultPath), with its \(n) account\(n == 1 ? "" : "s"), to the Trash and deletes its key in this Mac’s Keychain.")
         } else {
-            parts.append("Deletes the vault file at \(vaultPath) and its key in this Mac’s Keychain.")
+            parts.append("Moves the vault file at \(vaultPath) to the Trash and deletes its key in this Mac’s Keychain.")
+        }
+        switch (copies.contains(.backup), copies.contains(.rollback)) {
+        case (true, true): parts.append("Its previous version and its copy from before the key change go to the Trash too.")
+        case (true, false): parts.append("Its previous version goes to the Trash too.")
+        case (false, true): parts.append("Its copy from before the key change goes to the Trash too.")
+        case (false, false): break
         }
         if let lastBackup {
             parts.append("Last backup exported \(lastBackup.formatted(date: .abbreviated, time: .shortened)). Restore it afterwards from Settings > Backup.")
@@ -69,7 +76,7 @@ struct ResetConfirmation: Equatable {
 }
 
 extension AppModel {
-    var backupLedger: BackupLedger { BackupLedger() }
+    var backupLedger: BackupLedger { BackupLedger(defaults: dependencies.defaults) }
 
     var lastBackupExport: Date? { backupLedger.lastExport(forVaultAt: store.vaultURL.path) }
 
@@ -77,6 +84,7 @@ extension AppModel {
         ResetConfirmation(isExternal: isExternalVault,
                           vaultPath: vaultPathDisplay,
                           accountCount: isLocked ? nil : accounts.count,
-                          lastBackup: lastBackupExport)
+                          lastBackup: lastBackupExport,
+                          copies: isExternalVault ? [] : damagedVaultInfo().copies)
     }
 }

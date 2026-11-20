@@ -51,6 +51,7 @@ enum Screenshots {
 
     static var shots: [Shot] {
         baseShots + vaultShots + sheetShots + featureShots + trashShots + notesShots + backupShots + transferShots
+            + securityShots
     }
 
     static var baseShots: [Shot] {
@@ -99,7 +100,7 @@ enum Screenshots {
                 m.errorMessage = UserMessage.text(for: AccountEntryError.invalidSetupKey, context: .add)
             }) { AnyView(AddAccountView(input: "JBSWY3DPEHPK3PX1", manual: true)) },
             Shot(screen: "edit", variant: "account") { AnyView(EditAccountView(account: accounts[0])) },
-            Shot(screen: "qr", variant: "export") { AnyView(QRExportView(account: accounts[0])) },
+            Shot(screen: "qr", variant: "export") { AnyView(QRExportView(account: accounts[0], copiedSecret: false)) },
             Shot(screen: "settings", variant: "general") { AnyView(SettingsView(tab: .general)) },
             Shot(screen: "settings", variant: "security") { AnyView(SettingsView(tab: .security)) },
             Shot(screen: "settings", variant: "vault") { AnyView(SettingsView(tab: .vault)) },

@@ -50,9 +50,17 @@ extension AppModel {
     }
 
     /// Merges in `direction`: this vault first, then the other file, whose
-    /// half takes this vault as it was before the merge.
+    /// half takes this vault as it was before the merge. Writing the other
+    /// file asks for the Mac's owner first.
     func mergeVault(with source: MergeSource, direction: MergeDirection) async -> MergeRunResult {
         guard !isLocked, dek != nil else { return .failed(Self.mergeClosedText, partial: MergeReport()) }
+        if direction.writesThere {
+            switch await confirmOwner(to: .twoWayMerge) {
+            case .passed: break
+            case .cancelled: return .cancelled
+            case .failed(let text): return .failed(text, partial: MergeReport())
+            }
+        }
         let generation = lockGeneration
         return await runInWriteOrder { await self.runMerge(source, direction: direction, generation: generation) }
     }

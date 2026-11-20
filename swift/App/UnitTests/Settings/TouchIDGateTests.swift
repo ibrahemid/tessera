@@ -40,7 +40,7 @@ final class TouchIDGateTests: XCTestCase {
         XCTAssertTrue(rig.defaults.bool(forKey: AppModel.biometricsPrefKey))
         XCTAssertEqual(model.dek, dek)
         XCTAssertEqual(try rig.thisMacDEK(rig.fileEnvelope()), dek)
-        XCTAssertTrue(rig.authenticator.reasons.isEmpty)
+        XCTAssertEqual(rig.authenticator.reasons, [UserMessage.addRecoveryPassphraseReason])
         XCTAssertNil(model.notice)
     }
 
@@ -65,7 +65,8 @@ final class TouchIDGateTests: XCTestCase {
         let result = await model.setRequireBiometrics(false, withoutRecovery: false)
 
         XCTAssertEqual(result, .done)
-        XCTAssertEqual(rig.authenticator.reasons, [UserMessage.turnOffTouchIDReason])
+        XCTAssertEqual(rig.authenticator.reasons,
+                       [UserMessage.addRecoveryPassphraseReason, UserMessage.turnOffTouchIDReason])
         let new = try rig.thisMacKey(rig.fileEnvelope())
         XCTAssertNotEqual(new.id, gated.id)
         XCTAssertFalse(new.item.requiresBiometrics)
@@ -84,7 +85,7 @@ final class TouchIDGateTests: XCTestCase {
 
         let result = await model.setRequireBiometrics(false, withoutRecovery: false)
 
-        XCTAssertEqual(result, .done)
+        XCTAssertEqual(result, .cancelled)
         XCTAssertTrue(model.requireBiometrics)
         XCTAssertTrue(rig.hasItem(gated.id))
         XCTAssertEqual(try rig.fileBytes(), bytes)

@@ -31,6 +31,13 @@ extension AppModel {
         lockSignal.advance()
         if reason.requiresOwnerAuth { isOwnerAuthRequired = true }
         guard !isLocked else { return }
+        clearSession()
+        postLock(reason: reason)
+    }
+
+    /// Drops the open vault and its key from memory. The caller advances the
+    /// lock generation first.
+    func clearSession() {
         vaultAccounts = []
         dek = nil
         appKey = nil
@@ -42,6 +49,9 @@ extension AppModel {
         clearNotice()
         importReport = nil
         codeCache.removeAll()
+    }
+
+    func postLock(reason: LockReason) {
         NotificationCenter.default.post(name: .tesseraVaultDidLock, object: self,
                                         userInfo: ["reason": reason.rawValue])
     }

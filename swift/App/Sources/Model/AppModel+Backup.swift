@@ -5,6 +5,7 @@ import TesseraCore
 
 enum BackupExportOutcome: Equatable {
     case saved(URL)
+    case cancelled
     case failed(String)
 }
 
@@ -94,11 +95,16 @@ extension AppModel {
     }
 
     /// Write an encrypted, password-wrapped copy of the current accounts to
-    /// `url`. Restorable with that password here and by the tess CLI. The
-    /// argon2 work runs off the main thread.
+    /// `url` once the Mac's owner confirms. Restorable with that password here
+    /// and by the tess CLI. The argon2 work runs off the main thread.
     func exportBackup(to url: URL, password: String) async -> BackupExportOutcome {
         guard password.count >= PasswordRule.minLength else {
             return .failed(PasswordRule.text(for: .tooShort, noun: "password"))
+        }
+        switch await confirmOwner(to: .encryptedExport) {
+        case .passed: break
+        case .cancelled: return .cancelled
+        case .failed(let text): return .failed(text)
         }
         let accts = vaultAccounts
         let a = argon2
@@ -163,9 +169,15 @@ extension AppModel {
     // MARK: Plain text export
 
     /// Export every account as plaintext otpauth:// links, the format any
-    /// authenticator can import. The secrets are readable, so the panel says so.
-    func exportPlaintextLinks() -> Notice? {
+    /// authenticator can import, once the Mac's owner confirms. The secrets are
+    /// readable, so the panel says so.
+    func exportPlaintextLinks() async -> Notice? {
         guard !accounts.isEmpty else { return nil }
+        switch await confirmOwner(to: .plainTextExport) {
+        case .passed: break
+        case .cancelled: return nil
+        case .failed(let text): return .failure(text)
+        }
         let exported = accounts
         guard let url = promptSave(name: "tessera-accounts.txt", types: [.plainText],
                                    message: "Plain text. Anyone with this file can read the setup keys and generate your codes.") else { return nil }

@@ -11,9 +11,9 @@ enum ModelRigError: Error, Equatable {
     case unexpectedResult(String)
 }
 
-/// Holds a transaction's reads or commits until released.
+/// Holds a transaction's reads or commits, or an owner check, until released.
 final class TransactionHold: Sendable {
-    enum Gate: Sendable, Hashable { case read, commit }
+    enum Gate: Sendable, Hashable { case read, commit, ownerCheck }
 
     private struct State {
         var held: Set<Gate> = []
@@ -82,7 +82,8 @@ struct HeldTransaction: VaultTransaction {
 }
 
 /// An owner check that passes, or fails with the code set for it, and
-/// records each reason it was asked with.
+/// records each reason it was asked with. It waits at `hold`'s owner check
+/// gate before it answers.
 final class ScriptedAuthenticator: OwnerAuthenticating, Sendable {
     private struct State {
         var reasons: [String] = []
@@ -90,6 +91,9 @@ final class ScriptedAuthenticator: OwnerAuthenticating, Sendable {
     }
 
     private let state = OSAllocatedUnfairLock(initialState: State())
+    private let hold: TransactionHold
+
+    init(hold: TransactionHold = TransactionHold()) { self.hold = hold }
 
     var reasons: [String] { state.withLock { $0.reasons } }
 
@@ -100,7 +104,39 @@ final class ScriptedAuthenticator: OwnerAuthenticating, Sendable {
             s.reasons.append(reason)
             return s.failure
         }
+        await hold.pass(.ownerCheck)
         if let failure { throw LAError(failure) }
+    }
+}
+
+/// Stands in for the Trash: moves each file into a folder of the rig's own,
+/// or fails with the error set for every file or for one file name.
+final class ScriptedTrash: Sendable {
+    private struct State {
+        var moved: [URL] = []
+        var failure: CocoaError?
+        var failures: [String: CocoaError] = [:]
+    }
+
+    let folder: URL
+    private let state = OSAllocatedUnfairLock(initialState: State())
+
+    init(folder: URL) { self.folder = folder }
+
+    /// Where each discarded file went, in order.
+    var moved: [URL] { state.withLock { $0.moved } }
+
+    func fail(with error: CocoaError?) { state.withLock { $0.failure = error } }
+
+    func fail(with error: CocoaError?, named name: String) { state.withLock { $0.failures[name] = error } }
+
+    func discard(_ url: URL) throws {
+        let failure = state.withLock { $0.failure ?? $0.failures[url.lastPathComponent] }
+        if let failure { throw failure }
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let target = folder.appendingPathComponent("\(moved.count)-\(url.lastPathComponent)")
+        try FileManager.default.moveItem(at: url, to: target)
+        state.withLock { $0.moved.append(target) }
     }
 }
 
@@ -113,9 +149,10 @@ final class ModelRig {
     let defaults: UserDefaults
     let items = FaultyKeyItemStore()
     let appKeys = InMemoryAppKeyStore(biometricsAvailable: true)
-    let authenticator = ScriptedAuthenticator()
     let hold = TransactionHold()
+    let authenticator: ScriptedAuthenticator
     let argon2 = TestArgon2()
+    let trash: ScriptedTrash
     let isEnclaveAvailable: Bool
 
     init(directory: URL, defaults: UserDefaults, isEnclaveAvailable: Bool = true) {
@@ -124,6 +161,8 @@ final class ModelRig {
         vaultURL = resolved.appendingPathComponent("vault.json")
         self.defaults = defaults
         self.isEnclaveAvailable = isEnclaveAvailable
+        trash = ScriptedTrash(folder: resolved.appendingPathComponent("Trash", isDirectory: true))
+        authenticator = ScriptedAuthenticator(hold: hold)
     }
 
     var location: VaultLocation { VaultLocation(fileURL: vaultURL, access: .container) }
@@ -141,6 +180,7 @@ final class ModelRig {
 
     var dependencies: AppDependencies {
         let hold = hold
+        let trash = trash
         return AppDependencies(
             makeTransaction: { HeldTransaction(base: VaultTransactions.live($0), hold: hold) },
             keyItems: items,
@@ -152,7 +192,8 @@ final class ModelRig {
             appKeys: appKeys,
             argon2: argon2,
             environment: [:],
-            containerVaultURL: vaultURL)
+            containerVaultURL: vaultURL,
+            trashFile: { try trash.discard($0) })
     }
 
     func makeModel() -> AppModel { AppModel(dependencies: dependencies) }

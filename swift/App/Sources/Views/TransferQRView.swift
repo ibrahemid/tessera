@@ -3,53 +3,69 @@ import SwiftUI
 import TesseraCore
 
 /// Google Authenticator transfer codes, one batch at a time. The codes carry
-/// the secrets, so the sheet stays out of screen capture and closes on lock.
+/// the secrets, so the sheet stays out of screen capture, shows them only
+/// once the Mac's owner confirms, and closes on lock.
 struct TransferQRView: View {
     @EnvironmentObject var model: AppModel
     @Environment(\.dismiss) var dismiss
     @StateObject private var batches: TransferBatches
+    @StateObject private var gate: SecretGate
     @State private var images: [String: NSImage] = [:]
 
     init(accounts: [Account]) {
         _batches = StateObject(wrappedValue: TransferBatches(accounts: accounts))
+        _gate = StateObject(wrappedValue: SecretGate(.transferCodes))
     }
 
     #if DEBUG
-    init(accounts: [Account], batchID: Int32, showing index: Int) {
+    init(accounts: [Account], batchID: Int32, showing index: Int, gate state: SecretGate.State = .open) {
         let batches = TransferBatches(accounts: accounts, batchID: batchID)
         batches.show(index)
         _batches = StateObject(wrappedValue: batches)
+        _gate = StateObject(wrappedValue: SecretGate(.transferCodes, fixed: state))
     }
     #endif
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             Text("Transfer to Google Authenticator").font(Typo.display(18)).foregroundStyle(Palette.textPrimary)
-            if let batch = batches.current {
-                Text("In Google Authenticator, tap Transfer accounts, then Import accounts, and scan each code.")
-                    .font(Typo.label(12)).foregroundStyle(Palette.textSecondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                code(batch)
-                names(batch)
-            } else if batches.skipped.isEmpty {
-                Text("No accounts to transfer.")
-                    .font(Typo.label(12)).foregroundStyle(Palette.textSecondary)
-            } else {
-                Text("Google Authenticator can’t store any of these accounts.")
-                    .font(Typo.label(12)).foregroundStyle(Palette.textSecondary)
-                    .fixedSize(horizontal: false, vertical: true)
+            if gate.isOpen {
+                codes
+            } else if case .failed(let text) = gate.state {
+                ErrorLine(text)
             }
-            if !batches.skipped.isEmpty { ExportSkipList(skipped: batches.skipped, maxHeight: 96) }
             footer
         }
         .padding(20).frame(width: 400).background(Palette.background)
         .background(CaptureShield())
-        .onAppear(perform: renderImages)
+        .task {
+            guard await gate.open(with: model) else { return dismiss() }
+            renderImages()
+        }
         .onChange(of: batches.batches) { _, _ in renderImages() }
         .onChange(of: model.isLocked) { _, locked in if locked { dismiss() } }
     }
 
+    @ViewBuilder private var codes: some View {
+        if let batch = batches.current {
+            Text("In Google Authenticator, tap Transfer accounts, then Import accounts, and scan each code.")
+                .font(Typo.label(12)).foregroundStyle(Palette.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
+            code(batch)
+            names(batch)
+        } else if batches.skipped.isEmpty {
+            Text("No accounts to transfer.")
+                .font(Typo.label(12)).foregroundStyle(Palette.textSecondary)
+        } else {
+            Text("Google Authenticator can’t store any of these accounts.")
+                .font(Typo.label(12)).foregroundStyle(Palette.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        if !batches.skipped.isEmpty { ExportSkipList(skipped: batches.skipped, maxHeight: 96) }
+    }
+
     private func renderImages() {
+        guard gate.isOpen else { return }
         var made: [String: NSImage] = [:]
         for batch in batches.batches { made[batch.uri] = images[batch.uri] ?? QRImage.generate(from: batch.uri) }
         images = made
@@ -93,7 +109,7 @@ struct TransferQRView: View {
 
     private var footer: some View {
         HStack(spacing: 10) {
-            if batches.batches.count > 1 {
+            if gate.isOpen, batches.batches.count > 1 {
                 Button("Previous") { batches.previous() }
                     .disabled(!batches.canGoBack)
                     .keyboardShortcut(.leftArrow, modifiers: [])
@@ -102,7 +118,7 @@ struct TransferQRView: View {
                     .keyboardShortcut(.rightArrow, modifiers: [])
             }
             Spacer()
-            ActionButton("Done") { dismiss() }
+            ActionButton(gate.state == .checking ? "Cancel" : "Done") { dismiss() }
         }
     }
 }

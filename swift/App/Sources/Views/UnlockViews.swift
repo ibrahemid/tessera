@@ -10,7 +10,7 @@ struct RootView: View {
             Palette.background.ignoresSafeArea()
             Group {
                 if model.needsReset {
-                    ResetPromptView()
+                    CannotOpenView(cause: .keyNotHere)
                 } else if model.needsRecovery {
                     RecoveryView()
                 } else if model.vaultUnreachable {
@@ -19,6 +19,10 @@ struct RootView: View {
                     LaunchView()
                 } else if model.needsPassphrase {
                     PassphraseUnlockView()
+                } else if model.isLocked, model.newerFormatVault != nil {
+                    CannotOpenView(cause: .newerFormat)
+                } else if model.isLocked, model.damagedVault != nil {
+                    CannotOpenView(cause: .damaged)
                 } else if model.isLocked {
                     UnlockView()
                 } else {
@@ -73,7 +77,9 @@ struct UnlockView: View {
                     .font(Typo.label(13, .semibold)).foregroundStyle(Palette.onAccent)
                     .frame(maxWidth: 260).padding(.vertical, 10)
                     .background(Palette.accentFill, in: RoundedRectangle(cornerRadius: 10))
-            }.buttonStyle(.plain)
+            }
+            .buttonStyle(.plain)
+            .keyboardShortcut(.defaultAction)
             if let e = model.errorMessage { ErrorLine(e) }
             Button("Can’t unlock? Reset Tessera…") { confirmReset = true }
                 .buttonStyle(.plain).font(Typo.label(12)).foregroundStyle(Palette.textSecondary)
@@ -131,23 +137,32 @@ struct PassphraseUnlockView: View {
     }
 }
 
-struct ResetPromptView: View {
+/// A vault this Mac can't open, damaged, newer or without a key here:
+/// restore a copy Tessera kept, open another vault file, or reset. A newer
+/// vault offers only another vault file.
+struct CannotOpenView: View {
     @EnvironmentObject var model: AppModel
+    let cause: DamagedVaultView.Cause
     @State private var confirmReset = false
     var body: some View {
-        VStack(spacing: 16) {
-            Spacer()
-            MosaicMark(side: 50)
-            Text("Can’t open this vault").font(Typo.display(20)).foregroundStyle(Palette.textPrimary)
-            Text("Its key isn’t on this Mac, so the accounts can’t be decrypted. Reset to start a new vault. If you have an encrypted backup, restore it afterwards from Settings > Backup.")
-                .multilineTextAlignment(.center).font(Typo.label(13)).foregroundStyle(Palette.textSecondary)
-                .frame(maxWidth: 360)
-            PrimaryButton("Reset Tessera…") { confirmReset = true }.frame(maxWidth: 260)
-            if let e = model.errorMessage { ErrorLine(e) }
-            Spacer()
-        }
-        .padding(32)
-        .resetTesseraDialog(isPresented: $confirmReset, model: model)
+        DamagedVaultView(cause: cause,
+                         info: Self.info(for: cause, model: model),
+                         displayPath: model.homeRelative,
+                         problem: model.errorMessage,
+                         restore: { await model.restoreDamagedVault($0) },
+                         openAnother: { model.openExistingVault() },
+                         reset: reset)
+            .resetTesseraDialog(isPresented: $confirmReset, model: model)
+    }
+
+    private var reset: (@MainActor () -> Void)? {
+        guard cause != .newerFormat else { return nil }
+        return { confirmReset = true }
+    }
+
+    static func info(for cause: DamagedVaultView.Cause, model: AppModel) -> DamagedVaultInfo {
+        let bare = DamagedVaultInfo(vault: model.newerFormatVault ?? model.store.vaultURL, backup: nil, rollback: nil)
+        return cause == .newerFormat ? bare : model.damagedVault ?? bare
     }
 }
 

@@ -78,6 +78,6 @@ enum VaultLockError: Error, Equatable {
 }
 
 enum VaultWriteError: Error, Equatable {
-    case keyChanged, missingFile(URL), alreadyExists(URL), unparseable(URL), noWraps
+    case keyChanged, missingFile(URL), alreadyExists(URL), unparseable(URL), newerFormat(URL), noWraps
     case concurrentChange(URL), lock(VaultLockError), io(operation: String, url: URL, errno: Int32)
 }

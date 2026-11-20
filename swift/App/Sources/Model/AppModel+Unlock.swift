@@ -29,8 +29,8 @@ extension AppModel {
 
     /// Called once when the window appears: create the vault on first run, or open
     /// the existing one. Silent unless Touch ID or the owner check is required.
-    func openOnLaunch() async {
-        guard !isDemo else { return }
+    func openOnLaunch(arguments: [String] = CommandLine.arguments) async {
+        guard !isDemo, AppSession.isEnabled(arguments: arguments) else { return }
         await open()
     }
 
@@ -46,13 +46,15 @@ extension AppModel {
         needsPassphrase = false
         passphraseIsRecovery = false
         damagedVault = nil
+        newerFormatVault = nil
         errorMessage = nil
         isOpening = true
         Task { await open() }
     }
 
-    /// Opens the vault with this Mac's key. After a manual or idle lock with
-    /// Touch ID off, the Mac's owner confirms first unless `isOwnerConfirmed`.
+    /// Opens the vault with this Mac's key. After a manual or idle lock, a key
+    /// that asks for no Touch ID opens only once the Mac's owner confirms,
+    /// unless `isOwnerConfirmed`.
     func open(reason: String = AppModel.unlockReason, isOwnerConfirmed: Bool = false) async {
         guard isLocked, !needsReset, !needsPassphrase, !needsRecovery, !vaultUnreachable else {
             isOpening = false
@@ -74,19 +76,9 @@ extension AppModel {
             break
         }
 
-        if isOwnerAuthRequired && !requireBiometrics && !isOwnerConfirmed {
-            do {
-                try await dependencies.authenticator.authenticate(reason: reason)
-            } catch {
-                if lockSignal.isCurrent(generation) {
-                    errorMessage = UserMessage.textUnlessCancelled(for: error, context: .unlock)
-                }
-                isOpening = false
-                return
-            }
+        await runInWriteOrder {
+            await self.openSilently(reason: reason, isOwnerConfirmed: isOwnerConfirmed, generation: generation)
         }
-
-        await runInWriteOrder { await self.openSilently(reason: reason, generation: generation) }
         isOpening = false
     }
 
@@ -112,7 +104,7 @@ extension AppModel {
 
     // MARK: Flows (run in write order)
 
-    private func openSilently(reason: String, generation: UInt64) async {
+    private func openSilently(reason: String, isOwnerConfirmed: Bool, generation: UInt64) async {
         guard isLocked, lockSignal.isCurrent(generation) else { return }
         let transaction = makeVaultTransaction()
         let snapshot: VaultSnapshot
@@ -134,9 +126,9 @@ extension AppModel {
         switch found {
         case .failed(let error):
             errorMessage = UserMessage.textUnlessCancelled(for: error, context: .unlock)
-        case .damaged(let error):
+        case .damaged:
             damagedVault = damagedVaultInfo()
-            errorMessage = UserMessage.text(for: error, context: .unlock)
+            errorMessage = nil
         case .keyUnusable:
             errorMessage = nil
             if snapshot.envelope.hasPassphraseWrap {
@@ -160,16 +152,21 @@ extension AppModel {
                 damagedVault = damagedVaultInfo()
             }
         case .appKey(let key, let dek, let salt, let accounts):
-            guard applyUnlock(envelope: snapshot.envelope, modifiedAt: snapshot.modifiedAt, dek: dek,
+            guard await passOwnerCheck(keyAskedForTouchID: false, isOwnerConfirmed: isOwnerConfirmed,
+                                       reason: reason, generation: generation),
+                  applyUnlock(envelope: snapshot.envelope, modifiedAt: snapshot.modifiedAt, dek: dek,
                               accounts: accounts, isRotationPending: false, requiresBiometrics: nil,
-                              appKey: key, appKeyWrapSalt: salt, generation: generation) else { return }
+                              appKey: key, appKeyWrapSalt: salt, clearsOwnerCheck: true,
+                              generation: generation) else { return }
             let lifecycle = dependencies.lifecycle(transaction: transaction, isCurrent: isCurrentGeneration(generation))
             await lifecycle.reconcile(opened: OpenedVault(snapshot: snapshot, accounts: accounts), dek: dek)
         case .enclave(let dek, let accounts, let isLegacy, let isPending, let requiresBiometrics):
-            guard applyUnlock(envelope: snapshot.envelope, modifiedAt: snapshot.modifiedAt, dek: dek,
+            guard await passOwnerCheck(keyAskedForTouchID: requiresBiometrics == true,
+                                       isOwnerConfirmed: isOwnerConfirmed, reason: reason, generation: generation),
+                  applyUnlock(envelope: snapshot.envelope, modifiedAt: snapshot.modifiedAt, dek: dek,
                               accounts: accounts, isRotationPending: isPending,
                               requiresBiometrics: requiresBiometrics, appKey: nil, appKeyWrapSalt: nil,
-                              generation: generation) else { return }
+                              clearsOwnerCheck: true, generation: generation) else { return }
             let lifecycle = dependencies.lifecycle(transaction: transaction, isCurrent: isCurrentGeneration(generation))
             let opened = OpenedVault(snapshot: snapshot, accounts: accounts)
             await lifecycle.reconcile(opened: opened, dek: dek)
@@ -209,7 +206,7 @@ extension AppModel {
         guard applyUnlock(envelope: snapshot.envelope, modifiedAt: snapshot.modifiedAt, dek: opened.dek,
                           accounts: opened.accounts, isRotationPending: isPending,
                           requiresBiometrics: local.first?.requiresBiometrics, appKey: nil, appKeyWrapSalt: nil,
-                          generation: generation) else { return }
+                          clearsOwnerCheck: true, generation: generation) else { return }
 
         let vault = OpenedVault(snapshot: snapshot, accounts: opened.accounts)
         let dek = opened.dek
@@ -246,7 +243,8 @@ extension AppModel {
 
     /// First run: a vault whose only wrap is a new key on this Mac, or on a Mac
     /// without a Secure Enclave, a Keychain key behind a passphrase wrap. A
-    /// failure leaves no file and no key, and the model where it was.
+    /// failure leaves no file and no key, and the model where it was. A new
+    /// vault opens nothing earlier, so the owner check stays as it is.
     private func createFreshVault(generation: UInt64) async {
         guard isLocked, lockSignal.isCurrent(generation) else { return }
         let transaction = makeVaultTransaction()
@@ -263,7 +261,7 @@ extension AppModel {
                 let committed = outcome.committed
                 _ = applyUnlock(envelope: committed.envelope, modifiedAt: committed.modifiedAt, dek: committed.dek,
                                 accounts: committed.accounts, isRotationPending: false, requiresBiometrics: gated,
-                                appKey: nil, appKeyWrapSalt: nil, generation: generation)
+                                appKey: nil, appKeyWrapSalt: nil, clearsOwnerCheck: false, generation: generation)
             } else {
                 let appKeys = dependencies.appKeys
                 let made = try await Self.makeAppKeyVault(appKeys: appKeys, argon2: argon2)
@@ -276,7 +274,8 @@ extension AppModel {
                 }
                 _ = applyUnlock(envelope: committed.envelope, modifiedAt: committed.modifiedAt, dek: committed.dek,
                                 accounts: committed.accounts, isRotationPending: false, requiresBiometrics: nil,
-                                appKey: made.key, appKeyWrapSalt: made.salt, generation: generation)
+                                appKey: made.key, appKeyWrapSalt: made.salt, clearsOwnerCheck: false,
+                                generation: generation)
             }
         } catch {
             guard lockSignal.isCurrent(generation), !(error is CancellationError) else { return }
@@ -323,11 +322,29 @@ extension AppModel {
 
     // MARK: Results
 
+    /// After a manual or idle lock, an open whose key asked for no Touch ID
+    /// waits for the Mac's owner. False when the owner check failed or was
+    /// cancelled.
+    private func passOwnerCheck(keyAskedForTouchID: Bool, isOwnerConfirmed: Bool, reason: String,
+                                generation: UInt64) async -> Bool {
+        guard isOwnerAuthRequired, !keyAskedForTouchID, !isOwnerConfirmed else { return true }
+        do {
+            try await dependencies.authenticator.authenticate(reason: reason)
+            return true
+        } catch {
+            if lockSignal.isCurrent(generation) {
+                errorMessage = UserMessage.textUnlessCancelled(for: error, context: .unlock)
+            }
+            return false
+        }
+    }
+
     /// Puts an opened vault in the model, or drops it when the vault locked
-    /// since the flow began.
+    /// since the flow began. `clearsOwnerCheck` is true only for an open that
+    /// passed the owner check or did not need it.
     private func applyUnlock(envelope: Envelope, modifiedAt: Date?, dek: Data, accounts: [Account],
                              isRotationPending: Bool, requiresBiometrics: Bool?, appKey: Data?,
-                             appKeyWrapSalt: String?, generation: UInt64) -> Bool {
+                             appKeyWrapSalt: String?, clearsOwnerCheck: Bool, generation: UInt64) -> Bool {
         guard isLocked, lockSignal.isCurrent(generation) else { return false }
         self.appKeyWrapSalt = appKeyWrapSalt
         self.envelope = envelope
@@ -343,13 +360,15 @@ extension AppModel {
         needsReset = false
         vaultUnreachable = false
         damagedVault = nil
+        newerFormatVault = nil
         errorMessage = nil
-        isOwnerAuthRequired = false
+        if clearsOwnerCheck { isOwnerAuthRequired = false }
         vaultExists = true
         isLocked = false
         isOpening = false
         migrateHandles()
         emitSwitchStatusIfPending()
+        showHeldKeyChangeReport()
         return true
     }
 
@@ -359,13 +378,13 @@ extension AppModel {
                             _ body: @escaping @Sendable (LAContext) async throws -> MigrationOutcome) async {
         do {
             let outcome = try await flow.run(body)
-            applyMigration(outcome, generation: generation)
+            applyMigration(outcome, generation: generation, isUnlock: true)
         } catch {
             applyKeyFlowFailure(error, generation: generation)
         }
     }
 
-    func applyMigration(_ outcome: MigrationOutcome, generation: UInt64) {
+    func applyMigration(_ outcome: MigrationOutcome, generation: UInt64, isUnlock: Bool = false) {
         guard !isLocked, lockSignal.isCurrent(generation) else { return }
         if let salt = outcome.appKeyWrapSalt { appKeyWrapSalt = salt }
         adopt(outcome.committed)
@@ -374,7 +393,8 @@ extension AppModel {
         if keyring.isAvailable, let key = try? keyring.localKeys(in: outcome.committed.envelope).first {
             recordBiometricsPreference(key.requiresBiometrics)
         }
-        if let text = UserMessage.removedWrapsNotice(outcome.removedWraps) { present(.info(text)) }
+        guard let text = UserMessage.removedWrapsNotice(outcome.removedWraps) else { return }
+        if isUnlock { presentKeyChangeReport(text) } else { present(.info(text)) }
     }
 
     /// A key change that failed after the vault opened: the vault stays open
@@ -395,13 +415,16 @@ extension AppModel {
     }
 
     private func routeReadFailure(_ error: any Error) {
+        if case VaultWriteError.newerFormat = error {
+            newerFormatVault = store.vaultURL
+            damagedVault = nil
+            errorMessage = nil
+            return
+        }
         if case VaultWriteError.unparseable = error {
             damagedVault = damagedVaultInfo()
-            if store.isExternal {
-                vaultUnreachable = true
-            } else {
-                errorMessage = UserMessage.text(for: error, context: .unlock)
-            }
+            errorMessage = nil
+            if store.isExternal { vaultUnreachable = true }
             return
         }
         if store.isExternal {

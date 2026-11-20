@@ -38,6 +38,9 @@ final class AppModel: ObservableObject {
         }
     }
     var pendingNotice: Notice?
+    /// A key change report from an unlock the main window didn't show.
+    var heldKeyChangeReport: HeldKeyChangeReport?
+    var isMainWindowKey = true
     /// Bumped on every assignment to `notice` so a repeated identical message
     /// restarts its auto-dismiss timer instead of being coalesced away.
     @Published private(set) var noticeToken = UUID()
@@ -51,6 +54,8 @@ final class AppModel: ObservableObject {
     /// tess CLI open it too.
     @Published private(set) var hasRecoveryPassphrase = false
     @Published var damagedVault: DamagedVaultInfo?
+    /// The vault file a newer Tessera saved, which this build can't read.
+    @Published var newerFormatVault: URL?
     /// This Mac's key opens the vault but the old key is still in the file
     /// until the recovery passphrase finishes the change.
     @Published var isRotationPending = false
@@ -62,7 +67,7 @@ final class AppModel: ObservableObject {
 
     /// The 1 Hz clock. Views that render countdowns observe this, not the model.
     let ticker = Ticker()
-    let quickAccess = QuickAccessSettings()
+    private(set) lazy var quickAccess = QuickAccessSettings(defaults: dependencies.defaults)
     private(set) lazy var backupSettings = BackupSettings(defaults: dependencies.defaults)
 
     let store: VaultStore

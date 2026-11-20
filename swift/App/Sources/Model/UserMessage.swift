@@ -40,10 +40,25 @@ enum UserMessage {
         if let e = error as? LAError, let t = text(for: e.code) { return t }
         if let c = error as? CocoaError, fileWriteCodes.contains(c.code),
            let target = url ?? c.url ?? c.filePath.map({ URL(fileURLWithPath: $0) }) {
-            let line = "Couldn’t save to \(target.lastPathComponent): \(error.localizedDescription)"
+            let line = saveFailure(c, fileName: target.lastPathComponent)
             return context == .export ? line + " Choose another folder." : line
         }
         return error.localizedDescription
+    }
+
+    /// The file name, then only the reason: the system's full description
+    /// already says the file couldn't be saved.
+    private static func saveFailure(_ error: CocoaError, fileName: String) -> String {
+        let ns = error as NSError
+        let reason = ns.localizedFailureReason.map(sentence)
+            ?? (ns.userInfo[NSUnderlyingErrorKey] as? NSError).flatMap(posixReason)
+        guard let reason, !reason.isEmpty else { return "Couldn’t save to \(fileName)." }
+        return "Couldn’t save to \(fileName): \(reason)"
+    }
+
+    private static func posixReason(_ error: NSError) -> String? {
+        guard error.domain == NSPOSIXErrorDomain, let text = strerror(Int32(error.code)) else { return nil }
+        return sentence(String(cString: text))
     }
 
     static func textUnlessCancelled(for error: Error, context: Context, url: URL? = nil) -> String? {

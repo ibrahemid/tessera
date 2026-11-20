@@ -18,7 +18,7 @@ extension AppModel {
         return try ExportJob(format: format, accounts: accounts, batchID: batchID)
     }
 
-    /// Asks where to save, then writes the export owner-only.
+    /// Asks for the Mac's owner and where to save, then writes the export owner-only.
     func exportAccounts(_ format: ExportFormat, scope: ExportScope, selectedIDs: Set<String>) async -> ExportResult {
         guard !isLocked else { return .cancelled }
         let generation = lockGeneration
@@ -30,6 +30,11 @@ extension AppModel {
         }
         guard !job.names.isEmpty else {
             return .exported(ExportOutcome(written: [], exported: 0, skipped: job.skipped))
+        }
+        switch await confirmOwner(to: .exportAccounts) {
+        case .passed: break
+        case .cancelled: return .cancelled
+        case .failed(let text): return .failed(text)
         }
         let targets: [ExportTarget]
         switch job.rendered.output {

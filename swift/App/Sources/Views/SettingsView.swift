@@ -36,6 +36,7 @@ enum SettingsFeedbackSlot: Hashable {
 enum SettingsTabHeight {
     static let infoLine: CGFloat = 40
     static let failureLine: CGFloat = 72
+    static let pendingRow: CGFloat = 56
 
     static func height(base: CGFloat, showing notices: [AppModel.Notice]) -> CGFloat {
         notices.reduce(base) { total, notice in
@@ -49,13 +50,16 @@ enum SettingsTabHeight {
 
 struct SettingsView: View {
     @EnvironmentObject var model: AppModel
+    @Environment(\.undoManager) private var undoManager
     @AppStorage("tessera.theme") private var theme: AppTheme = .system
     @StateObject private var launchAtLogin: LaunchAtLogin
     @State private var tab: SettingsTab
     @State private var feedback: [SettingsFeedbackSlot: AppModel.Notice]
     @State private var exporting = false
     @State private var restoring = false
-    @State private var settingPassphrase = false
+    @State private var exportingAccounts = false
+    @State private var passphraseSheet: RecoveryPassphraseView.Purpose?
+    @State private var finishingKeyChange = false
     @State private var confirmReset = false
     @State private var pendingDuplicates: [Account] = []
     @State private var confirmDuplicates = false
@@ -98,8 +102,19 @@ struct SettingsView: View {
         .sheet(isPresented: $restoring) {
             RestoreBackupView { line in feedback[.restore] = .info(line) }
         }
-        .sheet(isPresented: $settingPassphrase) {
-            RecoveryPassphraseView { feedback[.passphrase] = .info("Recovery passphrase saved.") }
+        .sheet(isPresented: $exportingAccounts) {
+            ExportAccountsView().environmentObject(model)
+        }
+        .sheet(item: $passphraseSheet) { purpose in
+            RecoveryPassphraseView(purpose: purpose, onSaved: { report in
+                feedback[.passphrase] = .info(UserMessage.keyChangeLine(UserMessage.recoveryPassphraseSaved,
+                                                                        report: report))
+            }, onTouchID: showTouchIDChange)
+        }
+        .sheet(isPresented: $finishingKeyChange) {
+            FinishKeyChangeView { report in
+                feedback[.passphrase] = .info(UserMessage.keyChangeLine(UserMessage.keyChangeFinished, report: report))
+            }
         }
         .resetTesseraDialog(isPresented: $confirmReset, model: model)
         .confirmationDialog(duplicatesDialog.title, isPresented: $confirmDuplicates, titleVisibility: .visible) {
@@ -183,7 +198,8 @@ struct SettingsView: View {
                     Toggle("Require Touch ID to open", isOn: Binding(
                         get: { model.requireBiometrics },
                         set: { on in
-                            Task { feedback[.touchID] = await model.setRequireBiometrics(on).map { .failure($0) } }
+                            feedback[.touchID] = nil
+                            Task { showTouchIDChange(await model.setRequireBiometrics(on)) }
                         }
                     )).disabled(model.isLocked)
                     thisMacOnlyNote
@@ -198,16 +214,41 @@ struct SettingsView: View {
                 } else {
                     if !model.biometricsAvailable { thisMacOnlyNote }
                     LabeledContent("Status", value: model.hasRecoveryPassphrase ? "Set" : "Not set")
-                    VaultActionButton(
-                        title: model.hasRecoveryPassphrase ? "Change recovery passphrase…" : "Set recovery passphrase…",
-                        subtitle: "Opens this vault when Touch ID can’t, and on another Mac with the tess CLI."
-                    ) { settingPassphrase = true }
+                    if let pending = pendingKeyChange {
+                        VaultActionButton(title: pending.title, subtitle: pending.subtitle) {
+                            switch pending.action {
+                            case .finish: finishingKeyChange = true
+                            case .setRecoveryPassphrase: passphraseSheet = .recovery
+                            }
+                        }
+                    }
+                    if pendingKeyChange?.action != .setRecoveryPassphrase {
+                        VaultActionButton(
+                            title: model.hasRecoveryPassphrase ? "Change recovery passphrase…" : "Set recovery passphrase…",
+                            subtitle: "Opens this vault when Touch ID can’t, and on another Mac with the tess CLI."
+                        ) { passphraseSheet = .recovery }
+                    }
                     feedbackLine(.passphrase)
                 }
             }
         }
         .formStyle(.grouped)
-        .frame(height: tabHeight(360, [.touchID, .passphrase]))
+        .frame(height: tabHeight(360 + (pendingKeyChange == nil ? 0 : SettingsTabHeight.pendingRow),
+                                 [.touchID, .passphrase]))
+    }
+
+    private var pendingKeyChange: PendingKeyChangeRow? {
+        guard !model.isLocked else { return nil }
+        return PendingKeyChangeRow.make(isRotationPending: model.isRotationPending,
+                                        hasRecoveryPassphrase: model.hasRecoveryPassphrase)
+    }
+
+    private func showTouchIDChange(_ result: TouchIDChangeResult) {
+        switch TouchIDChangeResponse(result) {
+        case .nothing: feedback[.touchID] = nil
+        case .recoverySheet: passphraseSheet = .touchID
+        case .failure(let text): feedback[.touchID] = .failure(text)
+        }
     }
 
     private var vaultTab: some View {
@@ -264,11 +305,15 @@ struct SettingsView: View {
             }
             Section("Plain text") {
                 VStack(alignment: .leading, spacing: 6) {
-                    Button("Export as otpauth links…") { feedback[.links] = model.exportPlaintextLinks() }
-                        .disabled(model.isLocked || model.accounts.isEmpty)
+                    Button("Export as otpauth links…") {
+                        Task { feedback[.links] = await model.exportPlaintextLinks() }
+                    }
+                    .disabled(model.isLocked || model.accounts.isEmpty)
                     hint("Any authenticator app can import these links. The setup keys in the file are readable.")
                 }
                 feedbackLine(.links)
+                Button("Export for another app…") { exportingAccounts = true }
+                    .disabled(model.isLocked || model.accounts.isEmpty)
             }
         }
         .formStyle(.grouped)
@@ -323,8 +368,8 @@ struct SettingsView: View {
 
     private func removeDuplicates() {
         do {
-            let n = try model.removeDuplicates()
-            feedback[.duplicates] = .info("Removed \(n) duplicate\(n == 1 ? "" : "s").")
+            _ = try model.removeDuplicates(undoManager: undoManager)
+            feedback[.duplicates] = nil
         } catch {
             feedback[.duplicates] = UserMessage.textUnlessCancelled(for: error, context: .save).map { .failure($0) }
         }
@@ -336,7 +381,7 @@ struct SettingsView: View {
 
 /// Footer shared by the password sheets: a busy line on the left, Cancel and the
 /// default action on the right.
-private struct SheetFooter: View {
+struct SheetFooter: View {
     let busyText: String?
     let actionTitle: String
     let actionEnabled: Bool
@@ -362,35 +407,70 @@ private struct SheetFooter: View {
 /// the DEK is already in hand, so this only adds a wrap; the payload and the
 /// Touch ID wrap are untouched.
 struct RecoveryPassphraseView: View {
+    /// Why the sheet is open: to set or change the passphrase, or to turn
+    /// Touch ID on, where saving also turns it on.
+    enum Purpose: String, Identifiable {
+        case recovery, touchID
+        var id: String { rawValue }
+    }
+
     @EnvironmentObject var model: AppModel
     @Environment(\.dismiss) var dismiss
-    var onSaved: () -> Void = {}
+    private let purpose: Purpose
+    private var onSaved: (_ report: String?) -> Void = { _ in }
+    private var onTouchID: (TouchIDChangeResult) -> Void = { _ in }
     @State private var passphrase = ""
     @State private var confirm = ""
     @State private var saving = false
+    @State private var confirmingWithout = false
     @State private var error: String?
     @FocusState private var firstFocused: Bool
 
-    init(onSaved: @escaping () -> Void = {}) {
+    init(purpose: Purpose = .recovery, onSaved: @escaping (_ report: String?) -> Void = { _ in },
+         onTouchID: @escaping (TouchIDChangeResult) -> Void = { _ in }) {
+        self.purpose = purpose
         self.onSaved = onSaved
+        self.onTouchID = onTouchID
     }
 
     #if DEBUG
-    init(passphrase: String, confirm: String, saving: Bool = false, error: String? = nil) {
+    init(purpose: Purpose = .recovery, passphrase: String, confirm: String, saving: Bool = false,
+         error: String? = nil, confirmingWithout: Bool = false) {
+        self.purpose = purpose
         _passphrase = State(initialValue: passphrase)
         _confirm = State(initialValue: confirm)
         _saving = State(initialValue: saving)
         _error = State(initialValue: error)
+        _confirmingWithout = State(initialValue: confirmingWithout)
     }
     #endif
 
     private var issue: PasswordRule.Issue? { PasswordRule.issue(password: passphrase, confirm: confirm) }
 
+    private var title: String {
+        if purpose == .touchID { return UserMessage.touchIDRecoveryTitle }
+        return model.hasRecoveryPassphrase ? "Change recovery passphrase" : "Set recovery passphrase"
+    }
+
+    private var explanation: String {
+        purpose == .touchID
+            ? UserMessage.touchIDRecoveryExplanation
+            : "Opens this vault when Touch ID can’t: after you change your enrolled fingerprints, or from the tess CLI. At least \(PasswordRule.minLength) characters."
+    }
+
     var body: some View {
+        Group {
+            if confirmingWithout { withoutPassphrase } else { form }
+        }
+        .disabled(saving)
+        .padding(20).frame(width: 400).background(Palette.background)
+        .background(CaptureShield())
+    }
+
+    private var form: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text(model.hasRecoveryPassphrase ? "Change recovery passphrase" : "Set recovery passphrase")
-                .font(Typo.display(18)).foregroundStyle(Palette.textPrimary)
-            Text("Opens this vault when Touch ID can’t: after you change your enrolled fingerprints, or from the tess CLI. At least \(PasswordRule.minLength) characters.")
+            Text(title).font(Typo.display(18)).foregroundStyle(Palette.textPrimary)
+            Text(explanation)
                 .font(Typo.label(12)).foregroundStyle(Palette.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)
             FieldBox { SecureField("Recovery passphrase", text: $passphrase).focused($firstFocused) }
@@ -399,14 +479,46 @@ struct RecoveryPassphraseView: View {
                 ErrorLine(PasswordRule.text(for: i, noun: "passphrase"))
             }
             if let e = error { ErrorLine(e) }
-            SheetFooter(busyText: saving ? "Saving…" : nil, actionTitle: "Save",
+            if purpose == .touchID {
+                Button(UserMessage.touchIDWithoutRecoveryAction) {
+                    error = nil
+                    confirmingWithout = true
+                }
+                .buttonStyle(.plain).font(Typo.label(12)).foregroundStyle(Palette.textSecondary)
+            }
+            SheetFooter(busyText: saving ? "Saving…" : nil,
+                        actionTitle: purpose == .touchID ? "Save and Turn On" : "Save",
                         actionEnabled: issue == nil && !saving,
                         cancel: { dismiss() }, action: save)
         }
-        .disabled(saving)
-        .padding(20).frame(width: 400).background(Palette.background)
-        .background(CaptureShield())
         .onAppear { firstFocused = true }
+    }
+
+    /// Turning Touch ID on without a passphrase names what a fingerprint
+    /// change would cost before it goes ahead. Back is the default button.
+    private var withoutPassphrase: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text(UserMessage.touchIDWithoutRecoveryTitle).font(Typo.display(18)).foregroundStyle(Palette.textPrimary)
+                .fixedSize(horizontal: false, vertical: true)
+            Text(UserMessage.touchIDWithoutRecoveryMessage)
+                .font(Typo.label(12)).foregroundStyle(Palette.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
+            if let e = error { ErrorLine(e) }
+            if saving {
+                HStack(spacing: 8) {
+                    ProgressView().controlSize(.small)
+                    Text("Turning on Touch ID…").font(Typo.label(12)).foregroundStyle(Palette.textSecondary)
+                }
+            }
+            HStack(spacing: 10) {
+                Spacer()
+                Button("Turn On Touch ID", role: .destructive, action: turnOnWithout)
+                ActionButton("Back", enabled: !saving) {
+                    error = nil
+                    confirmingWithout = false
+                }
+            }
+        }
     }
 
     private func save() {
@@ -414,9 +526,34 @@ struct RecoveryPassphraseView: View {
         saving = true
         error = nil
         Task {
-            let reason = await model.setRecoveryPassphrase(passphrase)
+            let token = model.noticeToken
+            if let reason = await model.setRecoveryPassphrase(passphrase) {
+                saving = false
+                error = reason
+                return
+            }
+            onSaved(model.takeKeyChangeReport(since: token))
+            if purpose == .touchID { onTouchID(await model.setRequireBiometrics(true)) }
             saving = false
-            if let reason { error = reason } else { onSaved(); dismiss() }
+            dismiss()
+        }
+    }
+
+    private func turnOnWithout() {
+        guard !saving else { return }
+        saving = true
+        error = nil
+        Task {
+            let result = await model.setRequireBiometrics(true, withoutRecovery: true)
+            saving = false
+            switch result {
+            case .done:
+                onTouchID(result)
+                dismiss()
+            case .cancelled: break
+            case .needsRecoveryPassphrase: confirmingWithout = false
+            case .failed(let text): error = text
+            }
         }
     }
 }
@@ -477,6 +614,7 @@ struct ExportBackupView: View {
             busy = false
             switch outcome {
             case .saved(let saved): onSaved(saved); dismiss()
+            case .cancelled: break
             case .failed(let message): error = message
             }
         }

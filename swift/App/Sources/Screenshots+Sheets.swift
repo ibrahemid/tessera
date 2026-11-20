@@ -1,4 +1,5 @@
 import SwiftUI
+import LocalAuthentication
 import ServiceManagement
 import TesseraCore
 
@@ -92,6 +93,13 @@ extension Screenshots {
 
             Shot(screen: "edit", variant: "contrast", highContrast: true) { AnyView(EditAccountView(account: accounts[0])) },
             Shot(screen: "qr", variant: "copied") { AnyView(QRExportView(account: accounts[0], copiedSecret: true)) },
+            Shot(screen: "qr", variant: "checking") {
+                AnyView(QRExportView(account: accounts[0], copiedSecret: false, gate: .checking))
+            },
+            Shot(screen: "qr", variant: "failed") {
+                AnyView(QRExportView(account: accounts[0], copiedSecret: false, gate: .failed(
+                    UserMessage.text(for: LAError(.authenticationFailed), context: .export))))
+            },
 
             Shot(screen: "import", variant: "drop", size: mainSize, chrome: .window) {
                 AnyView(RootView().overlay { FileDropHighlight().padding(8) })

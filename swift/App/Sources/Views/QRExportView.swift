@@ -16,16 +16,19 @@ struct QRExportView: View {
     @State private var qrImage: NSImage?
     @State private var saveError: String?
     @State private var copyError: String?
+    @StateObject private var gate: SecretGate
 
     init(account: Account) {
         self.account = account
+        _gate = StateObject(wrappedValue: SecretGate(.setupKey))
     }
 
     #if DEBUG
-    init(account: Account, copiedSecret: Bool) {
+    init(account: Account, copiedSecret: Bool, gate state: SecretGate.State = .open) {
         self.account = account
         _copied = State(initialValue: copiedSecret ? .secret : nil)
         _hasCopied = State(initialValue: copiedSecret)
+        _gate = StateObject(wrappedValue: SecretGate(.setupKey, fixed: state))
     }
     #endif
 
@@ -37,42 +40,55 @@ struct QRExportView: View {
                 Text(name).font(Typo.display(16)).foregroundStyle(Palette.textPrimary)
                 Text("Move this account to another app").font(Typo.label(11)).foregroundStyle(Palette.textSecondary)
             }
-
-            // Export copies the SECRET / setup link (for migration), not the
-            // rotating code — copying the code here would be useless.
-            copyButton("Copy setup key", field: .secret, value: model.secretBase32(for: account))
-            copyButton("Copy setup link", field: .link, value: model.otpauthURI(for: account))
-            if let e = copyError { ErrorLine(e) }
-            if hasCopied {
-                Text("The clipboard clears \(Int(AppModel.pasteboardExpiry)) seconds after each copy.")
-                    .multilineTextAlignment(.center).font(Typo.label(11)).foregroundStyle(Palette.textSecondary)
-                    .frame(maxWidth: 240)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-
-            if let img = qrImage {
-                Image(nsImage: img).interpolation(.none).resizable()
-                    .frame(width: 190, height: 190)
-                    .background(.white, in: RoundedRectangle(cornerRadius: 8))
-                Text("Or scan this QR with another authenticator. It contains the secret.")
-                    .multilineTextAlignment(.center).font(Typo.label(11)).foregroundStyle(Palette.textSecondary)
-                    .frame(maxWidth: 240)
-                    .fixedSize(horizontal: false, vertical: true)
-                if let e = saveError { ErrorLine(e) }
-                HStack {
-                    Button("Save image…") { save(img) }.buttonStyle(.plain).foregroundStyle(Palette.accentInk)
-                    Spacer()
-                    Button("Done") { dismiss() }.buttonStyle(.plain).foregroundStyle(Palette.textSecondary)
-                        .keyboardShortcut(.defaultAction)
-                }.font(Typo.label(12, .medium)).frame(maxWidth: 240)
+            if gate.isOpen {
+                secrets
             } else {
-                Button("Done") { dismiss() }.buttonStyle(.plain).foregroundStyle(Palette.textSecondary)
+                if case .failed(let text) = gate.state { ErrorLine(text) }
+                Button(gate.state == .checking ? "Cancel" : "Done") { dismiss() }
+                    .buttonStyle(.plain).foregroundStyle(Palette.textSecondary)
                     .keyboardShortcut(.defaultAction)
             }
         }
         .padding(24).frame(width: 300).background(Palette.background)
         .background(CaptureShield())
-        .onAppear { qrImage = QRImage.generate(from: model.otpauthURI(for: account)) }
+        .task {
+            guard await gate.open(with: model) else { return dismiss() }
+            if gate.isOpen, qrImage == nil { qrImage = QRImage.generate(from: model.otpauthURI(for: account)) }
+        }
+    }
+
+    @ViewBuilder private var secrets: some View {
+        // Export copies the SECRET / setup link (for migration), not the
+        // rotating code — copying the code here would be useless.
+        copyButton("Copy setup key", field: .secret, value: model.secretBase32(for: account))
+        copyButton("Copy setup link", field: .link, value: model.otpauthURI(for: account))
+        if let e = copyError { ErrorLine(e) }
+        if hasCopied {
+            Text("The clipboard clears \(Int(AppModel.pasteboardExpiry)) seconds after each copy.")
+                .multilineTextAlignment(.center).font(Typo.label(11)).foregroundStyle(Palette.textSecondary)
+                .frame(maxWidth: 240)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+
+        if let img = qrImage {
+            Image(nsImage: img).interpolation(.none).resizable()
+                .frame(width: 190, height: 190)
+                .background(.white, in: RoundedRectangle(cornerRadius: 8))
+            Text("Or scan this QR with another authenticator. It contains the secret.")
+                .multilineTextAlignment(.center).font(Typo.label(11)).foregroundStyle(Palette.textSecondary)
+                .frame(maxWidth: 240)
+                .fixedSize(horizontal: false, vertical: true)
+            if let e = saveError { ErrorLine(e) }
+            HStack {
+                Button("Save image…") { save(img) }.buttonStyle(.plain).foregroundStyle(Palette.accentInk)
+                Spacer()
+                Button("Done") { dismiss() }.buttonStyle(.plain).foregroundStyle(Palette.textSecondary)
+                    .keyboardShortcut(.defaultAction)
+            }.font(Typo.label(12, .medium)).frame(maxWidth: 240)
+        } else {
+            Button("Done") { dismiss() }.buttonStyle(.plain).foregroundStyle(Palette.textSecondary)
+                .keyboardShortcut(.defaultAction)
+        }
     }
 
     private func copyButton(_ title: String, field: Field, value: String) -> some View {

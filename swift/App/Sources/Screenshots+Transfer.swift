@@ -1,4 +1,5 @@
 import SwiftUI
+import LocalAuthentication
 import TesseraCore
 
 #if DEBUG
@@ -39,6 +40,13 @@ extension Screenshots {
             },
             Shot(screen: "transfer", variant: "empty") {
                 AnyView(TransferQRView(accounts: [], batchID: batchID, showing: 0))
+            },
+            Shot(screen: "transfer", variant: "checking") {
+                AnyView(TransferQRView(accounts: transferAccounts, batchID: batchID, showing: 0, gate: .checking))
+            },
+            Shot(screen: "transfer", variant: "failed") {
+                AnyView(TransferQRView(accounts: transferAccounts, batchID: batchID, showing: 0, gate: .failed(
+                    UserMessage.text(for: LAError(.authenticationFailed), context: .export))))
             },
 
             Shot(screen: "merge", variant: "start") { AnyView(MergeVaultView()) },
