@@ -162,11 +162,27 @@ check_app_release_build() {
 }
 
 check_app_release_symbols() {
+  doubles="InMemoryKeyItemStore|SoftwareEnclaveKey|UITestOwnerAuthenticator|-uitest|TESSERA_VAULT|TESSERA_UITEST_DIR"
   bin="$(derived_data)-release/Build/Products/Release/Tessera.app/Contents/MacOS/Tessera"
   [ -f "$bin" ] || { printf 'no Release binary at %s\n' "$bin"; return 1; }
-  found="$(strings -a "$bin" | grep -E "InMemoryKeyItemStore|SoftwareEnclaveKey|UITestOwnerAuthenticator" | sort -u | head -n 10)"
-  [ -z "$found" ] || { printf 'test doubles in the Release binary:\n%s\n' "$found"; return 1; }
+  debug="$(derived_data)/Build/Products/Debug/Tessera.app/Contents/MacOS"
+  control="$(cat "$debug/Tessera" "$debug/Tessera.debug.dylib" 2>/dev/null | strings -a | grep -cE -- "$doubles")"
+  [ "${control:-0}" -gt 0 ] || { printf 'the Debug build in %s shows none of the names, so their absence from Release proves nothing\n' "$debug"; return 1; }
+  found="$(strings -a "$bin" | grep -E -- "$doubles" | sort -u | head -n 10)"
+  [ -z "$found" ] || { printf 'test doubles or test switches in the Release binary:\n%s\n' "$found"; return 1; }
 }
+
+check_app_release_settings() (
+  cd "$ROOT/swift" || exit 1
+  settings="$(xcodebuild -project Tessera.xcodeproj -scheme Tessera -configuration Release -showBuildSettings 2>/dev/null)"
+  conditions="$(printf '%s\n' "$settings" | sed -n 's/^ *SWIFT_ACTIVE_COMPILATION_CONDITIONS = //p' | head -n 1)"
+  entitlements="$(printf '%s\n' "$settings" | sed -n 's/^ *CODE_SIGN_ENTITLEMENTS = //p' | head -n 1)"
+  case " $conditions " in
+    *' DEBUG '*) printf 'Release compiles with DEBUG: %s\n' "$conditions"; exit 1 ;;
+  esac
+  [ "$entitlements" = "App/Resources/Tessera.entitlements" ] || { printf 'Release entitlements are %s\n' "${entitlements:-unset}"; exit 1; }
+  grep -q 'keychain-access-groups' "$entitlements" || { printf '%s lacks keychain-access-groups\n' "$entitlements"; exit 1; }
+)
 
 # Text a person reads uses the ellipsis character; three dots closing a string literal are a typing slip.
 check_app_ellipsis() {
@@ -205,6 +221,7 @@ gate_app() {
   report_app_skips
   run_check app-release-build check_app_release_build
   run_check app-release-symbols check_app_release_symbols
+  run_check app-release-settings check_app_release_settings
 }
 
 gate_shell() {
