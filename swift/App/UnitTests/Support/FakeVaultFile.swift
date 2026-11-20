@@ -135,10 +135,6 @@ final class FakeVaultDisk: Sendable {
         }
     }
 
-    func restore(_ bytes: Data) throws {
-        _ = try restore(bytes, ifStill: nil)
-    }
-
     /// Writes `bytes` only while the file holds `committed`, when it is set.
     func restore(_ bytes: Data, ifStill committed: Data?) throws -> RestoreOutcome {
         try changeIfStill(committed) { $0.vault = bytes }
@@ -205,10 +201,6 @@ struct FakeVaultFile: VaultTransaction {
     func create(_ commit: VaultCommit) async throws -> CommittedVault {
         guard disk.current() == nil else { throw VaultWriteError.alreadyExists(location.fileURL) }
         return try write(commit)
-    }
-
-    func restore(verbatim bytes: Data) async throws {
-        try disk.restore(bytes)
     }
 
     func restore(verbatim bytes: Data, ifStill committed: Data) async throws -> RestoreOutcome {

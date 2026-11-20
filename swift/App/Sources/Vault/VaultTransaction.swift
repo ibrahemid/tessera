@@ -62,7 +62,6 @@ protocol VaultTransaction: Sendable {
     func read() async throws -> VaultSnapshot
     func commit(heldDEK: Data, _ transform: @escaping @Sendable (OpenedVault) throws -> VaultCommit) async throws -> CommittedVault
     func create(_ commit: VaultCommit) async throws -> CommittedVault
-    func restore(verbatim bytes: Data) async throws
     /// Writes `bytes` over the file only while it still holds exactly `committed`.
     func restore(verbatim bytes: Data, ifStill committed: Data) async throws -> RestoreOutcome
     /// Removes the file only while it still holds exactly `committed`; a link

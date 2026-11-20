@@ -49,8 +49,8 @@ enum AppKey {
     }
 
     /// Read the key. Prompts for Touch ID only when the item is biometric-gated.
-    static func read(reason: String) throws -> Data {
-        let context = LAContext()
+    static func read(reason: String, context given: LAContext? = nil) throws -> Data {
+        let context = given ?? LAContext()
         context.localizedReason = reason
         var query = baseQuery
         query[kSecReturnData as String] = true
@@ -103,4 +103,24 @@ enum AppKey {
         precondition(rc == errSecSuccess, "SecRandomCopyBytes failed")
         return d
     }
+}
+
+/// Where the app key lives on a Mac without a Secure Enclave.
+protocol AppKeyStoring: Sendable {
+    var biometricsAvailable: Bool { get }
+    var exists: Bool { get }
+    func create(requireBiometrics: Bool) throws -> Data
+    func read(reason: String, context: LAContext?) throws -> Data
+    func store(_ key: Data, requireBiometrics: Bool) throws
+    func delete()
+}
+
+/// The app key in this Mac's Keychain.
+struct KeychainAppKeyStore: AppKeyStoring {
+    var biometricsAvailable: Bool { AppKey.biometricsAvailable }
+    var exists: Bool { AppKey.exists }
+    func create(requireBiometrics: Bool) throws -> Data { try AppKey.create(requireBiometrics: requireBiometrics) }
+    func read(reason: String, context: LAContext?) throws -> Data { try AppKey.read(reason: reason, context: context) }
+    func store(_ key: Data, requireBiometrics: Bool) throws { try AppKey.store(key, requireBiometrics: requireBiometrics) }
+    func delete() { AppKey.delete() }
 }

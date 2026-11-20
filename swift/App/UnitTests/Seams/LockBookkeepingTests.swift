@@ -6,18 +6,7 @@ import TesseraCore
 final class LockBookkeepingTests: XCTestCase {
     private let allReasons: [LockReason] = [.manual, .idle, .screenLocked, .sleep, .sessionResigned, .quit, .keyChanged]
 
-    private func preserveAuthFlag() {
-        let key = AppModel.lockRequiresAuthPrefKey
-        let saved = UserDefaults.standard.object(forKey: key) as? Bool
-        UserDefaults.standard.removeObject(forKey: key)
-        addTeardownBlock {
-            if let saved { UserDefaults.standard.set(saved, forKey: key) }
-            else { UserDefaults.standard.removeObject(forKey: key) }
-        }
-    }
-
     func testEveryLockIncrementsTheGeneration() {
-        preserveAuthFlag()
         let model = AppModel(demo: .populated)
         let start = model.lockGeneration
         model.lock(reason: .sleep)
@@ -27,7 +16,6 @@ final class LockBookkeepingTests: XCTestCase {
     }
 
     func testLockClearsTheUnlockedState() {
-        preserveAuthFlag()
         let model = AppModel(demo: .populated)
         model.dek = Data(repeating: 1, count: 32)
         model.appKey = Data(repeating: 2, count: 32)
@@ -43,20 +31,17 @@ final class LockBookkeepingTests: XCTestCase {
     }
 
     func testOnlyManualAndIdleRequireOwnerAuth() {
-        preserveAuthFlag()
         XCTAssertEqual(allReasons.filter(\.requiresOwnerAuth), [.manual, .idle])
         for reason in allReasons {
-            UserDefaults.standard.removeObject(forKey: AppModel.lockRequiresAuthPrefKey)
             let model = AppModel(demo: .populated)
             model.lock(reason: reason)
             XCTAssertEqual(model.isOwnerAuthRequired, reason.requiresOwnerAuth, "\(reason)")
-            XCTAssertEqual(UserDefaults.standard.bool(forKey: AppModel.lockRequiresAuthPrefKey),
+            XCTAssertEqual(model.dependencies.defaults.bool(forKey: AppModel.lockRequiresAuthPrefKey),
                            reason.requiresOwnerAuth, "\(reason)")
         }
     }
 
     func testDefaultLockIsManual() {
-        preserveAuthFlag()
         let model = AppModel(demo: .populated)
         let posted = XCTNSNotificationExpectation(name: .tesseraVaultDidLock, object: model)
         posted.handler = { $0.userInfo?["reason"] as? String == LockReason.manual.rawValue }
@@ -66,7 +51,6 @@ final class LockBookkeepingTests: XCTestCase {
     }
 
     func testOwnerAuthFlagIsKeptAcrossALaterSilentLock() {
-        preserveAuthFlag()
         let model = AppModel(demo: .populated)
         model.lock(reason: .idle)
         model.lock(reason: .sleep)
@@ -74,7 +58,6 @@ final class LockBookkeepingTests: XCTestCase {
     }
 
     func testNotificationIsPostedOnceWithTheReason() {
-        preserveAuthFlag()
         let model = AppModel(demo: .populated)
         let posted = XCTNSNotificationExpectation(name: .tesseraVaultDidLock, object: model)
         posted.expectedFulfillmentCount = 1
@@ -88,7 +71,6 @@ final class LockBookkeepingTests: XCTestCase {
     }
 
     func testLockingALockedVaultPostsNothing() {
-        preserveAuthFlag()
         let model = AppModel(demo: .locked)
         let posted = XCTNSNotificationExpectation(name: .tesseraVaultDidLock, object: model)
         posted.isInverted = true

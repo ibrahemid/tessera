@@ -1,158 +1,414 @@
 import Foundation
-import AppKit
 import LocalAuthentication
-import UniformTypeIdentifiers
+import TesseraArgon2
 import TesseraCore
 
+/// What a silent open found, computed off the main actor.
+private enum SilentOpen: Sendable {
+    case enclave(dek: Data, accounts: [Account], isLegacy: Bool, isRotationPending: Bool, requiresBiometrics: Bool?)
+    case appKey(key: Data, dek: Data, salt: String, accounts: [Account])
+    /// This attempt failed (a cancel, a finger that didn't read, a locked keychain); a later one can succeed.
+    case failed(any Error)
+    /// This Mac's key no longer opens its wrap.
+    case keyUnusable
+    /// The DEK opened but the payload didn't.
+    case damaged(any Error)
+    /// No key on this Mac opens the vault.
+    case noKeyHere
+}
+
+private enum AppKeyPreparation: Sendable {
+    case present(key: Data, salt: String)
+    case add(key: Data, wrap: VaultWrap, created: Bool)
+}
+
 extension AppModel {
+    nonisolated static let unlockReason = "Unlock your Tessera vault"
+
     // MARK: Open / unlock
 
     /// Called once when the window appears: create the vault on first run, or open
-    /// the existing one. Silent unless "Require Touch ID" is on.
+    /// the existing one. Silent unless Touch ID or the owner check is required.
     func openOnLaunch() async {
         guard !isDemo else { return }
-        await open(reason: "Unlock your Tessera vault")
+        await open()
     }
 
-    /// Re-open after a manual lock.
+    /// Re-open after a lock.
     func unlock() {
-        Task { await open(reason: "Unlock your Tessera vault") }
+        Task { await open() }
     }
 
-    /// Leave a recovery route and try the Secure Enclave again. The routing is a
+    /// Leave a recovery route and try this Mac's key again. The routing is a
     /// judgement about an opaque error, so it must never be a one-way door.
     func retryUnlock() {
         needsRecovery = false
         needsPassphrase = false
         passphraseIsRecovery = false
+        damagedVault = nil
         errorMessage = nil
         isOpening = true
-        Task { await open(reason: "Unlock your Tessera vault") }
+        Task { await open() }
     }
 
-    func open(reason: String) async {
+    /// Opens the vault with this Mac's key. After a manual or idle lock with
+    /// Touch ID off, the Mac's owner confirms first unless `isOwnerConfirmed`.
+    func open(reason: String = AppModel.unlockReason, isOwnerConfirmed: Bool = false) async {
         guard isLocked, !needsReset, !needsPassphrase, !needsRecovery, !vaultUnreachable else {
-            isOpening = false; return
+            isOpening = false
+            return
         }
+        let generation = lockGeneration
 
-        // Pre-load routing (pure, unit-tested in VaultResolution): an external vault
-        // that's missing/unresolvable never silently falls back to or creates the
-        // container.
         switch VaultOpen.preLoad(hasBookmark: store.hasBookmark,
                                  bookmarkResolves: store.isExternal, fileExists: store.exists) {
         case .unreachable:
-            vaultUnreachable = true; isOpening = false; return
+            vaultUnreachable = true
+            isOpening = false
+            return
         case .createContainer:
-            do { try await createFreshVault(); errorMessage = nil; isLocked = false }
-            catch { errorMessage = UserMessage.textUnlessCancelled(for: error, context: .unlock) }
-            lastVaultModified = store.modifiedAt
-            isOpening = false; return
+            await runInWriteOrder { await self.createFreshVault(generation: generation) }
+            isOpening = false
+            return
         case .loadExisting:
             break
         }
 
-        // On an external shared vault an unreadable file means "relocate", never
-        // "delete".
-        let env: Envelope
-        do { env = try store.load() }
-        catch {
-            if store.isExternal { vaultUnreachable = true; isOpening = false; return }
-            errorMessage = UserMessage.textUnlessCancelled(for: error, context: .unlock); isOpening = false; return
-        }
-
-        // No wrap this device can satisfy silently. Route via the pure decision:
-        // a passphrase wrap (e.g. a tess CLI vault) is asked for; an external vault
-        // with none is relocated (never deleted); a container one offers reset.
-        if !SecureEnclaveWrap.hasWrap(env) && !AppKey.exists {
-            switch VaultOpen.noSilentWrap(hasPassphraseWrap: env.hasPassphraseWrap, isExternal: store.isExternal) {
-            case .passphrase: needsPassphrase = true
-            case .unreachable: vaultUnreachable = true
-            case .reset: needsReset = true
+        if isOwnerAuthRequired && !requireBiometrics && !isOwnerConfirmed {
+            do {
+                try await dependencies.authenticator.authenticate(reason: reason)
+            } catch {
+                if lockSignal.isCurrent(generation) {
+                    errorMessage = UserMessage.textUnlessCancelled(for: error, context: .unlock)
+                }
+                isOpening = false
+                return
             }
-            isOpening = false; return
         }
 
-        do {
-            try await openLoaded(env, reason: reason)
-            errorMessage = nil
-            isLocked = false
-            lastVaultModified = store.modifiedAt
-            migrateHandles()
-            emitSwitchStatusIfPending()
-        } catch {
-            routeOpenFailure(error, env: env)
-        }
+        await runInWriteOrder { await self.openSilently(reason: reason, generation: generation) }
         isOpening = false
     }
 
-    /// Where a failed unlock lands.
-    ///
-    /// A LocalAuthentication error means *this attempt* failed — a finger that
-    /// didn't read, a cancel, a lockout that clears with the device password —
-    /// so it stays on the lock screen with its Touch ID button. Anything else
-    /// out of the Secure Enclave unwrap means the key blob itself is unusable
-    /// (almost always because the enrolled fingerprints changed, which
-    /// invalidates a `.biometryCurrentSet` key): route to the passphrase wrap if
-    /// the vault has one, otherwise to the recovery screen, instead of dead-
-    /// ending on a raw error.
-    private func routeOpenFailure(_ error: Error, env: Envelope) {
-        if case UnlockFailure.secureEnclave(let underlying) = error {
-            if isRetryableAuth(underlying) {
-                errorMessage = UserMessage.textUnlessCancelled(for: underlying, context: .unlock)
-                return
-            }
+    /// Opens a vault with its passphrase, then moves it to this Mac's current
+    /// key: a legacy wrap from this Mac is replaced, a pending change finishes,
+    /// a vault with no key here gains one, and an unusable key is replaced.
+    func unlockWithPassphrase(_ passphrase: String) async {
+        guard !passphrase.isEmpty, isLocked else { return }
+        errorMessage = nil
+        let generation = lockGeneration
+        await runInWriteOrder { await self.openWithPassphrase(passphrase, generation: generation) }
+    }
+
+    /// What the damaged-vault view names: the vault, its `.bak` when present
+    /// and this vault's rollback copy.
+    func damagedVaultInfo() -> DamagedVaultInfo {
+        let vault = store.vaultURL
+        let backup = VaultSidecar.backupURL(for: DurableFile.resolvedTarget(vault))
+        return DamagedVaultInfo(vault: vault,
+                                backup: FileManager.default.fileExists(atPath: backup.path) ? backup : nil,
+                                rollback: dependencies.rollback.pending(for: vault.path))
+    }
+
+    // MARK: Flows (run in write order)
+
+    private func openSilently(reason: String, generation: UInt64) async {
+        guard isLocked, lockSignal.isCurrent(generation) else { return }
+        let transaction = makeVaultTransaction()
+        let snapshot: VaultSnapshot
+        do {
+            snapshot = try await transaction.read()
+        } catch {
+            if lockSignal.isCurrent(generation) { routeReadFailure(error) }
+            return
+        }
+        guard lockSignal.isCurrent(generation) else { return }
+
+        let flow = KeyFlowContext(reason: reason)
+        defer { flow.invalidate() }
+        let found = await Self.findSilentOpen(snapshot.envelope, keyring: dependencies.keyring,
+                                              appKeys: dependencies.appKeys, argon2: argon2,
+                                              reason: reason, flow: flow)
+        guard isLocked, lockSignal.isCurrent(generation) else { return }
+
+        switch found {
+        case .failed(let error):
+            errorMessage = UserMessage.textUnlessCancelled(for: error, context: .unlock)
+        case .damaged(let error):
+            damagedVault = damagedVaultInfo()
+            errorMessage = UserMessage.text(for: error, context: .unlock)
+        case .keyUnusable:
             errorMessage = nil
-            if env.hasPassphraseWrap {
+            if snapshot.envelope.hasPassphraseWrap {
                 needsPassphrase = true
                 passphraseIsRecovery = true
             } else {
                 needsRecovery = true
+                damagedVault = damagedVaultInfo()
+            }
+        case .noKeyHere:
+            errorMessage = nil
+            switch VaultOpen.noSilentWrap(hasPassphraseWrap: snapshot.envelope.hasPassphraseWrap,
+                                          isExternal: store.isExternal) {
+            case .passphrase:
+                needsPassphrase = true
+            case .unreachable:
+                vaultUnreachable = true
+                damagedVault = damagedVaultInfo()
+            case .reset:
+                needsReset = true
+                damagedVault = damagedVaultInfo()
+            }
+        case .appKey(let key, let dek, let salt, let accounts):
+            guard applyUnlock(envelope: snapshot.envelope, modifiedAt: snapshot.modifiedAt, dek: dek,
+                              accounts: accounts, isRotationPending: false, requiresBiometrics: nil,
+                              appKey: key, appKeyWrapSalt: salt, generation: generation) else { return }
+            let lifecycle = dependencies.lifecycle(transaction: transaction, isCurrent: isCurrentGeneration(generation))
+            await lifecycle.reconcile(opened: OpenedVault(snapshot: snapshot, accounts: accounts), dek: dek)
+        case .enclave(let dek, let accounts, let isLegacy, let isPending, let requiresBiometrics):
+            guard applyUnlock(envelope: snapshot.envelope, modifiedAt: snapshot.modifiedAt, dek: dek,
+                              accounts: accounts, isRotationPending: isPending,
+                              requiresBiometrics: requiresBiometrics, appKey: nil, appKeyWrapSalt: nil,
+                              generation: generation) else { return }
+            let lifecycle = dependencies.lifecycle(transaction: transaction, isCurrent: isCurrentGeneration(generation))
+            let opened = OpenedVault(snapshot: snapshot, accounts: accounts)
+            await lifecycle.reconcile(opened: opened, dek: dek)
+            guard isLegacy else { return }
+            let gated = requireBiometrics
+            await runKeyFlow(flow, generation: generation) { context in
+                try await lifecycle.migrateLegacy(opened: opened, heldDEK: dek, requireBiometrics: gated,
+                                                  context: context)
+            }
+        }
+    }
+
+    private func openWithPassphrase(_ passphrase: String, generation: UInt64) async {
+        guard isLocked, lockSignal.isCurrent(generation) else { return }
+        let transaction = makeVaultTransaction()
+        let snapshot: VaultSnapshot
+        let opened: (dek: Data, accounts: [Account])
+        do {
+            snapshot = try await transaction.read()
+        } catch {
+            if lockSignal.isCurrent(generation) { routeReadFailure(error) }
+            return
+        }
+        do {
+            opened = try await Self.openPayload(snapshot.envelope, passphrase: passphrase, argon2: argon2)
+        } catch {
+            if lockSignal.isCurrent(generation) {
+                errorMessage = UserMessage.textUnlessCancelled(for: error, context: .unlock)
             }
             return
         }
-        // The Keychain app key didn't open this vault: it belongs to another
-        // passphrase (a CLI vault). Ask for it instead of dead-ending.
-        if case VaultError.wrongPassphrase = error, !SecureEnclaveWrap.hasWrap(env), env.hasPassphraseWrap {
-            needsPassphrase = true
-            errorMessage = nil
+
+        let keyring = dependencies.keyring
+        let local = keyring.isAvailable ? ((try? keyring.localKeys(in: snapshot.envelope)) ?? []) : []
+        let isPending = local.contains { $0.item.isRotationPending }
+        let keyWasUnusable = passphraseIsRecovery
+        guard applyUnlock(envelope: snapshot.envelope, modifiedAt: snapshot.modifiedAt, dek: opened.dek,
+                          accounts: opened.accounts, isRotationPending: isPending,
+                          requiresBiometrics: local.first?.requiresBiometrics, appKey: nil, appKeyWrapSalt: nil,
+                          generation: generation) else { return }
+
+        let vault = OpenedVault(snapshot: snapshot, accounts: opened.accounts)
+        let dek = opened.dek
+        let lifecycle = dependencies.lifecycle(transaction: transaction, isCurrent: isCurrentGeneration(generation))
+        await lifecycle.reconcile(opened: vault, dek: dek)
+
+        guard keyring.isAvailable else {
+            await ensureAppKeyWrap(vault, dek: dek, transaction: transaction, generation: generation)
+            return
+        }
+        let gated = requireBiometrics
+        let flow = KeyFlowContext(reason: Self.unlockReason)
+        defer { flow.invalidate() }
+        if snapshot.envelope.secureEnclaveWraps(.legacy).contains(where: keyring.isLegacyWrapFromThisMac) {
+            await runKeyFlow(flow, generation: generation) { context in
+                try await lifecycle.migrateLegacy(opened: vault, heldDEK: dek, passphrase: passphrase,
+                                                  requireBiometrics: gated, context: context)
+            }
+        } else if isPending {
+            await runKeyFlow(flow, generation: generation) { context in
+                try await lifecycle.completePendingRotation(opened: vault, heldDEK: dek, passphrase: passphrase,
+                                                            requireBiometrics: gated, context: context)
+            }
+        } else if local.isEmpty {
+            await runKeyFlow(flow, generation: generation) { context in
+                try await lifecycle.addSEWrap(opened: vault, heldDEK: dek, requireBiometrics: gated, context: context)
+            }
+        } else if keyWasUnusable {
+            await runKeyFlow(flow, generation: generation) { context in
+                try await lifecycle.replaceKey(opened: vault, heldDEK: dek, requireBiometrics: gated, context: context)
+            }
+        }
+    }
+
+    /// First run: a vault whose only wrap is a new key on this Mac, or on a Mac
+    /// without a Secure Enclave, a Keychain key behind a passphrase wrap. A
+    /// failure leaves no file and no key, and the model where it was.
+    private func createFreshVault(generation: UInt64) async {
+        guard isLocked, lockSignal.isCurrent(generation) else { return }
+        let transaction = makeVaultTransaction()
+        do {
+            if dependencies.keyring.isAvailable {
+                let lifecycle = dependencies.lifecycle(transaction: transaction,
+                                                       isCurrent: isCurrentGeneration(generation))
+                let gated = requireBiometrics
+                let flow = KeyFlowContext(reason: Self.unlockReason)
+                defer { flow.invalidate() }
+                let outcome = try await flow.run { context in
+                    try await lifecycle.createVault(accounts: [], requireBiometrics: gated, context: context)
+                }
+                let committed = outcome.committed
+                _ = applyUnlock(envelope: committed.envelope, modifiedAt: committed.modifiedAt, dek: committed.dek,
+                                accounts: committed.accounts, isRotationPending: false, requiresBiometrics: gated,
+                                appKey: nil, appKeyWrapSalt: nil, generation: generation)
+            } else {
+                let appKeys = dependencies.appKeys
+                let made = try await Self.makeAppKeyVault(appKeys: appKeys, argon2: argon2)
+                let committed: CommittedVault
+                do {
+                    committed = try await transaction.create(made.commit)
+                } catch {
+                    if await Self.isMissing(transaction) { appKeys.delete() }
+                    throw error
+                }
+                _ = applyUnlock(envelope: committed.envelope, modifiedAt: committed.modifiedAt, dek: committed.dek,
+                                accounts: committed.accounts, isRotationPending: false, requiresBiometrics: nil,
+                                appKey: made.key, appKeyWrapSalt: made.salt, generation: generation)
+            }
+        } catch {
+            guard lockSignal.isCurrent(generation), !(error is CancellationError) else { return }
+            errorMessage = UserMessage.textUnlessCancelled(for: error, context: .unlock)
+            vaultExists = store.exists
+        }
+    }
+
+    /// On a Mac without a Secure Enclave: puts back the Keychain key's wrap
+    /// when the vault lacks it, so the next open is silent again.
+    private func ensureAppKeyWrap(_ vault: OpenedVault, dek: Data, transaction: any VaultTransaction,
+                                  generation: UInt64) async {
+        let appKeys = dependencies.appKeys
+        let prepared: AppKeyPreparation
+        do {
+            prepared = try await Self.prepareAppKeyWrap(vault.snapshot.envelope, dek: dek, appKeys: appKeys,
+                                                        argon2: argon2)
+        } catch {
+            applyKeyFlowFailure(error, generation: generation)
+            return
+        }
+        switch prepared {
+        case .present(let key, let salt):
+            guard !isLocked, lockSignal.isCurrent(generation) else { return }
+            appKey = key
+            appKeyWrapSalt = salt
+        case .add(let key, let wrap, let created):
+            do {
+                let committed = try await transaction.commit(heldDEK: dek) { fresh in
+                    var next = fresh.snapshot.envelope
+                    next.wraps.append(wrap)
+                    return VaultCommit(envelope: next, accounts: fresh.accounts, dek: dek, backupPolicy: .copyCurrent)
+                }
+                guard !isLocked, lockSignal.isCurrent(generation) else { return }
+                appKey = key
+                appKeyWrapSalt = wrap.salt
+                adopt(committed)
+            } catch {
+                if created { appKeys.delete() }
+                applyKeyFlowFailure(error, generation: generation)
+            }
+        }
+    }
+
+    // MARK: Results
+
+    /// Puts an opened vault in the model, or drops it when the vault locked
+    /// since the flow began.
+    private func applyUnlock(envelope: Envelope, modifiedAt: Date?, dek: Data, accounts: [Account],
+                             isRotationPending: Bool, requiresBiometrics: Bool?, appKey: Data?,
+                             appKeyWrapSalt: String?, generation: UInt64) -> Bool {
+        guard isLocked, lockSignal.isCurrent(generation) else { return false }
+        self.appKeyWrapSalt = appKeyWrapSalt
+        self.envelope = envelope
+        self.dek = dek
+        self.appKey = appKey
+        self.accounts = accounts
+        lastVaultModified = modifiedAt
+        self.isRotationPending = isRotationPending
+        if let requiresBiometrics { recordBiometricsPreference(requiresBiometrics) }
+        needsPassphrase = false
+        passphraseIsRecovery = false
+        needsRecovery = false
+        needsReset = false
+        vaultUnreachable = false
+        damagedVault = nil
+        errorMessage = nil
+        isOwnerAuthRequired = false
+        vaultExists = true
+        isLocked = false
+        isOpening = false
+        migrateHandles()
+        emitSwitchStatusIfPending()
+        return true
+    }
+
+    /// Runs a key lifecycle flow after an open with `flow`'s context and puts
+    /// its result, or its failure, in the model.
+    private func runKeyFlow(_ flow: KeyFlowContext, generation: UInt64,
+                            _ body: @escaping @Sendable (LAContext) async throws -> MigrationOutcome) async {
+        do {
+            let outcome = try await flow.run(body)
+            applyMigration(outcome, generation: generation)
+        } catch {
+            applyKeyFlowFailure(error, generation: generation)
+        }
+    }
+
+    func applyMigration(_ outcome: MigrationOutcome, generation: UInt64) {
+        guard !isLocked, lockSignal.isCurrent(generation) else { return }
+        if let salt = outcome.appKeyWrapSalt { appKeyWrapSalt = salt }
+        adopt(outcome.committed)
+        isRotationPending = outcome.state == .rotationPending
+        let keyring = dependencies.keyring
+        if keyring.isAvailable, let key = try? keyring.localKeys(in: outcome.committed.envelope).first {
+            recordBiometricsPreference(key.requiresBiometrics)
+        }
+        if let text = UserMessage.removedWrapsNotice(outcome.removedWraps) { notice = .info(text) }
+    }
+
+    /// A key change that failed after the vault opened: the vault stays open
+    /// on its earlier key, unless the file's key changed under it.
+    func applyKeyFlowFailure(_ error: any Error, generation: UInt64) {
+        guard lockSignal.isCurrent(generation), !(error is CancellationError) else { return }
+        if (error as? VaultWriteError) == .keyChanged {
+            lock(reason: .keyChanged)
+            return
+        }
+        if let text = UserMessage.textUnlessCancelled(for: error, context: .save) { notice = .failure(text) }
+    }
+
+    /// The Touch ID setting follows the key item that opened the vault.
+    func recordBiometricsPreference(_ on: Bool) {
+        if requireBiometrics != on { requireBiometrics = on }
+        dependencies.defaults.set(on, forKey: AppModel.biometricsPrefKey)
+    }
+
+    private func routeReadFailure(_ error: any Error) {
+        if case VaultWriteError.unparseable = error {
+            damagedVault = damagedVaultInfo()
+            if store.isExternal {
+                vaultUnreachable = true
+            } else {
+                errorMessage = UserMessage.text(for: error, context: .unlock)
+            }
+            return
+        }
+        if store.isExternal {
+            vaultUnreachable = true
             return
         }
         errorMessage = UserMessage.textUnlessCancelled(for: error, context: .unlock)
-    }
-
-    /// Open a vault this Mac has no key for (e.g. created by the tess CLI) with
-    /// its passphrase. On success a Secure Enclave wrap is added alongside the
-    /// passphrase wrap, so future opens are silent and the CLI keeps working.
-    func unlockWithPassphrase(_ passphrase: String) async {
-        guard !passphrase.isEmpty else { return }
-        errorMessage = nil
-        do {
-            let env = try store.load()
-            let a = argon2
-            let req = requireBiometrics
-            let (updated, seAdded, dek, accts) = try await Task.detached(priority: .userInitiated) { () -> (Envelope, Bool, Data, [Account]) in
-                let dek = try env.recoverDEK(passphrase: passphrase, argon2: a)
-                let accts = try env.open(dek: dek)
-                var updated = env
-                var seAdded = false
-                if SecureEnclaveWrap.isAvailable {
-                    do { try SecureEnclaveWrap.enable(on: &updated, dek: dek, requireBiometrics: req); seAdded = true }
-                    catch {}   // still unlocked this session; next launch asks again
-                }
-                return (updated, seAdded, dek, accts)
-            }.value
-            if seAdded { try? store.save(updated) }
-            self.envelope = seAdded ? updated : env
-            self.dek = dek; self.appKey = nil; self.accounts = accts
-            self.lastVaultModified = store.modifiedAt
-            needsPassphrase = false
-            passphraseIsRecovery = false
-            isLocked = false
-            migrateHandles()
-            emitSwitchStatusIfPending()
-        } catch {
-            errorMessage = UserMessage.textUnlessCancelled(for: error, context: .unlock)
-        }
     }
 
     /// Emit the "Now using X" status once, after a vault the user switched to has
@@ -163,69 +419,152 @@ extension AppModel {
         notice = .info(m)
     }
 
-    /// First run: random DEK wrapped by the Secure Enclave (instant, hardware-
-    /// bound, no argon2). On the rare SE-less Mac, fall back to a Keychain key
-    /// behind a passphrase wrap.
-    private func createFreshVault() async throws {
-        if SecureEnclaveWrap.isAvailable {
-            let req = requireBiometrics
-            let (env, dek) = try await Task.detached(priority: .userInitiated) { () -> (Envelope, Data) in
-                let made = try Envelope.createUnwrapped(accounts: [])
-                var env = made.0
-                try SecureEnclaveWrap.enable(on: &env, dek: made.1, requireBiometrics: req)
-                return (env, made.1)
-            }.value
-            try store.save(env)
-            self.envelope = env; self.dek = dek; self.appKey = nil
-        } else {
-            let a = argon2
-            let (env, dek, key) = try await Task.detached(priority: .userInitiated) { () -> (Envelope, Data, Data) in
-                let key = try AppKey.create(requireBiometrics: false)
-                let pass = key.base64EncodedString()
-                let env = try Envelope.create(accounts: [], passphrase: pass, argon2: a)
-                let dek = try env.recoverDEK(passphrase: pass, argon2: a)
-                return (env, dek, key)
-            }.value
-            try store.save(env)
-            self.envelope = env; self.dek = dek; self.appKey = key
-        }
-        self.accounts = []; self.vaultExists = true
-    }
+    // MARK: Off the main actor
 
-    /// A failed unlock, tagged with the stage it failed at so the caller can route
-    /// an invalidated Secure Enclave key to recovery instead of a raw error.
-    private enum UnlockFailure: Error { case secureEnclave(any Error) }
-
-    private func openLoaded(_ env: Envelope, reason: String) async throws {
-        if SecureEnclaveWrap.hasWrap(env) {
-            let dek: Data
-            do {
-                dek = try await Task.detached(priority: .userInitiated) { () -> Data in
-                    try SecureEnclaveWrap.open(env, reason: reason)  // prompts only if biometric
-                }.value
-            } catch {
-                throw UnlockFailure.secureEnclave(error)
+    private nonisolated static func findSilentOpen(_ envelope: Envelope, keyring: SEKeyring,
+                                                   appKeys: any AppKeyStoring, argon2: any Argon2idProvider,
+                                                   reason: String, flow: KeyFlowContext) async -> SilentOpen {
+        do {
+            return try await flow.run { context in
+                if keyring.isAvailable && envelope.hasSecureEnclaveWrap,
+                   let found = enclaveOpen(envelope, keyring: keyring, context: context) {
+                    return found
+                }
+                return appKeyOpen(envelope, appKeys: appKeys, argon2: argon2, reason: reason, context: context)
             }
-            let accts = try await Task.detached(priority: .userInitiated) { () -> [Account] in
-                try env.open(dek: dek)
-            }.value
-            self.envelope = env; self.dek = dek; self.appKey = nil; self.accounts = accts
-        } else {
-            let a = argon2
-            let (key, dek, accts) = try await Task.detached(priority: .userInitiated) { () -> (Data, Data, [Account]) in
-                let key = try AppKey.read(reason: reason)
-                let dek = try env.recoverDEK(passphrase: key.base64EncodedString(), argon2: a)
-                return (key, dek, try env.open(dek: dek))
-            }.value
-            self.envelope = env; self.dek = dek; self.appKey = key; self.accounts = accts
+        } catch {
+            return .failed(error)
         }
     }
 
-    /// A LocalAuthentication failure: the prompt was cancelled, the finger didn't
-    /// read, or biometrics are locked out. Every one of these succeeds on a later
-    /// attempt, so they must never be mistaken for a dead key.
-    private func isRetryableAuth(_ error: Error) -> Bool {
-        if error is LAError { return true }
-        return (error as NSError).domain == LAErrorDomain
+    /// Nil when no Secure Enclave wrap in the vault is this Mac's.
+    private nonisolated static func enclaveOpen(_ envelope: Envelope, keyring: SEKeyring,
+                                                context: LAContext) -> SilentOpen? {
+        let unwrap: SEUnwrap
+        do {
+            unwrap = try keyring.unwrap(envelope, context: context)
+        } catch {
+            if case SEKeyError.noWrap = error { return nil }
+            return isRetryable(error) ? .failed(error) : .keyUnusable
+        }
+        let accounts: [Account]
+        do {
+            accounts = try envelope.open(dek: unwrap.dek)
+        } catch {
+            return .damaged(error)
+        }
+        switch unwrap {
+        case .current(let dek, _, let isPending, let requiresBiometrics, _):
+            return .enclave(dek: dek, accounts: accounts, isLegacy: false, isRotationPending: isPending,
+                            requiresBiometrics: requiresBiometrics)
+        case .legacy(let dek, _):
+            return .enclave(dek: dek, accounts: accounts, isLegacy: true, isRotationPending: false,
+                            requiresBiometrics: nil)
+        }
+    }
+
+    private nonisolated static func appKeyOpen(_ envelope: Envelope, appKeys: any AppKeyStoring,
+                                               argon2: any Argon2idProvider, reason: String,
+                                               context: LAContext) -> SilentOpen {
+        guard envelope.hasPassphraseWrap, appKeys.exists else { return .noKeyHere }
+        let key: Data
+        do {
+            key = try appKeys.read(reason: reason, context: context)
+        } catch {
+            if case AppKey.AppKeyError.missing = error { return .noKeyHere }
+            return .failed(error)
+        }
+        let recovered: (dek: Data, salt: String)
+        do {
+            recovered = try envelope.recoverDEKAndSalt(passphrase: key.base64EncodedString(), argon2: argon2)
+        } catch {
+            if case VaultError.wrongPassphrase = error { return .noKeyHere }
+            return .failed(error)
+        }
+        do {
+            return .appKey(key: key, dek: recovered.dek, salt: recovered.salt,
+                           accounts: try envelope.open(dek: recovered.dek))
+        } catch {
+            return .damaged(error)
+        }
+    }
+
+    /// A LocalAuthentication or Keychain failure, or a cancel: this attempt
+    /// failed and a later one can succeed, so it never counts as a dead key.
+    private nonisolated static func isRetryable(_ error: any Error) -> Bool {
+        if error is LAError || error is KeyItemError { return true }
+        if (error as NSError).domain == LAErrorDomain { return true }
+        return UserMessage.isUserCancel(error)
+    }
+
+    private nonisolated static func openPayload(_ envelope: Envelope, passphrase: String,
+                                                argon2: any Argon2idProvider) async throws -> (dek: Data, accounts: [Account]) {
+        let dek = try envelope.recoverDEK(passphrase: passphrase, argon2: argon2)
+        return (dek, try envelope.open(dek: dek))
+    }
+
+    private nonisolated static func makeAppKeyVault(appKeys: any AppKeyStoring, argon2: any Argon2idProvider)
+        async throws -> (key: Data, salt: String, commit: VaultCommit) {
+        let key = try appKeys.create(requireBiometrics: false)
+        do {
+            let passphrase = key.base64EncodedString()
+            let envelope = try Envelope.create(accounts: [], passphrase: passphrase, argon2: argon2)
+            let recovered = try envelope.recoverDEKAndSalt(passphrase: passphrase, argon2: argon2)
+            return (key, recovered.salt, VaultCommit(envelope: envelope, accounts: [], dek: recovered.dek,
+                                                     backupPolicy: .keep))
+        } catch {
+            appKeys.delete()
+            throw error
+        }
+    }
+
+    private nonisolated static func prepareAppKeyWrap(_ envelope: Envelope, dek: Data, appKeys: any AppKeyStoring,
+                                                      argon2: any Argon2idProvider) async throws -> AppKeyPreparation {
+        var existing: Data?
+        if appKeys.exists {
+            do {
+                existing = try appKeys.read(reason: unlockReason, context: nil)
+            } catch {
+                guard case AppKey.AppKeyError.missing = error else { throw error }
+            }
+        }
+        if let key = existing {
+            let passphrase = key.base64EncodedString()
+            do {
+                let recovered = try envelope.recoverDEKAndSalt(passphrase: passphrase, argon2: argon2)
+                if recovered.dek == dek { return .present(key: key, salt: recovered.salt) }
+            } catch {
+                guard case VaultError.wrongPassphrase = error else { throw error }
+            }
+            return .add(key: key, wrap: try makePassphraseWrap(envelope, dek: dek, passphrase: passphrase, argon2: argon2),
+                        created: false)
+        }
+        let key = try appKeys.create(requireBiometrics: false)
+        do {
+            let wrap = try makePassphraseWrap(envelope, dek: dek, passphrase: key.base64EncodedString(), argon2: argon2)
+            return .add(key: key, wrap: wrap, created: true)
+        } catch {
+            appKeys.delete()
+            throw error
+        }
+    }
+
+    /// A passphrase wrap of `dek`, made against `envelope` so its limits apply.
+    nonisolated static func makePassphraseWrap(_ envelope: Envelope, dek: Data, passphrase: String,
+                                               argon2: any Argon2idProvider) throws -> VaultWrap {
+        var candidate = envelope
+        try candidate.addPassphraseWrap(dek: dek, passphrase: passphrase, argon2: argon2)
+        guard let wrap = candidate.wraps.last else { throw EnvelopeError.noWraps }
+        return wrap
+    }
+
+    private nonisolated static func isMissing(_ transaction: any VaultTransaction) async -> Bool {
+        do {
+            _ = try await transaction.read()
+            return false
+        } catch {
+            if case VaultWriteError.missingFile = error { return true }
+            return false
+        }
     }
 }

@@ -77,7 +77,7 @@ extension AppModel: CodeCopyTarget {
         if isOpening, AppSession.shared?.isMainWindowVisible == true {
             await waitUntilOpened()
         } else {
-            await open(reason: "Unlock your Tessera vault")
+            await open(reason: AppModel.unlockReason, isOwnerConfirmed: true)
         }
         return !isLocked
     }

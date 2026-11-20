@@ -87,11 +87,6 @@ final class InMemoryVaultFile: VaultTransaction {
         }
     }
 
-    func restore(verbatim bytes: Data) async throws {
-        let envelope = try Envelope.decode(bytes)
-        replace(with: envelope)
-    }
-
     func restore(verbatim bytes: Data, ifStill committed: Data) async throws -> RestoreOutcome {
         let envelope = try Envelope.decode(bytes)
         return try state.withLock { s in

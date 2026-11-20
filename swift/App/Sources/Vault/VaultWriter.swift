@@ -51,22 +51,6 @@ struct VaultWriter: VaultTransaction {
         }
     }
 
-    func restore(verbatim bytes: Data) async throws {
-        let writer = self
-        try await queue.run {
-            let target = DurableFile.resolvedTarget(writer.location.fileURL)
-            guard writer.location.hasDirectoryAccess else {
-                try Self.refuseLink(target)
-                try DurableFile.replace(bytes, at: target, hasDirectoryAccess: false)
-                return
-            }
-            let lock = try Self.lock(target)
-            defer { lock.release() }
-            try Self.refuseLink(target)
-            try DurableFile.replace(bytes, at: target, hasDirectoryAccess: true, fileProtection: writer.protectsFiles)
-        }
-    }
-
     func restore(verbatim bytes: Data, ifStill committed: Data) async throws -> RestoreOutcome {
         let writer = self
         return try await queue.run {

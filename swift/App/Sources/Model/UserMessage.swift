@@ -26,8 +26,13 @@ enum UserMessage {
         if let e = error as? Importers.ImporterError { return sentence(e.description) }
         if let e = error as? InputLimitError { return text(for: e) }
         if error is XChaCha.CryptoError || error is DecodingError { return damagedFile(context) }
+        if let e = error as? VaultEditError { return text(for: e) }
         if let e = error as? AppKey.AppKeyError { return text(for: e) }
-        if let e = error as? SecureEnclaveWrap.SEError { return text(for: e) }
+        if let e = error as? SEKeyError { return text(for: e) }
+        if let e = error as? KeyItemError { return text(for: e) }
+        if let e = error as? MigrationError { return text(for: e) }
+        if let e = error as? MigrationRollbackError { return text(for: e) }
+        if let e = error as? EnvelopeError { return text(for: e) }
         if let e = error as? QRCapture.CaptureError { return text(for: e) }
         if let e = error as? LAError, let t = text(for: e.code) { return t }
         if let c = error as? CocoaError, fileWriteCodes.contains(c.code),
@@ -44,6 +49,7 @@ enum UserMessage {
 
     static func isUserCancel(_ error: Error) -> Bool {
         if case AppKey.AppKeyError.keychain(let s) = error, s == errSecUserCanceled { return true }
+        if isKeychainCancel(error) { return true }
         if let la = error as? LAError, [.userCancel, .systemCancel, .appCancel].contains(la.code) { return true }
         let ns = error as NSError
         if ns.domain == LAErrorDomain, [-2, -4, -9].contains(ns.code) { return true }
@@ -110,14 +116,6 @@ enum UserMessage {
             return "Couldn’t read the vault key from the Keychain (error \(s)). Lock and unlock your Mac, then try again."
         case .missing:
             return "Couldn’t find the vault key in the Keychain. Quit and reopen Tessera."
-        }
-    }
-
-    private static func text(for e: SecureEnclaveWrap.SEError) -> String {
-        switch e {
-        case .notAvailable: return "This Mac has no Secure Enclave, so Touch ID can’t protect the vault."
-        case .noWrap: return "This vault has no Touch ID key for this Mac."
-        case .deriveFailed: return "The Secure Enclave couldn’t unlock the vault key. Try again."
         }
     }
 

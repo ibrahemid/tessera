@@ -1,4 +1,5 @@
 import Foundation
+import TesseraCore
 
 /// The steps of a key lifecycle flow, in the order they can be reached.
 enum MigrationStep: String, Sendable, CaseIterable {
@@ -55,6 +56,10 @@ enum MigrationError: Error, Equatable, Sendable {
 struct AppKeyWrap: Sendable, Equatable {
     let passphrase: String
     let salt: String
+}
+
+extension VaultWrap {
+    var isPassphraseWrap: Bool { type.utf8.elementsEqual("passphrase".utf8) }
 }
 
 struct ReconcileReport: Sendable, Equatable {

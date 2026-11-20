@@ -72,23 +72,6 @@ final class VaultStore {
         try Envelope.decode(try DurableFile.read(location.fileURL))
     }
 
-    func save(_ env: Envelope) throws {
-        let bytes = try env.encoded()
-        let target = DurableFile.resolvedTarget(location.fileURL)
-        guard location.hasDirectoryAccess else {
-            try DurableFile.replace(bytes, at: target, hasDirectoryAccess: false)
-            return
-        }
-        let dir = target.deletingLastPathComponent()
-        do {
-            try DurableFile.makePrivateDirectory(dir)
-        } catch {
-            throw VaultWriteError.io(operation: "create folder", url: dir, errno: error.code.rawValue)
-        }
-        try DurableFile.replace(bytes, at: target, hasDirectoryAccess: true,
-                                fileProtection: location.access == .container)
-    }
-
     static func isParentFolder(_ folder: URL, of file: URL) -> Bool {
         canonicalPath(folder) == canonicalPath(file.deletingLastPathComponent())
     }
@@ -153,7 +136,7 @@ final class VaultStore {
         return resolved.count > 1 && resolved.hasSuffix("/") ? String(resolved.dropLast()) : resolved
     }
 
-    private static func defaultContainerVaultURL() -> URL {
+    static func defaultContainerVaultURL() -> URL {
         let fm = FileManager.default
         let support = (try? fm.url(for: .applicationSupportDirectory, in: .userDomainMask,
                                    appropriateFor: nil, create: true))

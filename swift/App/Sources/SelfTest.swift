@@ -52,15 +52,19 @@ enum SelfTest {
 enum SelfTestSE {
     static func runIfRequested() -> Bool {
         guard CommandLine.arguments.contains("--selftest-se") else { return false }
-        guard SecureEnclaveWrap.isAvailable else { print("SELFTEST-SE SKIP: no Secure Enclave"); exit(0) }
+        let enclave = SecureEnclaveKeyFactory()
+        guard enclave.isAvailable else { print("SELFTEST-SE SKIP: no Secure Enclave"); exit(0) }
         do {
             let acct = Account(id: "t1", type: .totp, issuer: "SelfTest", account: "x",
                                secret: Data("12345678901234567890".utf8), algorithm: "SHA1",
                                digits: 6, period: 30)
             let made = try Envelope.createUnwrapped(accounts: [acct])
             var env = made.0
-            try SecureEnclaveWrap.enable(on: &env, dek: made.1, requireBiometrics: false)
-            let dek = try SecureEnclaveWrap.open(env, reason: "Tessera self-test")
+            let key = try enclave.makeKey(requireBiometrics: false, context: nil)
+            env.wraps.append(try SEWrapCodec.seal(dek: made.1, with: key, id: .random()))
+            guard let wrap = env.secureEnclaveWraps(.current).first else { throw SEKeyError.noWrap }
+            let restored = try enclave.restoreKey(dataRepresentation: key.dataRepresentation, context: nil)
+            let dek = try SEWrapCodec.open(wrap: wrap, with: restored)
             let got = try env.open(dek: dek)
             if got.count == 1 && got[0].issuer == "SelfTest" {
                 print("SELFTEST-SE PASS: non-biometric SE wrap opened silently")

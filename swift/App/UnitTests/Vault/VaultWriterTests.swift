@@ -61,7 +61,8 @@ final class VaultWriterTests: XCTestCase {
             let created = try await makeVault(at: location)
             let writer = VaultWriter(location: location, queue: makeQueue())
             let outside = try created.envelope.reseal(accounts: [aws], dek: created.dek)
-            try await writer.restore(verbatim: try outside.encoded())
+            let outcome = try await writer.restore(verbatim: try outside.encoded(), ifStill: created.bytes)
+            XCTAssertEqual(outcome, .restored)
 
             let committed = try await writer.commit(heldDEK: created.dek, VaultFiles.appending(github, dek: created.dek))
 
@@ -77,8 +78,10 @@ final class VaultWriterTests: XCTestCase {
             let created = try await makeVault(at: location)
             let bytes = try created.envelope.reseal(accounts: [aws], dek: created.dek).encoded()
 
-            try await VaultWriter(location: location, queue: makeQueue()).restore(verbatim: bytes)
+            let outcome = try await VaultWriter(location: location, queue: makeQueue())
+                .restore(verbatim: bytes, ifStill: created.bytes)
 
+            XCTAssertEqual(outcome, .restored)
             XCTAssertEqual(try Data(contentsOf: location.fileURL), bytes)
             XCTAssertEqual(VaultFiles.mode(of: location.fileURL), 0o600)
         }
@@ -131,7 +134,8 @@ final class VaultWriterTests: XCTestCase {
             let (rotated, _) = try VaultFiles.makeEnvelope(accounts: [aws])
             let rotatedBytes = try rotated.encoded()
             let writer = VaultWriter(location: location, queue: makeQueue())
-            try await writer.restore(verbatim: rotatedBytes)
+            let outcome = try await writer.restore(verbatim: rotatedBytes, ifStill: created.bytes)
+            XCTAssertEqual(outcome, .restored)
             let runs = CallCounter()
 
             await assertWriteError(.keyChanged) {

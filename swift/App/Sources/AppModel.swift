@@ -43,10 +43,14 @@ final class AppModel: ObservableObject {
     @Published var importProgress: ImportProgress?
     @Published var pendingLink: LinkPrefill?
     @Published var requireBiometrics: Bool
-    /// Whether the vault carries an argon2id passphrase wrap: the recovery path
-    /// when Touch ID can't open it, and what lets the tess CLI open it too.
+    /// Whether the vault carries an argon2id passphrase wrap other than the app
+    /// key's: the recovery path when Touch ID can't open it, and what lets the
+    /// tess CLI open it too.
     @Published private(set) var hasRecoveryPassphrase = false
     @Published var damagedVault: DamagedVaultInfo?
+    /// This Mac's key opens the vault but the old key is still in the file
+    /// until the recovery passphrase finishes the change.
+    @Published var isRotationPending = false
 
     static let biometricsPrefKey = "tessera.requireTouchID"
     static let compactPrefKey = "tessera.compact"
@@ -57,35 +61,32 @@ final class AppModel: ObservableObject {
     let ticker = Ticker()
     let quickAccess = QuickAccessSettings()
 
-    let store = VaultStore()
-    let argon2 = Argon2Reference()
+    let store: VaultStore
     let dependencies: AppDependencies
     let clipboard = SecretClipboard()
     let isDemo: Bool
-    var envelope: Envelope? {
-        didSet { hasRecoveryPassphrase = envelope?.hasPassphraseWrap ?? false }
-    }
+    var argon2: any Argon2idProvider { dependencies.argon2 }
+    var envelope: Envelope? { didSet { refreshRecoveryState() } }
     var dek: Data?            // held after unlock; enables edits with no prompt
     var appKey: Data?         // held after unlock; needed to retoggle Touch ID
+    /// The salt of the passphrase wrap that the app key opens, on Macs without a Secure Enclave.
+    var appKeyWrapSalt: String? { didSet { refreshRecoveryState() } }
     var lastVaultModified: Date?   // for detecting an external CLI rewrite
     var pendingSwitchMessage: String?   // "Now using X", shown once the switched vault unlocks
-    var lockGeneration: UInt64 = 0
+    let lockSignal = LockGenerationSignal()
+    var lockGeneration: UInt64 { lockSignal.current }
     var persistence = PersistenceState()
     private let observers = NotificationObservers()
     /// Codes memoized per account until its period slot (or the account itself)
     /// changes, so a tick re-renders rows without recomputing every HMAC.
     var codeCache: [String: (slot: Int64, updatedAt: Int64, code: String)] = [:]
 
-    init(dependencies: AppDependencies = .live()) {
+    init(dependencies: AppDependencies) {
         self.dependencies = dependencies
+        store = Self.makeStore(dependencies)
         isDemo = false
         vaultExists = store.exists
-        let pref = UserDefaults.standard.bool(forKey: AppModel.biometricsPrefKey)
-        #if DEBUG
-        requireBiometrics = pref && !CommandLine.arguments.contains("-uitest")
-        #else
-        requireBiometrics = pref
-        #endif
+        requireBiometrics = dependencies.defaults.bool(forKey: AppModel.biometricsPrefKey)
         // Lock on sleep only when Touch ID is required; otherwise the macOS login
         // session is the gate and the vault reopens automatically.
         let workspace = NSWorkspace.shared.notificationCenter
@@ -100,13 +101,25 @@ final class AppModel: ObservableObject {
         ) { [weak self] _ in Task { @MainActor in self?.reloadIfExternalChanged() } })
     }
 
+    private static func makeStore(_ dependencies: AppDependencies) -> VaultStore {
+        VaultStore(defaults: dependencies.defaults, environment: dependencies.environment,
+                   containerVaultURL: dependencies.containerVaultURL)
+    }
+
+    private func refreshRecoveryState() {
+        let appKeySalt = appKeyWrapSalt
+        let hasRecovery = envelope?.wraps.contains { $0.isPassphraseWrap && $0.salt != appKeySalt } ?? false
+        if hasRecovery != hasRecoveryPassphrase { hasRecoveryPassphrase = hasRecovery }
+    }
+
     #if DEBUG
     /// In-memory model for screenshots/previews; never touches disk or Keychain.
     /// Debug-only: the shipping binary carries no sample data and no way to
     /// reach a fake vault.
     enum DemoState { case populated, empty, locked, fresh }
-    init(demo: DemoState) {
-        dependencies = .live()
+    init(demo: DemoState, dependencies: AppDependencies = .demo()) {
+        self.dependencies = dependencies
+        store = Self.makeStore(dependencies)
         isDemo = true
         isOpening = false
         requireBiometrics = true

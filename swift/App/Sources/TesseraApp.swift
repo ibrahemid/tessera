@@ -65,7 +65,7 @@ struct TesseraApp: App {
             return
         }
         lockPolicy = LockPolicy(
-            defaults: .standard,
+            defaults: model.dependencies.defaults,
             idle: SystemIdleTimeSource(),
             workspace: NSWorkspace.shared.notificationCenter,
             distributed: DistributedNotificationCenter.default(),

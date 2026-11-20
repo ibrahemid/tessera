@@ -155,12 +155,13 @@ final class VaultLocationTests: XCTestCase {
         }
     }
 
-    func testSaveCreatesThePrivateContainerFolder() throws {
+    func testCreateMakesThePrivateContainerFolder() async throws {
         let dir = try makeScratchDirectory()
         let store = makeStore(defaults: try makeDefaults(), in: dir)
-        let (envelope, _) = try VaultFiles.makeEnvelope()
+        let (envelope, dek) = try VaultFiles.makeEnvelope()
 
-        try store.save(envelope)
+        _ = try await VaultTransactions.live(store.location)
+            .create(VaultCommit(envelope: envelope, accounts: [], dek: dek, backupPolicy: .keep))
 
         XCTAssertTrue(store.exists)
         XCTAssertEqual(try Data(contentsOf: store.vaultURL), try envelope.encoded())
