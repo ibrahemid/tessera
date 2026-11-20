@@ -76,7 +76,7 @@ enum BackupExport {
 
 enum LinkExport {
     static func body(for accounts: [Account]) -> String {
-        accounts.map { OTPAuth.format($0) }.joined(separator: "\n") + "\n"
+        accounts.compactMap { try? OTPAuth.format($0) }.joined(separator: "\n") + "\n"
     }
 
     static func write(_ accounts: [Account], to url: URL) throws(VaultWriteError) {
@@ -178,7 +178,7 @@ extension AppModel {
         case .cancelled: return nil
         case .failed(let text): return .failure(text)
         }
-        let exported = accounts
+        let exported = accounts.filter(\.type.isRecognized)
         guard let url = promptSave(name: "tessera-accounts.txt", types: [.plainText],
                                    message: "Plain text. Anyone with this file can read the setup keys and generate your codes.") else { return nil }
         do {

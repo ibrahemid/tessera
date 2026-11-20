@@ -90,12 +90,40 @@ public enum OTPAuth {
                        algorithm: algorithm, digits: digits, period: period, counter: counter)
     }
 
-    public static func format(_ a: Account) -> String {
+    /// An account whose type this build writes no link for: a type from a newer
+    /// Tessera, or none at all. Text matches Go `otpauth.UnknownTypeError`.
+    public struct UnknownTypeError: Error, Equatable, Sendable, CustomStringConvertible, LocalizedError {
+        public let id: String
+        public let type: String
+        public init(id: String, type: String) {
+            self.id = id
+            self.type = type
+        }
+        /// The error without the account id, for a list that names the account
+        /// another way.
+        public var reason: String {
+            "unknown type \(GoQuote.quote(type)); update Tessera to export it"
+        }
+        public var description: String { "account \(GoQuote.quote(id)): \(reason)" }
+        public var errorDescription: String? { description }
+    }
+
+    /// Throws `UnknownTypeError` when the account's type is not one this build
+    /// writes a link for.
+    public static func checkType(_ a: Account) throws {
+        if case .unrecognized(let t) = a.type { throw UnknownTypeError(id: a.id, type: t) }
+    }
+
+    /// The otpauth:// URI for the account (secret base32, no padding). An
+    /// account of a type this build does not know gets no URI and an
+    /// `UnknownTypeError`.
+    public static func format(_ a: Account) throws -> String {
         let typ: String
         switch a.type {
+        case .totp: typ = "totp"
         case .hotp: typ = "hotp"
         case .steam: typ = "steam"
-        case .totp, .unrecognized: typ = "totp"
+        case .unrecognized(let t): throw UnknownTypeError(id: a.id, type: t)
         }
         var label = escapeLabelPart(a.account)
         if !a.issuer.isEmpty { label = escapeLabelPart(a.issuer) + ":" + label }

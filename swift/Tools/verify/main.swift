@@ -103,7 +103,7 @@ do {
         let wantSecret = try Base32.decode(c["secret_b32"] as! String)
         if a.secret != wantSecret { allOK = false }
         // round-trip
-        let emitted = OTPAuth.format(a)
+        let emitted = try OTPAuth.format(a)
         if emitted.contains("+") && !a.issuer.contains("+") && !a.account.contains("+") {
             print("     emitted a bare '+': \(emitted)")
             allOK = false
@@ -539,6 +539,14 @@ do {
             unknownOK = false
         } catch {
             if "\(error)" != vtext(c, "code_message") { unknownOK = false }
+        }
+        do {
+            _ = try OTPAuth.format(a)
+            unknownOK = false
+        } catch let e as OTPAuth.UnknownTypeError {
+            if vtext(c, "link_error") != "unknown_type" || "\(e)" != vtext(c, "link_message") { unknownOK = false }
+        } catch {
+            unknownOK = false
         }
     }
     check(unknownOK && accts.count == vnode(u, "accounts").items.count, "unknown_type keep, re-encode, refuse")

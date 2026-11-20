@@ -260,6 +260,16 @@ final class UnknownTypeOwnerCheckTests: XCTestCase {
                        [SecretRelease.copySetupKey.reason, SecretRelease.copySetupLink.reason])
         XCTAssertEqual(pasteboard.changeCount, 0)
     }
+
+    func testASetupLinkOfAnUnknownTypeIsNeverMade() async {
+        let model = AppModel(demo: .populated)
+        let pasteboard = DiscardingPasteboard()
+        await model.copySetupSecret(.link, of: UnknownTypeFixture.unknown, to: pasteboard)
+        XCTAssertEqual(model.notice, .failure(UserMessage.unknownTypeLeftOut))
+        XCTAssertEqual(pasteboard.changeCount, 0)
+        XCTAssertNil(model.otpauthURI(for: UnknownTypeFixture.unknown))
+        XCTAssertEqual(LinkExport.body(for: [UnknownTypeFixture.unknown]), "\n")
+    }
 }
 
 @MainActor

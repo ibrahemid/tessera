@@ -103,8 +103,9 @@ extension AppModel {
         mutate { change(&$0) }
     }
 
-    /// The cleartext otpauth:// URI for an account (for QR export / move to phone).
-    func otpauthURI(for account: Account) -> String { OTPAuth.format(account) }
+    /// The cleartext otpauth:// URI for an account (for QR export / move to phone),
+    /// or nil for a type this version does not support.
+    func otpauthURI(for account: Account) -> String? { try? OTPAuth.format(account) }
 
     func dedupeKey(_ a: Account) -> Merge.ContentKey { DuplicateKeys.key(a) }
 

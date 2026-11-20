@@ -37,11 +37,13 @@ final class ExportVectorTests: XCTestCase {
                 XCTAssertEqual(codes.map(\.uri), want.compactMap { $0["uri"] as? String }, name)
             }
             let skipped = try XCTUnwrap(vector["skipped"] as? [[String: Any]], name)
-            XCTAssertEqual(job.rendered.skipped.map(\.kind.rawValue), skipped.compactMap { $0["kind"] as? String }, name)
-            XCTAssertEqual(job.rendered.skipped.map(\.label), skipped.compactMap { $0["label"] as? String }, name)
+            let kinds = try skipped.map { try XCTUnwrap(Exporters.SkipKind(rawValue: $0["kind"] as? String ?? ""), name) }
+            let formatSkips = zip(skipped, kinds).filter { $0.1 != .unknownType }.map(\.0)
+            XCTAssertEqual(job.rendered.skipped.map(\.kind.rawValue), formatSkips.compactMap { $0["kind"] as? String }, name)
+            XCTAssertEqual(job.rendered.skipped.map(\.label), formatSkips.compactMap { $0["label"] as? String }, name)
             XCTAssertEqual(job.skipped.count, skipped.count, name)
-            let leftOut = job.rendered.skipped.filter { ExportSkip.leavesAccountOut($0.kind) }.count
-            XCTAssertEqual(job.exported, input.count - leftOut, name)
+            XCTAssertEqual(job.skipped.filter(\.isUnknownType).count, skipped.count - formatSkips.count, name)
+            XCTAssertEqual(job.exported, input.count - kinds.filter(ExportSkip.leavesAccountOut).count, name)
         }
     }
 

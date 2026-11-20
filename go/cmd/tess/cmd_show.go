@@ -61,9 +61,15 @@ func newShowCmd() *cobra.Command {
 				out(cmd, "%s", mustJSON(newShowRecord(a)))
 				return nil
 			}
+			var link string
+			if withQR || withURI {
+				if link, err = otpauth.Format(a); err != nil {
+					return err
+				}
+			}
 			if withQR {
 				errOut(cmd, "This QR code holds the secret for %s.", label(a))
-				return qr.WriteTerminal(cmd.OutOrStdout(), otpauth.Format(a))
+				return qr.WriteTerminal(cmd.OutOrStdout(), link)
 			}
 			for _, row := range showRows(a) {
 				out(cmd, "%-10s %s", row[0], ui.Sanitize(row[1]))
@@ -79,7 +85,7 @@ func newShowCmd() *cobra.Command {
 				out(cmd, "%-10s %s", "secret", base32x.EncodeNoPad(a.Secret))
 			}
 			if withURI {
-				out(cmd, "%-10s %s", "uri", otpauth.Format(a))
+				out(cmd, "%-10s %s", "uri", link)
 			}
 			return nil
 		},

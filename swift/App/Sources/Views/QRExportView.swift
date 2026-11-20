@@ -53,7 +53,9 @@ struct QRExportView: View {
         .background(CaptureShield())
         .task {
             guard await gate.open(with: model) else { return dismiss() }
-            if gate.isOpen, qrImage == nil { qrImage = QRImage.generate(from: model.otpauthURI(for: account)) }
+            if gate.isOpen, qrImage == nil, let link = model.otpauthURI(for: account) {
+                qrImage = QRImage.generate(from: link)
+            }
         }
     }
 
@@ -61,7 +63,7 @@ struct QRExportView: View {
         // Export copies the SECRET / setup link (for migration), not the
         // rotating code — copying the code here would be useless.
         copyButton("Copy setup key", field: .secret, value: model.secretBase32(for: account))
-        copyButton("Copy setup link", field: .link, value: model.otpauthURI(for: account))
+        if let link = model.otpauthURI(for: account) { copyButton("Copy setup link", field: .link, value: link) }
         if let e = copyError { ErrorLine(e) }
         if hasCopied {
             Text("The clipboard clears \(Int(AppModel.pasteboardExpiry)) seconds after each copy.")

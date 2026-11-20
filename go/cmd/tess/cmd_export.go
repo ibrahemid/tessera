@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/ibrahemid/tessera/go/internal/account"
@@ -43,7 +44,8 @@ func newExportCmd() *cobra.Command {
   tess export --format aegis --out aegis.json          # ... or written to a file
   tess export --format google-migration --out ./qr     # transfer QR codes for Google Authenticator
 
-Trashed accounts are left out, except by --file, which copies the whole vault.
+Trashed accounts, and accounts of a type this version does not support, are
+left out, except by --file, which copies the whole vault.
 Files are written readable by you only, and an existing file is replaced only
 with --force.
 
@@ -72,21 +74,38 @@ Formats for --format:
 				if err != nil {
 					return err
 				}
+				if err := otpauth.CheckType(s.accounts[idx]); err != nil {
+					return err
+				}
 				accts = s.accounts[idx : idx+1]
 			}
 			if format != "" {
 				return exportFormat(cmd, accts, format, outPath, force)
 			}
-			if qrDir != "" {
-				return exportQR(cmd, accts, qrDir, force)
+			known, unknown := exporters.LeaveOutUnknownTypes(accts)
+			if len(known) == 0 && len(unknown) > 0 {
+				reportSkipped(cmd, unknown)
+				return errEveryAccountLeftOut
 			}
-			for _, a := range accts {
+			if qrDir != "" {
+				if err := exportQR(cmd, known, qrDir, force); err != nil {
+					return err
+				}
+				reportSkipped(cmd, unknown)
+				return nil
+			}
+			lines := make([]string, len(known))
+			for i, a := range known {
 				if asSecret {
-					out(cmd, "%s", base32x.EncodeNoPad(a.Secret))
-				} else {
-					out(cmd, "%s", otpauth.Format(a))
+					lines[i] = base32x.EncodeNoPad(a.Secret)
+				} else if lines[i], err = otpauth.Format(a); err != nil {
+					return err
 				}
 			}
+			for _, line := range lines {
+				out(cmd, "%s", line)
+			}
+			reportSkipped(cmd, unknown)
 			return nil
 		},
 	}
@@ -100,6 +119,10 @@ Formats for --format:
 	cmd.Flags().BoolVar(&force, "force", false, "replace files that already exist (--file, --qr and --out)")
 	return cmd
 }
+
+// errEveryAccountLeftOut reports an export in which no account was left to
+// write once those of a type this version does not support were left out.
+var errEveryAccountLeftOut = errors.New("nothing to export: every account was left out")
 
 // exportExistsError reports an export destination that already exists.
 type exportExistsError struct {
@@ -187,6 +210,9 @@ func exportFormat(cmd *cobra.Command, accts []account.Account, format, outPath s
 	}
 	if len(files) == 0 {
 		reportSkipped(cmd, skipped)
+		if slices.ContainsFunc(skipped, func(s exporters.Skipped) bool { return s.Kind == exporters.SkipUnknownType }) {
+			return errEveryAccountLeftOut
+		}
 		return fmt.Errorf("nothing to export: %s cannot store any of these accounts", e.Name())
 	}
 	if outPath == "" {
@@ -248,7 +274,11 @@ func isBinaryFile(name string) bool {
 func exportQR(cmd *cobra.Command, accts []account.Account, dir string, force bool) error {
 	files := make([]exportFile, len(accts))
 	for i, a := range accts {
-		png, err := qr.EncodePNGBytes(otpauth.Format(a), 512)
+		link, err := otpauth.Format(a)
+		if err != nil {
+			return err
+		}
+		png, err := qr.EncodePNGBytes(link, 512)
 		if err != nil {
 			return err
 		}

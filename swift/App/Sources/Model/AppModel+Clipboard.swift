@@ -32,7 +32,10 @@ extension AppModel {
             present(.failure(text))
             return
         }
-        let value = secret == .link ? otpauthURI(for: account) : secretBase32(for: account)
+        guard let value = secret == .link ? otpauthURI(for: account) : secretBase32(for: account) else {
+            present(.failure(UserMessage.unknownTypeLeftOut))
+            return
+        }
         guard copyToPasteboard(value, kind: .secret, to: pasteboard) else {
             present(.failure(UserMessage.copyFailed))
             return

@@ -62,6 +62,7 @@ extension ExportSkip {
         case .formulaName: return "Its name starts with =, +, - or @, which a spreadsheet runs as a formula."
         case .formulaNote: return "Exported without its note, which starts with =, +, - or @."
         case .emptySecret: return "It has no secret."
+        case .unknownType: return UserMessage.unknownTypeLeftOut
         }
     }
 

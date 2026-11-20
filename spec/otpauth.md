@@ -82,6 +82,8 @@ The label is a path component, not a query value: `+` there is a literal plus in
 
 Emit (export): label per the rules above, `issuer` param percent-encoded; secret base32 no-pad; include issuer param.
 
+An account whose `type` is not `totp`, `hotp` or `steam` (`vault-format.md` § Unrecognized type) has no otpauth URI. Both cores refuse to emit one rather than write it as `totp`, with the error `account "<id>": unknown type "<type>"; update Tessera to export it`, each value quoted whole with Go `strconv.Quote` rules.
+
 ### Error text (both cores MUST match)
 
 An error never repeats the `secret` parameter. A value an error quotes (the scheme, the type, an issuer, `algorithm`, `digits`, `period`, `counter`) is written with Go `strconv.Quote` rules over its bytes, so each byte of an invalid UTF-8 sequence is `\xNN`. A value longer than 16 bytes is cut after the last whole character that fits in 16 bytes (a byte of an invalid sequence counts as one character), followed by `…` and its length in bytes: `"0otpauth://hotp/"… (43 bytes)`.
@@ -270,5 +272,9 @@ The CLI writes other apps' import formats. The CLI and the app write identical b
 - **Apple Passwords CSV** — header `Title,URL,Username,Password,Notes,OTPAuth`, one row per account; `Title` = issuer, `Username` = account, `URL`/`Password` empty, `Notes` = the account note, `OTPAuth` = the emitted otpauth URI. A note that starts with `=`, `+`, `-` or `@` is left out and reported, because a spreadsheet would run it as a formula.
 
 Notes: Aegis `note`, Bitwarden `notes` (`null` when empty), Proton `note` and Apple `Notes` carry the account note; the other formats have no field for it. Trashed accounts are left out of every format here; the encrypted vault copy (`export --file`) is a vault and keeps its Trash.
+
+Unknown types: an account whose `type` this version does not recognize (§ otpauth:// URI) is left out of every format here and of every otpauth URI, QR code and transfer code, and reported as skipped with kind `unknown_type` and reason `unknown type "<type>"; update Tessera to export it` (the type quoted as in the error). The format renders the other accounts as if it were absent, its folder included. A format's own skips come first, then the `unknown_type` skips in vault order. When every account is left out, the format renders no file and no transfer code. The encrypted vault copy (`export --file`) and automatic backups carry the account unchanged.
+
+The CLI reports these in text only. `tess export` in every mode except `--file` (`--secret` included, since a bare base32 key imports as TOTP) prints `Skipped <label>: <reason>` on stderr for each one, after its output, and fails with `nothing to export: every account was left out` when none is left. A command that names one such account (`tess export <query>`, `tess show <query> --uri` or `--qr`) fails with the error under § otpauth:// URI and prints nothing else. No JSON output carries the reason: `tess export` has no `--json`, and the rows of `tess list --json` and `tess show --json` keep the account with its stored `type`.
 
 Ids and uuids (Aegis `uuid`, Bitwarden `id`, Proton `id`) are the first 16 bytes of SHA-256(`tessera-export-id:` + account id) as lowercase hex, dashed 8-4-4-4-12, with no UUID version or variant bits set, so re-exporting an unchanged vault is byte-identical. Group and folder ids (Aegis group `uuid`, 2FAS group `id` and `groupId`, Bitwarden folder `id` and `folderId`) are derived the same way from SHA-256(`tessera-export-folder:` + folder name), so every account in a folder names one group. Groups and folders are listed in order of first appearance in vault order, and a folder name is written as stored. Tags have a field in andOTP only, and folders in Aegis, 2FAS and Bitwarden only.

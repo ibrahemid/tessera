@@ -56,12 +56,14 @@ public enum Migration {
     /// Splits `accounts` into transfer batches: at most ten accounts and 800
     /// payload bytes each, every batch sharing `batchID`. Accounts the format
     /// cannot carry (Steam, MD5, a digit count other than 6 or 8, a TOTP period
-    /// other than 30 seconds, an empty secret) are listed in `skipped` instead.
+    /// other than 30 seconds, an empty secret) are listed in `skipped` instead,
+    /// followed by the accounts of a type this build does not know.
     public static func export(_ accounts: [Account],
                               batchID: Int32 = Int32.random(in: .min ... .max)) -> Export {
+        let (known, unknown) = Exporters.leaveOutUnknownTypes(accounts)
         var encoded: [[UInt8]] = []
         var skipped: [Skipped] = []
-        for a in accounts {
+        for a in known {
             switch encodeOtpParameters(a) {
             case .success(let params): encoded.append(params)
             case .failure(let reason):
@@ -77,7 +79,7 @@ public enum Migration {
             uris.append("otpauth-migration://offline?data="
                 + GoURL.escape(Data(payload).base64EncodedString(), .queryComponent))
         }
-        return Export(payloads: payloads, uris: uris, skipped: skipped)
+        return Export(payloads: payloads, uris: uris, skipped: skipped + unknown)
     }
 
     // MARK: - Reading
@@ -293,8 +295,10 @@ public enum Migration {
         switch a.type {
         case .totp: typ = 2
         case .hotp: typ = 1
-        case .steam, .unrecognized:
+        case .steam:
             return .failure(SkipReason(message: "Google Authenticator has no Steam entry type", kind: .unsupportedType))
+        case .unrecognized(let t):
+            return .failure(SkipReason(message: OTPAuth.UnknownTypeError(id: a.id, type: t).reason, kind: .unknownType))
         }
         let alg: UInt64
         switch a.algorithm {

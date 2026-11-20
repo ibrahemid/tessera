@@ -55,8 +55,12 @@ func (protonExporter) Render(accts []account.Account) ([]File, []Skipped, error)
 				Name:      strPtr(a.Account),
 			}
 		} else {
+			link, err := otpauth.Format(a)
+			if err != nil {
+				return nil, nil, err
+			}
 			e.Content = protonContent{
-				URI:       otpauth.Format(a),
+				URI:       link,
 				EntryType: "Totp",
 				Name:      strPtr(displayName(a)),
 			}

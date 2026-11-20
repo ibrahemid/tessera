@@ -132,7 +132,10 @@ The other export routes:
   unlocking it. It is the only one of these that is safe to keep. It holds every
   account, the Trash included, and every unlock method of the vault.
 
-Every route except `--file` leaves the Trash out.
+Every route except `--file` leaves the Trash out. It also leaves out an account
+of a type this version of `tess` does not know, written by a newer version, and
+names it on stderr. Naming that account alone, in `tess export` or in
+`tess show --uri` or `--qr`, fails instead.
 
 ### Files and overwrites
 

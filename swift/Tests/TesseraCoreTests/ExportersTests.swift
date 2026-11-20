@@ -122,6 +122,78 @@ final class ExportersTests: XCTestCase {
         XCTAssertFalse(r.skipped.contains { $0.label.contains(secret) || $0.reason.contains(secret) })
     }
 
+    func testUnknownTypeOnlyVectorMatchesGo() throws {
+        let e = try VectorNode.root().get("exports")
+        let v = try e.get("unknown_type_only")
+        let accounts = try CanonicalJSON.decode(v.get("canonical_json").data)
+        let batchID = try XCTUnwrap(Int32(exactly: e.get("batch_id").int()))
+        let formats = try v.get("formats").items
+        XCTAssertEqual(try formats.map { try $0.get("format").text }, Exporters.Format.allCases.map(\.name))
+        for f in formats {
+            let name = try f.get("format").text
+            let format = try XCTUnwrap(Exporters.Format(rawValue: name), name)
+            let r = try Exporters.render(format, accounts, batchID: batchID)
+            XCTAssertEqual(r.output, format == .googleMigration ? .transferCodes([]) : .files([]), name)
+            XCTAssertNil(f["files"]?.items.first, name)
+            XCTAssertNil(f["codes"]?.items.first, name)
+            let skipped = try f.get("skipped").items
+            XCTAssertEqual(r.skipped.map(\.kind), [.unknownType], name)
+            XCTAssertEqual(r.skipped.map { Data($0.label.utf8) }, try skipped.map { try $0.get("label").data }, name)
+            XCTAssertEqual(r.skipped.map(\.kind.rawValue), try skipped.map { try $0.get("kind").text }, name)
+            XCTAssertEqual(r.skipped.map { Data($0.reason.utf8) }, try skipped.map { try $0.get("reason").data }, name)
+        }
+    }
+
+    func testLeaveOutUnknownTypesKeepsVaultOrder() {
+        let known = account("k", issuer: "Known", account: "a")
+        let future = account("f", issuer: "Okta", account: "push", type: .unrecognized("future-otp"))
+        let steam = account("s", issuer: "Steam", account: "gaben", type: .steam)
+        let blank = account("b", issuer: "", account: "blank", type: .unrecognized(""))
+        let (kept, skipped) = Exporters.leaveOutUnknownTypes([known, future, steam, blank])
+        XCTAssertEqual(kept.map(\.id), ["k", "s"])
+        XCTAssertEqual(skipped, [
+            Exporters.Skipped(label: "Okta (push)", reason: #"unknown type "future-otp"; update Tessera to export it"#,
+                              kind: .unknownType),
+            Exporters.Skipped(label: "blank", reason: #"unknown type ""; update Tessera to export it"#, kind: .unknownType),
+        ])
+        XCTAssertEqual(Exporters.leaveOutUnknownTypes([known]).skipped, [])
+    }
+
+    func testUnknownTypeLeavesNoTraceInAnyFormat() throws {
+        let e = try VectorNode.root().get("exports")
+        let accounts = try CanonicalJSON.decode(e.get("canonical_json").data)
+        let i = try XCTUnwrap(accounts.firstIndex { !$0.type.isRecognized })
+        let future = accounts[i]
+        var without = accounts
+        without.remove(at: i)
+        for format in Exporters.Format.allCases {
+            let got = try Exporters.render(format, accounts, batchID: 7)
+            let want = try Exporters.render(format, without, batchID: 7)
+            XCTAssertEqual(got.output, want.output, format.name)
+            XCTAssertEqual(got.skipped.last?.kind, .unknownType, format.name)
+            XCTAssertEqual(Array(got.skipped.dropLast()), want.skipped, format.name)
+            if case .files(let files) = got.output {
+                for file in files {
+                    let text = String(decoding: file.data, as: UTF8.self)
+                    for s in [future.folder, future.issuer, future.account] {
+                        XCTAssertFalse(text.contains(s), "\(format.name) \(file.name) carries \(s)")
+                    }
+                }
+            }
+        }
+    }
+
+    func testFormatRenderersRefuseAnUnknownType() {
+        let future = account("f", issuer: "Okta", account: "push", type: .unrecognized("future-otp"))
+        XCTAssertThrowsError(try Exporters.renderTwoFAS([future]))
+        XCTAssertThrowsError(try Exporters.renderAppleCSV([future]))
+        XCTAssertThrowsError(try Exporters.renderBitwarden([future]))
+        XCTAssertThrowsError(try Exporters.renderProton([future]))
+        let m = Migration.export([future], batchID: 7)
+        XCTAssertEqual(m.uris, [])
+        XCTAssertEqual(m.skipped.map(\.kind), [.unknownType])
+    }
+
     func testTransferCodesShareTheBatchID() throws {
         let accounts = [account("1", issuer: "A", account: "a"), account("2", issuer: "B", account: "b")]
         let a = try Exporters.render(.googleMigration, accounts, batchID: 7)

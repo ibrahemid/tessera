@@ -10,6 +10,7 @@ import (
 	"google.golang.org/protobuf/encoding/protowire"
 
 	"github.com/ibrahemid/tessera/go/internal/account"
+	"github.com/ibrahemid/tessera/go/internal/otpauth"
 	"github.com/ibrahemid/tessera/go/internal/qr"
 )
 
@@ -111,8 +112,9 @@ func (e migrationExporter) Render(accts []account.Account) ([]File, []Skipped, e
 // out. It is Render without the random batch id and the PNG encoding, so the
 // URIs can be compared byte for byte.
 func MigrationCodes(accts []account.Account, batchID int32) ([]MigrationCode, []Skipped) {
-	encoded, skipped := encodeEligible(accts)
-	return assembleCodes(encoded, batchID), skipped
+	known, unknown := LeaveOutUnknownTypes(accts)
+	encoded, skipped := encodeEligible(known)
+	return assembleCodes(encoded, batchID), append(skipped, unknown...)
 }
 
 // encodeEligible encodes every account the schema can carry, in order, and
@@ -159,8 +161,10 @@ func encodeOtpParameters(a account.Account) (params []byte, reason string, kind 
 		typ = typeTOTP
 	case account.HOTP:
 		typ = typeHOTP
-	default:
+	case account.Steam:
 		return nil, "Google Authenticator has no Steam entry type", SkipUnsupportedType
+	default:
+		return nil, (&otpauth.UnknownTypeError{ID: a.ID, Type: a.Type}).Reason(), SkipUnknownType
 	}
 	var alg uint64
 	switch a.Algorithm {

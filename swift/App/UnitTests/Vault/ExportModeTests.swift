@@ -15,7 +15,7 @@ final class ExportModeTests: XCTestCase {
     }
 
     private func exportQR(to url: URL) throws {
-        let image = try XCTUnwrap(QRImage.generate(from: OTPAuth.format(accounts[0])))
+        let image = try XCTUnwrap(QRImage.generate(from: try OTPAuth.format(accounts[0])))
         try QRImage.writePNG(image, to: url)
     }
 

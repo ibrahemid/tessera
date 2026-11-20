@@ -4,7 +4,7 @@ extension Exporters {
 
     // MARK: - 2FAS
 
-    static func renderTwoFAS(_ accounts: [Account]) -> File {
+    static func renderTwoFAS(_ accounts: [Account]) throws -> File {
         let groups: [ExportJSON] = folders(accounts).map { f in
             .object([
                 ("id", .string(f.id)),
@@ -13,14 +13,14 @@ extension Exporters {
                 ("updatedAt", .int(f.lastUpdatedAt &* 1000)),
             ])
         }
-        let services: [ExportJSON] = accounts.enumerated().map { i, a in
+        let services: [ExportJSON] = try accounts.enumerated().map { i, a in
             let isHOTP = a.type == .hotp
             return .object([
                 ("name", .string(displayName(a))),
                 ("secret", .string(secretText(a))),
                 ("updatedAt", .int(a.updatedAt &* 1000)),
                 ("otp", .object([
-                    ("link", .string(OTPAuth.format(a))),
+                    ("link", .string(try OTPAuth.format(a))),
                     ("label", .string(otpauthLabel(a))),
                     ("account", .string(a.account)),
                     ("issuer", .string(a.issuer)),
@@ -117,7 +117,7 @@ extension Exporters {
     static let appleNoteFormulaReason = "it starts with =, +, - or @, which a spreadsheet runs as a formula"
 
     /// The CSV file, or nil when every account was left out.
-    static func renderAppleCSV(_ accounts: [Account]) -> (File?, [Skipped]) {
+    static func renderAppleCSV(_ accounts: [Account]) throws -> (File?, [Skipped]) {
         var out: [UInt8] = []
         appendCSVRecord(appleCSVHeader, to: &out)
         var skipped: [Skipped] = []
@@ -133,7 +133,7 @@ extension Exporters {
                                        kind: .formulaNote))
                 note = ""
             }
-            appendCSVRecord([a.issuer, "", a.account, "", note, OTPAuth.format(a)], to: &out)
+            appendCSVRecord([a.issuer, "", a.account, "", note, try OTPAuth.format(a)], to: &out)
             written += 1
         }
         if written == 0 { return (nil, skipped) }
@@ -177,11 +177,11 @@ extension Exporters {
 
     // MARK: - Bitwarden Authenticator
 
-    static func renderBitwarden(_ accounts: [Account]) -> File {
+    static func renderBitwarden(_ accounts: [Account]) throws -> File {
         let folderList: [ExportJSON] = folders(accounts).map { f in
             .object([("id", .string(f.id)), ("name", .string(f.name))])
         }
-        let items: [ExportJSON] = accounts.map { a in
+        let items: [ExportJSON] = try accounts.map { a in
             .object([
                 ("id", .string(exportID(a.id))),
                 ("name", .string(displayName(a))),
@@ -190,7 +190,7 @@ extension Exporters {
                 ("collectionIds", .null),
                 ("notes", optionalString(a.note)),
                 ("type", .int(1)),
-                ("login", .object([("totp", .string(OTPAuth.format(a)))])),
+                ("login", .object([("totp", .string(try OTPAuth.format(a)))])),
                 ("favorite", .bool(a.pinned)),
             ])
         }
@@ -204,7 +204,7 @@ extension Exporters {
 
     static let protonHOTPReason = "Proton Authenticator stores only TOTP and Steam entries"
 
-    static func renderProton(_ accounts: [Account]) -> (File, [Skipped]) {
+    static func renderProton(_ accounts: [Account]) throws -> (File, [Skipped]) {
         var entries: [ExportJSON] = []
         var skipped: [Skipped] = []
         for a in accounts {
@@ -221,7 +221,7 @@ extension Exporters {
                 ])
             case .totp, .unrecognized:
                 content = .object([
-                    ("uri", .string(OTPAuth.format(a))),
+                    ("uri", .string(try OTPAuth.format(a))),
                     ("entry_type", .string("Totp")),
                     ("name", .string(displayName(a))),
                 ])

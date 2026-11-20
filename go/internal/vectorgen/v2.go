@@ -20,6 +20,7 @@ import (
 	"github.com/ibrahemid/tessera/go/internal/account"
 	"github.com/ibrahemid/tessera/go/internal/code"
 	"github.com/ibrahemid/tessera/go/internal/otp"
+	"github.com/ibrahemid/tessera/go/internal/otpauth"
 	"github.com/ibrahemid/tessera/go/internal/vault"
 	"golang.org/x/crypto/argon2"
 	"golang.org/x/crypto/chacha20poly1305"
@@ -891,16 +892,19 @@ func unknownTypeBlock() object {
 		verr := a.Validate()
 		_, cerr := code.For(a, time.Unix(v2Created, 0))
 		var unknown *code.UnknownTypeError
-		if verr == nil || !errors.As(cerr, &unknown) {
-			panic(fmt.Sprintf("vectorgen: account %q of type %q: validate %v, code %v", a.ID, a.Type, verr, cerr))
+		uri, lerr := otpauth.Format(a)
+		var noLink *otpauth.UnknownTypeError
+		if verr == nil || !errors.As(cerr, &unknown) || uri != "" || !errors.As(lerr, &noLink) {
+			panic(fmt.Sprintf("vectorgen: account %q of type %q: validate %v, code %v, link %q %v", a.ID, a.Type, verr, cerr, uri, lerr))
 		}
 		cases = append(cases, object{
 			{"id", a.ID}, {"type", string(a.Type)},
 			{"validate_error", verr.Error()}, {"code_error", "unknown_type"}, {"code_message", cerr.Error()},
+			{"link_error", "unknown_type"}, {"link_message", lerr.Error()},
 		})
 	}
 	return object{
-		{"_note", "the payload decodes; re-encoding gives expected_canonical_json (a missing type is written as an empty string); validation and code generation refuse each account"},
+		{"_note", "the payload decodes; re-encoding gives expected_canonical_json (a missing type is written as an empty string); validation, code generation and otpauth URI emission refuse each account"},
 		{"payload", payload},
 		{"expected_canonical_json", string(mustCanonical(accts...))},
 		{"accounts", cases},

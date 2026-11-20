@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"slices"
 	"unicode/utf8"
 
 	"github.com/ibrahemid/tessera/go/internal/account"
@@ -67,7 +68,14 @@ func exportAccounts() []account.Account {
 		a.Algorithm, a.Digits = f.algorithm, f.digits
 		accts = append(accts, a)
 	}
-	return accts
+	return slices.Insert(accts, 1, unknownTypeExportAccount("17"))
+}
+
+func unknownTypeExportAccount(suffix string) account.Account {
+	a := exportAccount(suffix, "Okta", "push@example.com", pattern(20, 0x3c), 600)
+	a.Type = "future-otp"
+	a.Folder = "Later"
+	return a
 }
 
 func exportsBlock() object {
@@ -104,6 +112,37 @@ func exportsBlock() object {
 		{"canonical_json", string(mustCanonical(accts...))},
 		{"formats", formats},
 		{"migration_empty_secret", migrationEmptySecretBlock()},
+		{"unknown_type_only", unknownTypeOnlyBlock()},
+	}
+}
+
+func unknownTypeOnlyBlock() object {
+	accts := []account.Account{unknownTypeExportAccount("41")}
+	formats := make([]object, 0, len(exporters.Names()))
+	for _, e := range exporters.All() {
+		var n int
+		var skipped []exporters.Skipped
+		if e.Name() == migrationFormat {
+			var codes []exporters.MigrationCode
+			codes, skipped = exporters.MigrationCodes(accts, exportsBatchID)
+			n = len(codes)
+		} else {
+			var files []exporters.File
+			var err error
+			files, skipped, err = e.Render(accts)
+			if err != nil {
+				panic(fmt.Sprintf("vectorgen: exports: unknown type only: %s: %v", e.Name(), err))
+			}
+			n = len(files)
+		}
+		if n != 0 || len(skipped) != 1 || skipped[0].Kind != exporters.SkipUnknownType {
+			panic(fmt.Sprintf("vectorgen: exports: unknown type only: %s renders %d output(s) and %v", e.Name(), n, skipped))
+		}
+		formats = append(formats, object{{"format", e.Name()}, {"skipped", skippedObjects(skipped)}})
+	}
+	return object{
+		{"canonical_json", string(mustCanonical(accts...))},
+		{"formats", formats},
 	}
 }
 
