@@ -106,21 +106,43 @@ final class LinkErrorTextTests: XCTestCase {
                        "otpauth: invalid period \"\\xff\"")
     }
 
-    func testOTPAuthQueryParsesInLinearTime() throws {
-        let uri = "otpauth://totp/A:b?" + String(repeating: "&", count: 1_000_000) + "secret=JBSWY3DPEHPK3PXP"
-        let start = Date()
-        let a = try OTPAuth.parse(uri)
-        XCTAssertLessThan(Date().timeIntervalSince(start), 1.0)
-        XCTAssertEqual(a.account, "b")
+    func testOTPAuthQueryParseTimeGrowsSubquadratically() throws {
+        func link(_ separators: Int) -> String {
+            "otpauth://totp/A:b?" + String(repeating: "&", count: separators) + "secret=JBSWY3DPEHPK3PXP"
+        }
+        let smallCount = 50_000, largeCount = 8 * smallCount
+        let small = link(smallCount), large = link(largeCount)
+        XCTAssertEqual(try OTPAuth.parse(large).account, "b")
+        assertSubquadratic(smallCount, largeCount, "separators") { isLarge in
+            _ = try? OTPAuth.parse(isLarge ? large : small)
+        }
     }
 
-    func testMigrationQueryParsesInLinearTime() throws {
-        let uri = "otpauth-migration://offline?" + String(repeating: "&", count: 1_000_000)
-            + "data=Ch8KCkhlbGxvId6tvu8SBWFsaWNlGgRBQ01FIAEoATACEAEYASAAKLlg"
-        let start = Date()
-        let accounts = try Migration.parse(uri)
-        XCTAssertLessThan(Date().timeIntervalSince(start), 1.0)
-        XCTAssertEqual(accounts.count, 1)
+    func testMigrationQueryParseTimeGrowsSubquadratically() throws {
+        func link(_ separators: Int) -> String {
+            "otpauth-migration://offline?" + String(repeating: "&", count: separators)
+                + "data=Ch8KCkhlbGxvId6tvu8SBWFsaWNlGgRBQ01FIAEoATACEAEYASAAKLlg"
+        }
+        let smallCount = 50_000, largeCount = 8 * smallCount
+        let small = link(smallCount), large = link(largeCount)
+        XCTAssertEqual(try Migration.parse(large).count, 1)
+        assertSubquadratic(smallCount, largeCount, "separators") { isLarge in
+            _ = try? Migration.parse(isLarge ? large : small)
+        }
+    }
+
+    private func assertSubquadratic(_ smallCount: Int, _ largeCount: Int, _ unit: String,
+                                    file: StaticString = #filePath, line: UInt = #line,
+                                    _ run: (_ isLarge: Bool) -> Void) {
+        var fastestSmall = Duration.seconds(Int64.max), fastestLarge = Duration.seconds(Int64.max)
+        let clock = ContinuousClock()
+        for _ in 0..<7 {
+            fastestSmall = min(fastestSmall, clock.measure { run(false) })
+            fastestLarge = min(fastestLarge, clock.measure { run(true) })
+        }
+        let ratio = fastestLarge / fastestSmall, bound = 24.0
+        XCTAssertLessThan(ratio, bound, "\(largeCount) \(unit) took \(fastestLarge), \(smallCount) took \(fastestSmall): "
+                          + "ratio \(ratio), bound \(bound); linear gives about 8, n squared 64", file: file, line: line)
     }
 
     func testUnexpectedHostErrorQuotesNoPartOfTheLink() {
