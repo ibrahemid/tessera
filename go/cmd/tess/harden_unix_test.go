@@ -1,4 +1,4 @@
-//go:build unix
+//go:build unix && (!darwin || tess_debug)
 
 package main
 

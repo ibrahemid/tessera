@@ -3,6 +3,7 @@ package procenv
 
 import (
 	"os"
+	"runtime"
 	"strings"
 )
 
@@ -19,10 +20,16 @@ func Child() []string {
 }
 
 // Filter drops the passphrase variables from env, which is in os.Environ form.
+// Names match case-insensitively on Windows, where the system treats
+// environment variable names that way, and exactly elsewhere.
 func Filter(env []string) []string {
+	return filter(env, runtime.GOOS == "windows")
+}
+
+func filter(env []string, foldCase bool) []string {
 	out := make([]string, 0, len(env))
 	for _, kv := range env {
-		if carriesPassphrase(kv) {
+		if carriesPassphrase(kv, foldCase) {
 			continue
 		}
 		out = append(out, kv)
@@ -30,10 +37,10 @@ func Filter(env []string) []string {
 	return out
 }
 
-func carriesPassphrase(kv string) bool {
+func carriesPassphrase(kv string, foldCase bool) bool {
 	name, _, _ := strings.Cut(kv, "=")
 	for _, v := range passphraseVars {
-		if name == v {
+		if name == v || foldCase && strings.EqualFold(name, v) {
 			return true
 		}
 	}
