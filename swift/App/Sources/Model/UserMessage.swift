@@ -24,6 +24,7 @@ enum UserMessage {
         if let e = error as? VaultLockError { return text(for: e) }
         if let e = error as? AccountError { return text(for: e) }
         if let e = error as? Importers.ImporterError { return sentence(e.description) }
+        if let e = error as? InputLimitError { return text(for: e) }
         if error is XChaCha.CryptoError || error is DecodingError { return damagedFile(context) }
         if let e = error as? AppKey.AppKeyError { return text(for: e) }
         if let e = error as? SecureEnclaveWrap.SEError { return text(for: e) }

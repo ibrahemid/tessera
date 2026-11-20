@@ -54,8 +54,10 @@ enum ImportScanner {
             scanImage(url, name: name, into: &result)
             return
         }
-        guard let data = try? Data(contentsOf: url) else {
-            result.failures.append(ImportItemFailure(source: name, display: "", reason: "Couldn’t read this file."))
+        let data: Data
+        do { data = try InputFile.read(url, limit: .fileBytes) }
+        catch {
+            result.failures.append(ImportItemFailure(source: name, display: "", reason: readReason(error, fallback: "Couldn’t read this file.")))
             return
         }
         if isTesseraBackup(data) {
@@ -89,9 +91,10 @@ enum ImportScanner {
     }
 
     private static func scanImage(_ url: URL, name: String, into result: inout ImportScan) {
-        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
-              let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else {
-            result.failures.append(ImportItemFailure(source: name, display: "", reason: "Couldn’t read this image."))
+        let image: CGImage
+        do { image = try InputFile.image(at: url) }
+        catch {
+            result.failures.append(ImportItemFailure(source: name, display: "", reason: readReason(error, fallback: "Couldn’t read this image.")))
             return
         }
         let payloads: [String]
@@ -115,5 +118,10 @@ enum ImportScanner {
 
     private static func reason(_ error: Error) -> String {
         UserMessage.text(for: error, context: .add)
+    }
+
+    private static func readReason(_ error: Error, fallback: String) -> String {
+        guard let refused = error as? InputLimitError else { return fallback }
+        return UserMessage.importReason(for: refused.limit)
     }
 }
