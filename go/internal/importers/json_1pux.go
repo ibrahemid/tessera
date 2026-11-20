@@ -5,6 +5,7 @@ import (
 	"fmt"
 
 	"github.com/ibrahemid/tessera/go/internal/account"
+	"github.com/ibrahemid/tessera/go/internal/otpauth"
 )
 
 type onePUXFile struct {
@@ -71,7 +72,7 @@ func parse1PUXData(data []byte) ([]account.Account, error) {
 						}
 						a, ok, err := parseOTPValue(v.TOTP, item.Overview.Title, username)
 						if err != nil {
-							return nil, fmt.Errorf("1password item %s: %w", quoteBounded(item.Overview.Title), err)
+							return nil, fmt.Errorf("1password item %s: %w", otpauth.QuoteValue(item.Overview.Title), err)
 						}
 						if !ok {
 							continue

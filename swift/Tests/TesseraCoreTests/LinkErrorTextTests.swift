@@ -40,11 +40,31 @@ final class LinkErrorTextTests: XCTestCase {
             ([UInt8](repeating: 0xff, count: 20), "\"" + String(repeating: "\\xff", count: 16) + "\"… (20 bytes)"),
             (Array("a\"b\\c\n".utf8), "\"a\\\"b\\\\c\\n\""),
             ([0xef, 0xbf, 0xbd, 0xed, 0xa0, 0x80], "\"\u{FFFD}\\xed\\xa0\\x80\""),
+            ([UInt8](repeating: 0x1b, count: 20), "\"" + String(repeating: "\\x1b", count: 16) + "\"\u{2026} (20 bytes)"),
         ]
         for (b, want) in cases {
             XCTAssertEqual(GoText.quoteValue(bytes: b), want, "\(b)")
+            if let s = String(bytes: b, encoding: .utf8) {
+                XCTAssertEqual(GoText.quoteValue(s), want, s)
+            }
         }
         XCTAssertEqual(GoText.quote(bytes: [0x61, 0x80, 0x62]), "\"a\\x80b\"")
+    }
+
+    func testQuoteValueCutCountsEachInvalidByte() {
+        let a13 = Array(String(repeating: "a", count: 13).utf8)
+        let a15 = Array(String(repeating: "a", count: 15).utf8)
+        let cases: [([UInt8], String)] = [
+            (a13 + [0x80, 0x80, 0x80, 0x80] + Array("zzzz".utf8), "\"aaaaaaaaaaaaa\\x80\\x80\\x80\"\u{2026} (21 bytes)"),
+            (a15 + [0xf8, 0x88, 0x80, 0x80, 0x80], "\"aaaaaaaaaaaaaaa\\xf8\"\u{2026} (20 bytes)"),
+            (a13 + Array("\u{1F600}b".utf8), "\"aaaaaaaaaaaaa\"\u{2026} (18 bytes)"),
+        ]
+        for (b, want) in cases {
+            XCTAssertEqual(GoText.quoteValue(bytes: b), want, "\(b)")
+            if let s = String(bytes: b, encoding: .utf8) {
+                XCTAssertEqual(GoText.quoteValue(s), want, s)
+            }
+        }
     }
 
     func testOTPAuthErrorQuotesNoLongValueAndNoSecret() {

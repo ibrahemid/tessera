@@ -5,6 +5,7 @@ import (
 	"fmt"
 
 	"github.com/ibrahemid/tessera/go/internal/account"
+	"github.com/ibrahemid/tessera/go/internal/otpauth"
 )
 
 type twofasFile struct {
@@ -42,7 +43,7 @@ func parse2FAS(data []byte) ([]account.Account, error) {
 		a, err := buildAccount(s.OTP.TokenType, issuer, s.OTP.Account, s.Secret,
 			s.OTP.Algorithm, s.OTP.Digits, s.OTP.Period, s.OTP.Counter)
 		if err != nil {
-			return nil, fmt.Errorf("2fas service %s: %w", quoteBounded(s.Name), err)
+			return nil, fmt.Errorf("2fas service %s: %w", otpauth.QuoteValue(s.Name), err)
 		}
 		a.Folder, a.Tags = placeGroups(groupName(nil, groups, s.GroupID))
 		out = append(out, a)

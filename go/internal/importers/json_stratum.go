@@ -5,6 +5,7 @@ import (
 	"fmt"
 
 	"github.com/ibrahemid/tessera/go/internal/account"
+	"github.com/ibrahemid/tessera/go/internal/otpauth"
 )
 
 type stratumFile struct {
@@ -49,16 +50,16 @@ func parseStratum(data []byte) ([]account.Account, error) {
 	for _, e := range f.Authenticators {
 		typ, err := stratumType(e.Type)
 		if err != nil {
-			return nil, fmt.Errorf("stratum entry %s: %w", quoteBounded(e.Issuer), err)
+			return nil, fmt.Errorf("stratum entry %s: %w", otpauth.QuoteValue(e.Issuer), err)
 		}
 		algo, err := stratumAlgorithm(e.Algorithm)
 		if err != nil {
-			return nil, fmt.Errorf("stratum entry %s: %w", quoteBounded(e.Issuer), err)
+			return nil, fmt.Errorf("stratum entry %s: %w", otpauth.QuoteValue(e.Issuer), err)
 		}
 		a, err := buildAccount(typ, e.Issuer, e.Username, e.Secret,
 			algo, e.Digits, e.Period, e.Counter)
 		if err != nil {
-			return nil, fmt.Errorf("stratum entry %s: %w", quoteBounded(e.Issuer), err)
+			return nil, fmt.Errorf("stratum entry %s: %w", otpauth.QuoteValue(e.Issuer), err)
 		}
 		var names []string
 		for _, id := range memberships[e.Secret] {

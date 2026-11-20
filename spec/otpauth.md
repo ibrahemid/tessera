@@ -245,7 +245,7 @@ Canonical classification cases. Both suites port these; `kind` is one of `migrat
 | `{ "tokens": [], "tokenOrder": [] }` | export-json | FreeOTP+ (`tokens`+`tokenOrder`) |
 | `{ "Authenticators": [], "Categories": [], "AuthenticatorCategories": [], "CustomIcons": [] }` | export-json | Stratum (PascalCase `Authenticators`) |
 | `{ "encrypted": false, "items": [] }` | export-json | Bitwarden Authenticator (no `folders`/`collections`) |
-| `{ "encrypted": false, "folders": [], "items": [] }` | export-json | Bitwarden password manager |
+| `{ "encrypted": false, "folders": [], "items": [] }` | export-json | Bitwarden (`folders` or `collections` present) |
 | `{ "encrypted": true, "passwordProtected": true, "salt": "...", "data": "..." }` | export-json | Bitwarden encrypted -> rejected naming Bitwarden |
 | `{ "version": 1, "entries": [] }` | export-json | Proton Authenticator |
 | `{ "version": 1, "salt": "...", "content": "..." }` | export-json | Proton encrypted -> rejected naming Proton Authenticator |

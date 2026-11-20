@@ -50,7 +50,7 @@ extension Importers {
         var out: [Account] = []
         out.reserveCapacity(entries.count)
         for e in entries.items {
-            var a = try wrapping("stratum entry \(quoteBounded(e.issuer)): ") {
+            var a = try wrapping("stratum entry \(GoText.quoteValue(e.issuer)): ") {
                 let typ = try stratumType(e.type)
                 let algo = try stratumAlgorithm(e.algorithm)
                 return try buildAccount(type: typ, issuer: e.issuer, acct: e.username, secretB32: e.secret,

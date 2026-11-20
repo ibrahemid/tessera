@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/ibrahemid/tessera/go/internal/account"
+	"github.com/ibrahemid/tessera/go/internal/otpauth"
 )
 
 type freeOTPPlusFile struct {
@@ -55,7 +56,7 @@ func parseFreeOTPPlus(data []byte) ([]account.Account, error) {
 		}
 		secret, err := javaSignedBytes(tk.Secret)
 		if err != nil {
-			return nil, fmt.Errorf("freeotp+ token %s: %w", quoteBounded(issuer), err)
+			return nil, fmt.Errorf("freeotp+ token %s: %w", otpauth.QuoteValue(issuer), err)
 		}
 		counter := tk.Counter
 		if strings.EqualFold(tk.Type, "HOTP") {
@@ -66,7 +67,7 @@ func parseFreeOTPPlus(data []byte) ([]account.Account, error) {
 		a, err := buildAccountRaw(typ, issuer, label, secret,
 			tk.Algo, tk.Digits, tk.Period, counter)
 		if err != nil {
-			return nil, fmt.Errorf("freeotp+ token %s: %w", quoteBounded(issuer), err)
+			return nil, fmt.Errorf("freeotp+ token %s: %w", otpauth.QuoteValue(issuer), err)
 		}
 		out = append(out, a)
 	}

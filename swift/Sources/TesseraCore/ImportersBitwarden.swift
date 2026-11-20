@@ -58,7 +58,7 @@ extension Importers {
             guard let login = it.login else { continue }
             let parsed: Account?
             do { parsed = try parseOTPValue(login.totp, it.name, login.username) }
-            catch { throw entryError("bitwarden item \(quoteBounded(it.name)): ", error) }
+            catch { throw entryError("bitwarden item \(GoText.quoteValue(it.name)): ", error) }
             guard var a = parsed else { continue }
             a.note = TextClean.note(it.notes)
             var names: [String] = []

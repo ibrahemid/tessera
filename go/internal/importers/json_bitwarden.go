@@ -5,6 +5,7 @@ import (
 	"fmt"
 
 	"github.com/ibrahemid/tessera/go/internal/account"
+	"github.com/ibrahemid/tessera/go/internal/otpauth"
 )
 
 type bitwardenFile struct {
@@ -42,7 +43,7 @@ func parseBitwardenItems(data []byte) ([]account.Account, error) {
 		}
 		a, ok, err := parseOTPValue(it.Login.TOTP, it.Name, it.Login.Username)
 		if err != nil {
-			return nil, fmt.Errorf("bitwarden item %s: %w", quoteBounded(it.Name), err)
+			return nil, fmt.Errorf("bitwarden item %s: %w", otpauth.QuoteValue(it.Name), err)
 		}
 		if !ok {
 			continue

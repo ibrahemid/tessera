@@ -64,7 +64,7 @@ extension Importers {
                     type: s.otp.tokenType, issuer: issuer, acct: s.otp.account, secretB32: s.secret,
                     algo: s.otp.algorithm, digits: s.otp.digits, period: s.otp.period, counter: s.otp.counter)
             } catch {
-                throw entryError("2fas service \(quoteBounded(s.name)): ", error)
+                throw entryError("2fas service \(GoText.quoteValue(s.name)): ", error)
             }
             var names: [String] = []
             groupName(&names, groups, doc, s.groupID)

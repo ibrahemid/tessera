@@ -39,7 +39,7 @@ extension Importers {
         out.reserveCapacity(entries.count)
         for e in entries.items {
             // Raivo stores numbers as strings.
-            let label = "raivo entry \(quoteBounded(e.issuer))"
+            let label = "raivo entry \(GoText.quoteValue(e.issuer))"
             if e.secret.isEmpty { throw ImporterError.malformed(.missingSecret, "\(label): missing secret") }
             let digits = try wrapping("\(label): digits: ") { try atoiDefault(e.digits, 6) }
             let period = try wrapping("\(label): timer: ") { try atoiDefault(e.timer, 30) }

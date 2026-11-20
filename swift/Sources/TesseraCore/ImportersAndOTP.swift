@@ -44,7 +44,7 @@ extension Importers {
                     type: e.type, issuer: e.issuer, acct: e.label, secretB32: e.secret,
                     algo: e.algorithm, digits: e.digits, period: e.period, counter: e.counter)
             } catch {
-                throw entryError("andotp entry \(quoteBounded(e.issuer)): ", error)
+                throw entryError("andotp entry \(GoText.quoteValue(e.issuer)): ", error)
             }
             a.tags = cleanTags(rawStrings(doc, e.tags))
             out.append(a)

@@ -82,7 +82,7 @@ extension Importers {
                     type: e.type, issuer: e.issuer, acct: e.name, secretB32: e.info.secret,
                     algo: e.info.algo, digits: e.info.digits, period: e.info.period, counter: e.info.counter)
             } catch {
-                throw entryError("aegis entry \(quoteBounded(e.name)): ", error)
+                throw entryError("aegis entry \(GoText.quoteValue(e.name)): ", error)
             }
             a.note = TextClean.note(e.note)
             var names: [String] = []

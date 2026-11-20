@@ -18,6 +18,19 @@ func TestQuoteValue(t *testing.T) {
 		{strings.Repeat("\xff", 20), `"` + strings.Repeat(`\xff`, 16) + `"… (20 bytes)`},
 		{"a\"b\\c\n", strconv.Quote("a\"b\\c\n")},
 		{"\xef\xbf\xbd\xed\xa0\x80", "\"\ufffd\\xed\\xa0\\x80\""},
+		{strings.Repeat("\x1b", 20), `"` + strings.Repeat(`\x1b`, 16) + `"… (20 bytes)`},
+	} {
+		if got := QuoteValue(c.in); got != c.want {
+			t.Errorf("QuoteValue(%q) = %s, want %s", c.in, got, c.want)
+		}
+	}
+}
+
+func TestQuoteValueCutCountsEachInvalidByte(t *testing.T) {
+	for _, c := range []struct{ in, want string }{
+		{strings.Repeat("a", 13) + "\x80\x80\x80\x80zzzz", `"aaaaaaaaaaaaa\x80\x80\x80"… (21 bytes)`},
+		{strings.Repeat("a", 15) + "\xf8\x88\x80\x80\x80", `"aaaaaaaaaaaaaaa\xf8"… (20 bytes)`},
+		{strings.Repeat("a", 13) + "\U0001F600b", `"aaaaaaaaaaaaa"… (18 bytes)`},
 	} {
 		if got := QuoteValue(c.in); got != c.want {
 			t.Errorf("QuoteValue(%q) = %s, want %s", c.in, got, c.want)

@@ -6,6 +6,7 @@ import (
 	"fmt"
 
 	"github.com/ibrahemid/tessera/go/internal/account"
+	"github.com/ibrahemid/tessera/go/internal/otpauth"
 )
 
 type aegisFile struct {
@@ -55,7 +56,7 @@ func parseAegis(data []byte) ([]account.Account, error) {
 		a, err := buildAccount(e.Type, e.Issuer, e.Name, e.Info.Secret,
 			e.Info.Algo, e.Info.Digits, e.Info.Period, e.Info.Counter)
 		if err != nil {
-			return nil, fmt.Errorf("aegis entry %s: %w", quoteBounded(e.Name), err)
+			return nil, fmt.Errorf("aegis entry %s: %w", otpauth.QuoteValue(e.Name), err)
 		}
 		a.Note = account.CleanNote(e.Note)
 		names := groupNames(nil, groups, e.Groups)

@@ -5,6 +5,7 @@ import (
 	"fmt"
 
 	"github.com/ibrahemid/tessera/go/internal/account"
+	"github.com/ibrahemid/tessera/go/internal/otpauth"
 )
 
 type andOTPEntry struct {
@@ -29,7 +30,7 @@ func parseAndOTP(data []byte) ([]account.Account, error) {
 		a, err := buildAccount(e.Type, e.Issuer, e.Label, e.Secret,
 			e.Algorithm, e.Digits, e.Period, e.Counter)
 		if err != nil {
-			return nil, fmt.Errorf("andotp entry %s: %w", quoteBounded(e.Issuer), err)
+			return nil, fmt.Errorf("andotp entry %s: %w", otpauth.QuoteValue(e.Issuer), err)
 		}
 		a.Tags = cleanTags(rawStrings(e.Tags))
 		out = append(out, a)

@@ -131,7 +131,7 @@ extension Importers {
                             let parsed: Account?
                             do { parsed = try parseOTPValue(totp, item.title, username) }
                             catch {
-                                throw entryError("1password item \(quoteBounded(item.title)): ", error)
+                                throw entryError("1password item \(GoText.quoteValue(item.title)): ", error)
                             }
                             guard var a = parsed else { continue }
                             a.note = TextClean.note(item.notesPlain)

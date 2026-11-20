@@ -5,22 +5,6 @@ import (
 	"testing"
 )
 
-func TestQuoteBounded(t *testing.T) {
-	cases := []struct{ in, want string }{
-		{"", `""`},
-		{"abcdefghijklmnop", `"abcdefghijklmnop"`},
-		{"abcdefghijklmnopq", `"abcdefghijklmnop"… (17 bytes)`},
-		{"aaaaaaaaaaaaaaa€", `"aaaaaaaaaaaaaaa"… (18 bytes)`},
-		{"aaaaaaaaaaaaa😀b", `"aaaaaaaaaaaaa"… (18 bytes)`},
-		{strings.Repeat("\x1b", 20), `"` + strings.Repeat(`\x1b`, 16) + `"… (20 bytes)`},
-	}
-	for _, c := range cases {
-		if got := quoteBounded(c.in); got != c.want {
-			t.Errorf("quoteBounded(%q) = %s, want %s", c.in, got, c.want)
-		}
-	}
-}
-
 const quoteLong = "XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX"
 
 func TestImporterErrorsBoundQuotedValues(t *testing.T) {
@@ -42,6 +26,25 @@ func TestImporterErrorsBoundQuotedValues(t *testing.T) {
 		_, _, ok, err := Parse([]byte(c.input))
 		if !ok || err == nil || err.Error() != c.want {
 			t.Errorf("%s: ok=%v err=%v\nwant %s", c.input, ok, err, c.want)
+		}
+	}
+}
+
+func TestImporterErrorsQuoteJSONDecodedText(t *testing.T) {
+	cases := []struct{ input, want string }{
+		{
+			`[{"secret":"JBSWY3DPEHPK3PXP","issuer":"i","label":"a","type":"aaaaaaaaaaaaa\udc00zzzz"}]`,
+			"andotp entry \"i\": unsupported account type \"aaaaaaaaaaaaa\ufffd\"… (20 bytes)",
+		},
+		{
+			"[{\"secret\":\"JBSWY3DPEHPK3PXP\",\"issuer\":\"aaaaaaaaaaaaa\x80\x80\x80\x80zzzz\",\"label\":\"a\",\"type\":\"x\"}]",
+			"andotp entry \"aaaaaaaaaaaaa\ufffd\"… (29 bytes): unsupported account type \"x\"",
+		},
+	}
+	for _, c := range cases {
+		_, _, ok, err := Parse([]byte(c.input))
+		if !ok || err == nil || err.Error() != c.want {
+			t.Errorf("%q: ok=%v err=%v\nwant %s", c.input, ok, err, c.want)
 		}
 	}
 }
