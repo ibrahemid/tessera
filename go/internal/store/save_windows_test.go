@@ -39,7 +39,7 @@ func TestSaveSetsAProtectedPrivateDACL(t *testing.T) {
 }
 
 func TestCreateTempSetsTheDACLBeforeAnyWrite(t *testing.T) {
-	f, err := createTemp(t.TempDir())
+	f, err := createTemp(t.TempDir(), vaultTempPrefix)
 	if err != nil {
 		t.Fatal(err)
 	}

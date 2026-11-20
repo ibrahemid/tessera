@@ -246,7 +246,7 @@ func Save(path string, env *vault.Envelope) error {
 	if err := backupCurrent(path); err != nil {
 		return err
 	}
-	return writeAtomic(path, data, true)
+	return writeAtomic(path, data, true, vaultTempPrefix)
 }
 
 func backupCurrent(path string) error {
@@ -261,7 +261,7 @@ func backupCurrent(path string) error {
 	if _, err := vault.Unmarshal(data); err != nil {
 		return nil
 	}
-	if err := writeAtomic(BackupPath(path), data, true); err != nil {
+	if err := writeAtomic(BackupPath(path), data, true, vaultTempPrefix); err != nil {
 		return fmt.Errorf("store: write backup: %w", err)
 	}
 	return nil
@@ -297,12 +297,34 @@ func MkdirPrivate(dir string) error {
 // unless replace is true. A symlink at path is never followed: it is replaced
 // by the new file when replace is true.
 func WriteSecretFile(path string, data []byte, replace bool) error {
-	return writeAtomic(path, data, replace)
+	return writeAtomic(path, data, replace, vaultTempPrefix)
 }
 
-func writeAtomic(path string, data []byte, replace bool) error {
+const (
+	vaultTempPrefix  = ".tess-"
+	backupTempPrefix = ".tessera-backup-"
+)
+
+// DirSyncError reports a file that was written and renamed into place while
+// its folder could not be flushed.
+type DirSyncError struct {
+	Dir string
+	Err error
+}
+
+func (e *DirSyncError) Error() string {
+	return fmt.Sprintf("store: flush %s: %v", e.Dir, e.Err)
+}
+
+func (e *DirSyncError) Unwrap() error { return e.Err }
+
+func writeAtomic(path string, data []byte, replace bool, prefix string) error {
+	return writeAtomicFlush(path, data, replace, prefix, syncDir)
+}
+
+func writeAtomicFlush(path string, data []byte, replace bool, prefix string, flushDir func(string) error) error {
 	dir := filepath.Dir(path)
-	tmp, err := createTemp(dir)
+	tmp, err := createTemp(dir, prefix)
 	if err != nil {
 		return fmt.Errorf("store: temp file in %s: %w", dir, err)
 	}
@@ -331,8 +353,8 @@ func writeAtomic(path string, data []byte, replace bool) error {
 		}
 		return fmt.Errorf("store: rename into %s: %w", path, err)
 	}
-	if err := syncDir(dir); err != nil {
-		return fmt.Errorf("store: flush %s: %w", dir, err)
+	if err := flushDir(dir); err != nil {
+		return &DirSyncError{Dir: dir, Err: err}
 	}
 	return nil
 }

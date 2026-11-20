@@ -32,6 +32,7 @@ type vaultStatus struct {
 	BackupDir      string       `json:"backup_dir,omitempty"`
 	BackupDirError string       `json:"backup_dir_error,omitempty"`
 	NewestBackup   string       `json:"newest_backup,omitempty"`
+	OldKeyBackups  int          `json:"old_key_backups,omitempty"`
 	RememberedIn   []string     `json:"remembered_in"`
 	LockedIn       []string     `json:"locked_in"`
 
@@ -70,6 +71,9 @@ func readVaultStatus(path string) *vaultStatus {
 	}
 	if store.HasBackup(path) {
 		st.Previous = store.BackupPath(path)
+	}
+	if rec, _ := store.LoadBackupRecord(path); len(rec.Undecided) > 0 {
+		st.OldKeyBackups = rec.UndecidedFiles
 	}
 	st.BackupDir = os.Getenv(backupDirEnv)
 	if st.BackupDir == "" {
@@ -135,6 +139,17 @@ func (st *vaultStatus) lines() []string {
 		lines = append(lines, "Backups:  "+st.BackupDir+", none yet")
 	case st.Exists:
 		lines = append(lines, "Backups:  off; set $"+backupDirEnv+" to a folder to keep a daily copy")
+	}
+	if st.OldKeyBackups > 0 {
+		where := ""
+		if st.BackupDir != "" {
+			where = " in " + st.BackupDir
+		}
+		count := "1 backup"
+		if st.OldKeyBackups > 1 {
+			count = fmt.Sprintf("%d backups", st.OldKeyBackups)
+		}
+		lines = append(lines, "Old key:  "+count+where+" (tess vault backup --delete-old-key or --keep-old-key)")
 	}
 	for i := range lines {
 		lines[i] = ui.Sanitize(lines[i])

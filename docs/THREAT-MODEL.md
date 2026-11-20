@@ -31,9 +31,12 @@ written under:
 
 - `<vault>.bak`, the vault as it was before the last write
   (`spec/vault-format.md` § Writing the vault).
-- Daily files in `$TESSERA_BACKUP_DIR`, with every wrap except passphrase wraps
-  removed (`spec/vault-format.md` § Automatic backups;
-  `go/internal/store/backup.go`).
+- Daily files in `$TESSERA_BACKUP_DIR`, keeping only passphrase wraps; the app
+  also leaves out its app key wrap. Each surface keeps a wrap record per vault,
+  outside the vault (`$XDG_STATE_HOME/tessera/backups/` for `tess`, the app's
+  preferences for the app), and deletes a backup only from what it recorded
+  itself, a key test it ran with the vault key, or the person's choice
+  (`spec/vault-format.md` § Automatic backups; `go/internal/store/backup.go`).
 - `tess export --file`, the envelope as it is on disk with all its wraps
   (`go/cmd/tess/cmd_export.go`).
 
@@ -71,7 +74,7 @@ written under:
 | Format | KDF cost checked before any derivation (at most 1 GiB, `m * t` at most about ten times the default); at most 4 passphrase wraps tried per unlock | `spec/vault-format.md` § Passphrase wrap; `go/internal/vault/vault.go` `maxPassphraseAttempts` |
 | Format | Strict envelope parsing: exact-case keys, duplicate keys rejected, canonical base64, 24-byte nonces, 1 to 16 wraps, at most 64 nesting levels | `spec/vault-format.md` § Envelope strictness, § Failure modes |
 | Format | A wrong passphrase and a wrap whose ciphertext or tag is damaged give the same error; a wrap that fails the structure checks is reported as a corrupt vault | `go/internal/vault/vault.go` `ErrWrongPassphrase`, `passphraseCheck` |
-| Format | `tess vault passwd` and `tess vault rekey` rotate the DEK and leave one passphrase wrap, removing every other wrap, then delete `<vault>.bak` and older automatic backups | `spec/vault-format.md` § DEK rotation, § Writing the vault, § Automatic backups; `go/internal/vault/rotate.go`; `go/cmd/tess/vault_write.go` |
+| Format | `tess vault passwd` and `tess vault rekey` rotate the DEK and leave one passphrase wrap, removing every other wrap, then delete `<vault>.bak` and the automatic backups that carry a passphrase wrap the rotation removed or one the rotating surface had replaced earlier under the old key; backups waiting for the person's choice stay | `spec/vault-format.md` § DEK rotation, § Writing the vault, § Automatic backups; `go/internal/vault/rotate.go`; `go/cmd/tess/vault_write.go` |
 | Passphrase | A new passphrase is valid UTF-8 and at least 8 bytes, and the prompt asks for it twice; `passwd` takes it only from `$TESSERA_NEW_PASSPHRASE` or the prompt | `go/cmd/tess/common.go`; `go/internal/vault/vault.go` |
 | Files | Vault, `.bak`, backup and temporary files are mode 0600, and a vault directory that `tess` creates is 0700 (an existing directory keeps its mode); a write goes to an exclusive temporary file, flushed (`F_FULLFSYNC` on macOS), renamed over the vault, then the directory is flushed | `spec/vault-format.md` § Writing the vault; `go/internal/store/save_nonwindows.go`, `save_unix.go` |
 | Files | Windows: a protected DACL that grants access to the user and SYSTEM only; temporary files created exclusively | `go/internal/store/save_windows.go` |

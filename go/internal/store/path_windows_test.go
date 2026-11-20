@@ -54,3 +54,41 @@ func TestWindowsDefaultPath(t *testing.T) {
 		})
 	}
 }
+
+func TestWindowsStateDir(t *testing.T) {
+	const (
+		known  = `C:\Users\someone\AppData\Local`
+		envApp = `D:\Local`
+	)
+	errNoFolder := errors.New("known folder unavailable")
+	cases := []struct {
+		name        string
+		env         map[string]string
+		knownFolder string
+		knownErr    error
+		want        string
+		wantErr     bool
+	}{
+		{name: "absolute XDG", env: map[string]string{"XDG_STATE_HOME": `E:\xdg`}, knownFolder: known, want: `E:\xdg\tessera`},
+		{name: "relative XDG is ignored", env: map[string]string{"XDG_STATE_HOME": `rel\xdg`}, knownFolder: known, want: known + `\Tessera\state`},
+		{name: "known folder", knownFolder: known, want: known + `\Tessera\state`},
+		{name: "known folder fails", env: map[string]string{"LOCALAPPDATA": envApp}, knownErr: errNoFolder, want: envApp + `\Tessera\state`},
+		{name: "known folder fails without LOCALAPPDATA", knownErr: errNoFolder, wantErr: true},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			getenv := func(k string) string { return c.env[k] }
+			knownFolder := func() (string, error) { return c.knownFolder, c.knownErr }
+			got, err := windowsStateDir(getenv, knownFolder)
+			if c.wantErr {
+				if err == nil || !errors.Is(err, errNoFolder) || !strings.Contains(err.Error(), "XDG_STATE_HOME") {
+					t.Fatalf("windowsStateDir = %q, %v; want an error wrapping the folder error and naming XDG_STATE_HOME", got, err)
+				}
+				return
+			}
+			if err != nil || got != c.want {
+				t.Errorf("windowsStateDir = %q, %v; want %q", got, err, c.want)
+			}
+		})
+	}
+}

@@ -389,7 +389,7 @@ func (s *session) reload(seen []byte) error {
 func (s *session) migrate() {
 	if account.AssignHandles(s.accounts) || s.env.NeedsPersist() {
 		if err := s.env.UpdateAccountsWithDEK(s.dek, s.accounts); err == nil {
-			_, _ = saveVault(warnOut, s.notifier(), s.path, s.env, false)
+			_, _ = saveVault(warnOut, s.notifier(), s.path, s.env, writeInfo{Kind: writeUpgrade})
 		}
 	}
 }
@@ -478,7 +478,7 @@ func (s *session) save() error {
 	if err := s.env.UpdateAccountsWithDEK(s.dek, s.accounts); err != nil {
 		return err
 	}
-	_, err := saveVault(warnOut, s.notifier(), s.path, s.env, false)
+	_, err := saveVault(warnOut, s.notifier(), s.path, s.env, writeInfo{Kind: writeEdit, DEK: s.dek})
 	return err
 }
 

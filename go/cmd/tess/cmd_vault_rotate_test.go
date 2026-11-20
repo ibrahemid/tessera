@@ -5,6 +5,8 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -215,11 +217,13 @@ func TestVaultRekeyKeepsOnlyTodaysBackup(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv(backupDirEnv, dir)
 	stubClock(t, time.Date(2026, 3, 5, 12, 0, 0, 0, time.UTC))
-	for _, name := range []string{"tessera-backup-20260301.json", "tessera-backup-20260302.json", "notes.txt", "tessera-backup-20260303.json.old"} {
-		if err := os.WriteFile(filepath.Join(dir, name), []byte("{}"), 0o600); err != nil {
-			t.Fatal(err)
-		}
+	for _, name := range []string{"tessera-backup-20260301.json", "tessera-backup-20260302.json", "tessera-backup-20260303.json.old"} {
+		copyVault(t, path, dir, name)
 	}
+	if err := os.WriteFile(filepath.Join(dir, "notes.txt"), []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sealAt(t, filepath.Join(dir, "tessera-backup-20260304.json"), "testpass123", nil)
 
 	stdout, stderr, err := runRootStreams(t, "vault", "rekey")
 	if err != nil {
@@ -233,7 +237,7 @@ func TestVaultRekeyKeepsOnlyTodaysBackup(t *testing.T) {
 	for _, e := range entries {
 		names = append(names, e.Name())
 	}
-	want := []string{"notes.txt", "tessera-backup-20260303.json.old", "tessera-backup-20260305.json"}
+	want := []string{"notes.txt", "tessera-backup-20260303.json.old", "tessera-backup-20260304.json", "tessera-backup-20260305.json"}
 	if !slices.Equal(names, want) {
 		t.Errorf("backup folder = %v, want %v", names, want)
 	}
@@ -291,4 +295,274 @@ func TestVaultPasswdNamesTheBakOnAWrongPassphrase(t *testing.T) {
 	if !store.HasBackup(path) {
 		t.Error("a failed passwd must keep the .bak")
 	}
+}
+
+func TestOwnRotationDeletesOldKeyFiles(t *testing.T) {
+	path, dir := withBackups(t)
+	initVault(t)
+	day := dayFile(dir, backupDay1)
+	copyVault(t, path, dir, "tessera-backup-20260301.json")
+	copyVault(t, path, dir, "tessera-backup-20260302.json")
+	foreign := filepath.Join(dir, "tessera-backup-20260304.json")
+	sealAt(t, foreign, "testpass123", nil)
+	notes := filepath.Join(dir, "notes.txt")
+	if err := os.WriteFile(notes, []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	stdout, stderr := changePassphrase(t, "brand-new-pass")
+	if want := "Deleted 2 older backups in " + dir + " that opened with the old key"; !strings.Contains(stdout, want) {
+		t.Errorf("stdout lacks %q:\n%s", want, stdout)
+	}
+	if stderr != "" {
+		t.Errorf("stderr = %q", stderr)
+	}
+	assertFiles(t, dir, day, foreign, notes)
+	if !bytes.Equal(vaultDEK(t, day, "brand-new-pass"), vaultDEK(t, path, "brand-new-pass")) {
+		t.Error("today's backup must hold the new key")
+	}
+}
+
+func TestFirstRotationWithoutRecordDeletesOldKeyFiles(t *testing.T) {
+	path, dir := withBackups(t)
+	t.Setenv(backupDirEnv, "")
+	initVault(t)
+	if _, ok := store.LoadBackupRecord(path); ok {
+		t.Fatal("setup: a vault without backups has a record")
+	}
+	t.Setenv(backupDirEnv, dir)
+	copyVault(t, path, dir, "tessera-backup-20260301.json")
+	copyVault(t, path, dir, "tessera-backup-20260302.json")
+
+	stdout, _ := changePassphrase(t, "brand-new-pass")
+	if want := "Deleted 2 older backups in " + dir + " that opened with the old key"; !strings.Contains(stdout, want) {
+		t.Errorf("stdout lacks %q:\n%s", want, stdout)
+	}
+	assertFiles(t, dir, dayFile(dir, backupDay1))
+}
+
+func TestOwnCostUpgradeDeletesNothing(t *testing.T) {
+	path, dir := withBackups(t)
+	withCheapWraps(func() { initVault(t) })
+	cheap := wrapsOf(t, path)
+	older := copyVault(t, path, dir, "tessera-backup-20260301.json")
+	old := copyVault(t, path, dir, "tessera-backup-20260302.json")
+
+	if _, err := runRoot(t, "list"); err != nil {
+		t.Fatalf("list: %v", err)
+	}
+	if slices.Equal(wrapsOf(t, path), cheap) {
+		t.Fatal("setup: list did not upgrade the wrap")
+	}
+	if got := addAccount(t, "Alpha"); got != "" {
+		t.Errorf("warnings: %q", got)
+	}
+	assertFiles(t, dir, older, old, dayFile(dir, backupDay1))
+	if rec := backupRecord(t, path); !slices.Equal(rec.Superseded, cheap) || len(rec.Retired) != 0 || len(rec.Undecided) != 0 {
+		t.Errorf("record = %+v, want the cheap wrap superseded", rec)
+	}
+}
+
+// withSecondWrapOnly sets up a vault whose second passphrase was removed by
+// hand after a backup carried both, and a backup that carries only the second
+// one. It returns the vault path, the backup folder and that backup.
+func withSecondWrapOnly(t *testing.T) (string, string, string) {
+	t.Helper()
+	path, dir := withBackups(t)
+	initVault(t)
+	addPassphraseWrap(t, path, "second-pass")
+	if got := addAccount(t, "Alpha"); got != "" {
+		t.Fatalf("warnings: %q", got)
+	}
+	secondOnly := copyVault(t, path, dir, "tessera-backup-20260301.json")
+	dropWrap(t, secondOnly, 0)
+	dropWrap(t, path, 1)
+	return path, dir, secondOnly
+}
+
+func TestOwnRotationDeletesSupersededOnlyFiles(t *testing.T) {
+	path, dir, secondOnly := withSecondWrapOnly(t)
+	if got := addAccount(t, "Beta"); got != "" {
+		t.Fatalf("warnings: %q", got)
+	}
+	if rec := backupRecord(t, path); len(rec.Superseded) != 1 {
+		t.Fatalf("setup: superseded = %v", rec.Superseded)
+	}
+
+	stdout, _ := changePassphrase(t, "brand-new-pass")
+	if want := "Deleted 1 older backup in " + dir + " that opened with the old key"; !strings.Contains(stdout, want) {
+		t.Errorf("stdout lacks %q:\n%s", want, stdout)
+	}
+	if _, err := os.Stat(secondOnly); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the backup under the superseded passphrase is still there: %v", err)
+	}
+	assertFiles(t, dir, dayFile(dir, backupDay1))
+}
+
+func TestOwnRotationKeepsUndecidedFiles(t *testing.T) {
+	_, dir, waiting, _ := withUndecidedBackups(t, "tessera-backup-20260301.json", "tessera-backup-20260302.json")
+
+	stdout, stderr := changePassphrase(t, "brand-new-pass")
+	if strings.Contains(stdout, "Deleted") || stderr != "" {
+		t.Errorf("stdout = %q, stderr = %q", stdout, stderr)
+	}
+	assertFiles(t, dir, append(waiting, dayFile(dir, backupDay2))...)
+	if got := statusOldKeyBackups(t); got != 3 {
+		t.Errorf("status --json old_key_backups = %d, want 3", got)
+	}
+}
+
+func TestRotationTestRetiresUnverifiedThatOpen(t *testing.T) {
+	path, dir, secondOnly := withSecondWrapOnly(t)
+
+	stdout, stderr := changePassphrase(t, "brand-new-pass")
+	if want := "Deleted 1 older backup in " + dir + " that opened with the old key"; !strings.Contains(stdout, want) {
+		t.Errorf("stdout lacks %q:\n%s", want, stdout)
+	}
+	if stderr != "" {
+		t.Errorf("stderr = %q", stderr)
+	}
+	if _, err := os.Stat(secondOnly); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("a backup the old key opens is still there: %v", err)
+	}
+	if rec := backupRecord(t, path); len(rec.Undecided) != 0 || len(rec.Unverified) != 0 {
+		t.Errorf("record = %+v", rec)
+	}
+}
+
+func TestRotationTestDiffersKeepsFiles(t *testing.T) {
+	path, dir := withBackups(t)
+	initVault(t)
+	first := wrapsOf(t, path)
+	waiting := []string{
+		dayFile(dir, backupDay1),
+		copyVault(t, path, dir, "tessera-backup-20260301.json"),
+		copyVault(t, path, dir, "tessera-backup-20260302.json"),
+	}
+	putAnotherVault(t, path)
+	stubClock(t, backupDay2)
+
+	stdout, stderr := changePassphrase(t, "brand-new-pass")
+	if strings.Contains(stdout, "Deleted") {
+		t.Errorf("stdout = %q", stdout)
+	}
+	if want := undecidedWarning(3, dir, path); stderr != want {
+		t.Errorf("stderr = %q, want %q", stderr, want)
+	}
+	assertFiles(t, dir, append(waiting, dayFile(dir, backupDay2))...)
+	if rec := backupRecord(t, path); !slices.Equal(rec.Undecided, first) {
+		t.Errorf("undecided = %v, want %v", rec.Undecided, first)
+	}
+}
+
+func TestRotationTestUnreadableFolderMakesUndecided(t *testing.T) {
+	path, dir := withBackups(t)
+	initVault(t)
+	waiting := []string{
+		dayFile(dir, backupDay1),
+		copyVault(t, path, dir, "tessera-backup-20260301.json"),
+		copyVault(t, path, dir, "tessera-backup-20260302.json"),
+	}
+	putAnotherVault(t, path)
+	stubClock(t, backupDay2)
+	t.Setenv(backupDirEnv, "")
+	changePassphrase(t, "brand-new-pass")
+	t.Setenv(backupDirEnv, dir)
+
+	if got, want := addAccount(t, "Alpha"), undecidedWarning(3, dir, path); got != want {
+		t.Errorf("warnings = %q, want %q", got, want)
+	}
+	assertFiles(t, dir, append(waiting, dayFile(dir, backupDay2))...)
+}
+
+func TestFailedRotationWritesNoRecord(t *testing.T) {
+	_, dir := withBackups(t)
+	initVault(t)
+	copyVault(t, filepath.Join(dir, store.BackupName(backupDay1)), dir, "tessera-backup-20260301.json")
+	state := os.Getenv("XDG_STATE_HOME")
+	records, backups := treeState(t, state), treeState(t, dir)
+	t.Setenv("TESSERA_PASSPHRASE", "wrong-passphrase")
+	t.Setenv("TESSERA_NEW_PASSPHRASE", "brand-new-pass")
+
+	if _, _, err := runRootStreams(t, "vault", "passwd"); !errors.Is(err, vault.ErrWrongPassphrase) {
+		t.Fatalf("err = %v", err)
+	}
+	if got := treeState(t, state); !maps.Equal(got, records) {
+		t.Errorf("a failed rotation changed the state folder:\n got %v\nwant %v", got, records)
+	}
+	if got := treeState(t, dir); !maps.Equal(got, backups) {
+		t.Errorf("a failed rotation changed the backup folder:\n got %v\nwant %v", got, backups)
+	}
+}
+
+func TestKeyTestSkippedAfterOwnRotation(t *testing.T) {
+	path, dir := withBackups(t)
+	initVault(t)
+	other := filepath.Join(dir, "tessera-backup-20260301.json")
+	sealAt(t, other, "testpass123", nil)
+	foreign := wrapsOf(t, other)
+	if _, err := store.UpdateBackupRecord(path, true, func(r *store.BackupRecord) {
+		r.Unverified = slices.Clone(foreign)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	env, err := store.Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	accts, err := env.Open("testpass123")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dek, _, err := env.Rotate("testpass123", accts)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var warnings bytes.Buffer
+	if _, err := saveVault(&warnings, func(string) {}, path, env, writeInfo{Kind: writeRotate, DEK: dek}); err != nil {
+		t.Fatal(err)
+	}
+	if warnings.Len() != 0 {
+		t.Errorf("warnings: %s", warnings.String())
+	}
+	rec := backupRecord(t, path)
+	if !slices.Equal(rec.Unverified, foreign) || len(rec.Undecided) != 0 {
+		t.Errorf("record = %+v, want the wrap still unverified and nothing undecided", rec)
+	}
+	assertFiles(t, dir, dayFile(dir, backupDay1), other)
+}
+
+func TestRotationWithBackupsOffCleanedWhenSet(t *testing.T) {
+	path, dir := withBackups(t)
+	initVault(t)
+	copyVault(t, path, dir, "tessera-backup-20260301.json")
+	copyVault(t, path, dir, "tessera-backup-20260302.json")
+	t.Setenv(backupDirEnv, "")
+	rekeyVault(t)
+	t.Setenv(backupDirEnv, dir)
+	stubClock(t, backupDay2)
+
+	if got := addAccount(t, "Alpha"); got != "" {
+		t.Errorf("warnings: %q", got)
+	}
+	assertFiles(t, dir, dayFile(dir, backupDay2))
+	if backupRecord(t, path).CleanupOwed {
+		t.Error("the cleanup is still owed after it deleted every old-key file")
+	}
+}
+
+func TestRotationCountsCleanupDeletions(t *testing.T) {
+	path, dir := withBackups(t)
+	initVault(t)
+	for day := 1; day <= 31; day++ {
+		copyVault(t, path, dir, fmt.Sprintf("tessera-backup-202501%02d.json", day))
+	}
+	copyVault(t, path, dir, "tessera-backup-20250201.json")
+
+	stdout, _ := rekeyVault(t)
+	if want := "Deleted 32 older backups in " + dir + " that opened with the old key"; !strings.Contains(stdout, want) {
+		t.Errorf("stdout lacks %q:\n%s", want, stdout)
+	}
+	assertFiles(t, dir, dayFile(dir, backupDay1))
 }

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -188,5 +189,17 @@ func TestVaultStatusJSONForAMissingVault(t *testing.T) {
 		if list, ok := got[key].([]any); !ok || len(list) != 0 {
 			t.Errorf("%s = %v, want an empty list", key, got[key])
 		}
+	}
+}
+
+func TestStatusShowsOldKeyBackups(t *testing.T) {
+	_, dir, _, _ := withUndecidedBackups(t)
+
+	want := "Old key:  1 backup in " + dir + " (tess vault backup --delete-old-key or --keep-old-key)"
+	if lines := statusLines(t); !slices.Contains(lines, want) {
+		t.Errorf("status lacks %q:\n%s", want, strings.Join(lines, "\n"))
+	}
+	if got := statusOldKeyBackups(t); got != 1 {
+		t.Errorf("status --json old_key_backups = %d, want 1", got)
 	}
 }

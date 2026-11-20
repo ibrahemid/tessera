@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
@@ -355,5 +356,33 @@ func TestVaultLoadRefusesAnOversizedFile(t *testing.T) {
 	}
 	if !strings.Contains(stderr, "larger than 64 MiB") {
 		t.Errorf("stderr = %q", stderr)
+	}
+}
+
+func TestRestoreRebaselinesRecord(t *testing.T) {
+	path, dir := withBackups(t)
+	initVault(t)
+	first := dayFile(dir, backupDay1)
+	before := fileBytes(t, first)
+	src := filepath.Join(t.TempDir(), "other.json")
+	sealAt(t, src, "testpass123", []account.Account{totp("a", "ACME", "x", 1)})
+	stubClock(t, backupDay2)
+
+	if _, stderr, err := runRootStreams(t, "vault", "restore", src, "--yes"); err != nil || stderr != "" {
+		t.Fatalf("restore: %v\n%s", err, stderr)
+	}
+	rec := backupRecord(t, path)
+	if len(rec.Superseded) != 0 || len(rec.Unverified) != 0 || len(rec.Undecided) != 0 || len(rec.Retired) != 0 {
+		t.Errorf("record = %+v, want only the restored vault's wraps", rec)
+	}
+	if want := wrapsOf(t, path); !slices.Equal(rec.BackedUp, want) {
+		t.Errorf("backed_up = %v, want %v", rec.BackedUp, want)
+	}
+	if got := addAccount(t, "Alpha"); got != "" {
+		t.Errorf("a write after the restore warned: %q", got)
+	}
+	assertFiles(t, dir, first, dayFile(dir, backupDay2))
+	if !bytes.Equal(fileBytes(t, first), before) {
+		t.Error("the backup of the replaced vault was changed")
 	}
 }

@@ -163,12 +163,13 @@ The view locks after 15 minutes without a key press (`--lock-after`, or `$TESSER
 | `TESSERA_PASSPHRASE` | Vault passphrase, so tess does not prompt |
 | `TESSERA_NEW_PASSPHRASE` | New passphrase for `tess vault passwd` |
 | `TESSERA_MERGE_PASSPHRASE` | Passphrase of the source vault for `tess merge` |
-| `TESSERA_BACKUP_DIR` | Absolute path of a folder for a daily backup after every vault change; the 30 newest are kept |
+| `TESSERA_BACKUP_DIR` | Absolute path of a folder for a daily backup after every command that changes the vault; the 30 newest are kept, and only this vault's older backups are deleted |
 | `TESSERA_CLIP_CLEAR` | Seconds before a copied code is cleared; `0` keeps it |
 | `TESSERA_WATCH_LOCK` | Idle time before `tess watch` locks, such as `5m`; `0` never locks |
 | `TESSERA_SECRET_BACKEND` | Secret store for `tess vault remember`: `keychain`, `secret-service`, `kernel-keyring` or `credential-manager` |
 | `TESSERA_CLIPBOARD` | Clipboard on Linux and other Unix systems: `wayland`, `x11` or `osc52` |
 | `XDG_DATA_HOME` | Base folder of the default vault path (below) |
+| `XDG_STATE_HOME` | Folder for tess state; backup records go in `tessera/backups` (default `~/.local/state`) |
 | `NO_COLOR` | Turns off colored output |
 
 tess removes the three passphrase variables from the environment of any program it starts. A new passphrase must be valid UTF-8.

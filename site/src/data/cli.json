@@ -122,7 +122,7 @@
       "subcommands": [
         {
           "name": "backup",
-          "help": "Write the vault to tessera-backup-YYYYMMDD.json, named by the UTC date, in\n$TESSERA_BACKUP_DIR or the folder given with --to. A backup written earlier the\nsame day is replaced. The file keeps only the passphrase unlock and opens with\nthe vault passphrase. The folder keeps the 30 newest backup files; older ones\nare deleted, and no other file in it is touched.\n\nWith $TESSERA_BACKUP_DIR set, every change to the vault writes this file too.\n\nUsage:\n  tess vault backup [flags]\n\nFlags:\n  -h, --help[=true|false]   help for backup\n      --to string           write to this folder instead of $TESSERA_BACKUP_DIR\n\nGlobal Flags:\n      --vault string   vault file path (default $TESSERA_VAULT or ~/.local/share/tessera/vault.json)\n"
+          "help": "Write the vault to tessera-backup-YYYYMMDD.json, named by the UTC date, in\n$TESSERA_BACKUP_DIR or the folder given with --to. A file of that name is\nreplaced only when it is a backup of this vault; any other file there stops the\nwrite. The file keeps only the passphrase unlock and opens with the vault\npassphrase. The folder keeps the 30 newest backup files; older backups of this\nvault are deleted, and no other file in it is changed.\n\nBackups that open with a key this vault does not use are kept until you choose:\n--delete-old-key deletes them, --keep-old-key keeps them.\n\nWith $TESSERA_BACKUP_DIR set, every change to the vault writes this file too.\n\nUsage:\n  tess vault backup [flags]\n\nFlags:\n      --delete-old-key[=true|false]   delete the backups in $TESSERA_BACKUP_DIR that open with a key this vault does not use\n  -h, --help[=true|false]             help for backup\n      --keep-old-key[=true|false]     keep those backups and stop warning about them\n      --to string                     write to this folder instead of $TESSERA_BACKUP_DIR\n\nGlobal Flags:\n      --vault string   vault file path (default $TESSERA_VAULT or ~/.local/share/tessera/vault.json)\n"
         },
         {
           "name": "forget",
@@ -134,11 +134,11 @@
         },
         {
           "name": "passwd",
-          "help": "Change the vault passphrase. The current passphrase is read from\n$TESSERA_PASSPHRASE or prompted for; the replacement is read from\n$TESSERA_NEW_PASSPHRASE or entered twice on a terminal.\n\nThe vault key changes, so <vault>.bak and the files in $TESSERA_BACKUP_DIR,\nwhich open with the old key, are deleted and today's backup is written under the\nnew one. An unlock method tess cannot re-create, such as the Touch ID unlock of\nthe Tessera app, is removed; the app adds it back the next time it is unlocked\nwith the passphrase.\n\nA passphrase remembered in a system secret store is replaced with the new one.\nThe kernel keyring entry is removed instead; run \"tess vault remember\" to store\nthe new passphrase there.\n\nUsage:\n  tess vault passwd [flags]\n\nFlags:\n  -h, --help[=true|false]   help for passwd\n\nGlobal Flags:\n      --vault string   vault file path (default $TESSERA_VAULT or ~/.local/share/tessera/vault.json)\n"
+          "help": "Change the vault passphrase. The current passphrase is read from\n$TESSERA_PASSPHRASE or prompted for; the replacement is read from\n$TESSERA_NEW_PASSPHRASE or entered twice on a terminal.\n\nThe vault key changes, so <vault>.bak and this vault's backups in\n$TESSERA_BACKUP_DIR that open with the old key are deleted, except those waiting\nfor tess vault backup --delete-old-key or --keep-old-key, and today's backup is\nwritten under the new key. An unlock method tess cannot re-create, such as the\nTouch ID unlock of the Tessera app, is removed; the app adds it back the next\ntime it is unlocked with the passphrase.\n\nA passphrase remembered in a system secret store is replaced with the new one.\nThe kernel keyring entry is removed instead; run \"tess vault remember\" to store\nthe new passphrase there.\n\nUsage:\n  tess vault passwd [flags]\n\nFlags:\n  -h, --help[=true|false]   help for passwd\n\nGlobal Flags:\n      --vault string   vault file path (default $TESSERA_VAULT or ~/.local/share/tessera/vault.json)\n"
         },
         {
           "name": "rekey",
-          "help": "Replace the key that encrypts the vault and keep the passphrase. The\npassphrase is read from $TESSERA_PASSPHRASE or prompted for.\n\nThe vault key changes, so <vault>.bak and the files in $TESSERA_BACKUP_DIR,\nwhich open with the old key, are deleted and today's backup is written under the\nnew one. An unlock method tess cannot re-create, such as the Touch ID unlock of\nthe Tessera app, is removed; the app adds it back the next time it is unlocked\nwith the passphrase.\n\nUsage:\n  tess vault rekey [flags]\n\nFlags:\n  -h, --help[=true|false]   help for rekey\n\nGlobal Flags:\n      --vault string   vault file path (default $TESSERA_VAULT or ~/.local/share/tessera/vault.json)\n"
+          "help": "Replace the key that encrypts the vault and keep the passphrase. The\npassphrase is read from $TESSERA_PASSPHRASE or prompted for.\n\nThe vault key changes, so <vault>.bak and this vault's backups in\n$TESSERA_BACKUP_DIR that open with the old key are deleted, except those waiting\nfor tess vault backup --delete-old-key or --keep-old-key, and today's backup is\nwritten under the new key. An unlock method tess cannot re-create, such as the\nTouch ID unlock of the Tessera app, is removed; the app adds it back the next\ntime it is unlocked with the passphrase.\n\nUsage:\n  tess vault rekey [flags]\n\nFlags:\n  -h, --help[=true|false]   help for rekey\n\nGlobal Flags:\n      --vault string   vault file path (default $TESSERA_VAULT or ~/.local/share/tessera/vault.json)\n"
         },
         {
           "name": "remember",
@@ -201,7 +201,7 @@
       },
       {
         "name": "TESSERA_BACKUP_DIR",
-        "effect": "Absolute path of a folder for a daily backup after every vault change; the 30 newest are kept"
+        "effect": "Absolute path of a folder for a daily backup after every command that changes the vault; the 30 newest are kept, and only this vault's older backups are deleted"
       },
       {
         "name": "TESSERA_CLIP_CLEAR",
@@ -222,6 +222,10 @@
       {
         "name": "XDG_DATA_HOME",
         "effect": "Base folder of the default vault path (below)"
+      },
+      {
+        "name": "XDG_STATE_HOME",
+        "effect": "Folder for tess state; backup records go in `tessera/backups` (default `~/.local/state`)"
       },
       {
         "name": "NO_COLOR",

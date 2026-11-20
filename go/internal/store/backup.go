@@ -3,6 +3,7 @@ package store
 import (
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -20,6 +21,11 @@ const BackupRetention = 30
 const backupDateLayout = "20060102"
 
 var backupNamePattern = regexp.MustCompile(`^tessera-backup-[0-9]{8}\.json$`)
+
+var (
+	readBackupFile = readBackupEnvelope
+	syncBackupDir  = syncDir
+)
 
 // ErrBackupNeedsPassphrase reports a vault with no passphrase wrap, which is
 // never written to a backup folder.
@@ -72,11 +78,122 @@ func (e *BackupPruneError) Error() string {
 
 func (e *BackupPruneError) Unwrap() error { return e.Err }
 
-// BackupResult describes a written backup file and the older ones deleted
-// after it.
+// DayFileReason says why a backup pass did not replace the file at the day
+// file name.
+type DayFileReason int
+
+const (
+	DayFileIsVault DayFileReason = iota + 1
+	DayFileNotRegular
+	DayFileOtherName
+	DayFileNotThisVault
+	DayFileUndecided
+)
+
+// BackupDayFileError reports a file at the day file name that a backup pass
+// left as it was. Path is the file found; Name is the day file name.
+type BackupDayFileError struct {
+	Path   string
+	Name   string
+	Reason DayFileReason
+}
+
+func (e *BackupDayFileError) Error() string {
+	switch e.Reason {
+	case DayFileIsVault:
+		return fmt.Sprintf("store: %s is the vault itself; choose another backup folder", e.Path)
+	case DayFileNotRegular:
+		return fmt.Sprintf("store: %s is not a regular file; move or rename it", e.Path)
+	case DayFileOtherName:
+		return fmt.Sprintf("store: %s differs from %s only in letter case; move or rename it", e.Path, e.Name)
+	case DayFileUndecided:
+		return fmt.Sprintf("store: %s opens with a key this vault does not use; move or rename it", e.Path)
+	}
+	return fmt.Sprintf("store: %s is a backup of another vault; move or rename it", e.Path)
+}
+
+// BackupWriteError reports a day file that could not be checked or written.
+type BackupWriteError struct {
+	Path string
+	Err  error
+}
+
+func (e *BackupWriteError) Error() string {
+	return fmt.Sprintf("store: could not write the backup %s: %v", e.Path, e.Err)
+}
+
+func (e *BackupWriteError) Unwrap() error { return e.Err }
+
+// BackupCleanupError reports a cleanup pass that left backups opening with a
+// retired wrap. Paths are the files not deleted; Err is the folder listing
+// error.
+type BackupCleanupError struct {
+	Dir   string
+	Paths []string
+	Err   error
+}
+
+func (e *BackupCleanupError) Error() string {
+	if e.Err != nil {
+		return fmt.Sprintf("store: could not read %s to delete backups that open with a passphrase this vault no longer uses (%v); check the folder", e.Dir, e.Err)
+	}
+	if len(e.Paths) == 1 {
+		return fmt.Sprintf("store: could not delete 1 backup in %s that opens with a passphrase this vault no longer uses: %s; delete it, or tess tries again at the next change", e.Dir, e.Paths[0])
+	}
+	return fmt.Sprintf("store: could not delete %d backups in %s that open with a passphrase this vault no longer uses: %s; delete them, or tess tries again at the next change", len(e.Paths), e.Dir, strings.Join(e.Paths, ", "))
+}
+
+func (e *BackupCleanupError) Unwrap() error { return e.Err }
+
+// BackupNotDurableError reports a day file renamed into place while its folder
+// could not be flushed.
+type BackupNotDurableError struct {
+	Path string
+	Dir  string
+	Err  error
+}
+
+func (e *BackupNotDurableError) Error() string {
+	return fmt.Sprintf("store: the backup %s was written, but %s could not be flushed (%v); it may not survive a power loss", e.Path, e.Dir, e.Err)
+}
+
+func (e *BackupNotDurableError) Unwrap() error { return e.Err }
+
+type notRegularError struct {
+	path string
+}
+
+func (e *notRegularError) Error() string {
+	return fmt.Sprintf("store: %s is not a regular file", e.path)
+}
+
+// BackupRequest describes one backup pass over Dir for the vault at VaultPath.
+// Record is the vault's backup record after classification and the key test;
+// Configured is set when Dir is the folder in $TESSERA_BACKUP_DIR.
+type BackupRequest struct {
+	Dir        string
+	VaultPath  string
+	Env        *vault.Envelope
+	At         time.Time
+	Record     BackupRecord
+	Configured bool
+}
+
+// BackupResult describes what a backup pass wrote, deleted and counted.
+// CleanupCovered is the snapshot's retired list when the cleanup pass in the
+// configured folder succeeded, nil otherwise. UndecidedFiles is -1 when the
+// pass did not count. RemovedRetired holds the Removed files that carry a
+// retired wrap and no wrap of the backup content.
 type BackupResult struct {
-	Path    string
-	Removed []string
+	Path           string
+	Removed        []string
+	RemovedRetired []string
+	Cleaned        []string
+	NotDurable     bool
+	Written        []string
+	Digest         string
+	CleanupCovered []string
+	UndecidedFiles int
 }
 
 // CheckBackupDir returns a *BackupDirError when dir is not an absolute path to
@@ -121,48 +238,16 @@ func HasPassphraseWrap(env *vault.Envelope) bool {
 	return false
 }
 
-// WriteBackup writes env, keeping only its passphrase wraps, to the day file
-// for at in dir, replacing a file of the same day. It then keeps the
-// BackupRetention newest files whose names match the backup pattern exactly
-// and carry a real day no later than the UTC day of at, leaving other matching
-// names alone. When rotated is set it keeps only the day file, since older
-// files open with the key the rotation replaced. The file at vaultPath is never
-// deleted under any of its names. When the day file is written but an older
-// file cannot be deleted, the result is returned with a *BackupPruneError.
-func WriteBackup(dir, vaultPath string, env *vault.Envelope, at time.Time, rotated bool) (*BackupResult, error) {
-	if err := CheckBackupDir(dir); err != nil {
-		return nil, err
-	}
-	if !HasPassphraseWrap(env) {
-		return nil, ErrBackupNeedsPassphrase
-	}
-	cp := *env
-	cp.Wraps = env.Wraps[:0:0]
-	for _, w := range env.Wraps {
-		if w.Type == "passphrase" {
-			cp.Wraps = append(cp.Wraps, w)
-		}
-	}
-	data, err := cp.Marshal()
-	if err != nil {
-		return nil, err
-	}
-	name := BackupName(at)
-	path := filepath.Join(dir, name)
-	removeStaleTemps(dir, time.Now())
-	if err := writeAtomic(path, data, true); err != nil {
-		return nil, fmt.Errorf("store: could not write the backup %s: %w", path, err)
-	}
-	removed, err := pruneBackups(dir, name, vaultPath, at, rotated)
-	return &BackupResult{Path: path, Removed: removed}, err
-}
-
 // ListBackups returns the names of the backup files in dir, newest first.
 func ListBackups(dir string) ([]string, error) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return nil, err
 	}
+	return backupNames(entries), nil
+}
+
+func backupNames(entries []os.DirEntry) []string {
 	var names []string
 	for _, e := range entries {
 		if !e.IsDir() && backupNamePattern.MatchString(e.Name()) {
@@ -170,42 +255,234 @@ func ListBackups(dir string) ([]string, error) {
 		}
 	}
 	sort.Sort(sort.Reverse(sort.StringSlice(names)))
-	return names, nil
+	return names
 }
 
-func pruneBackups(dir, keep, vaultPath string, at time.Time, rotated bool) ([]string, error) {
+// WriteBackup runs a backup pass: it writes Env, keeping only its passphrase
+// wraps, to the day file for At in Dir when that name is free or holds a
+// backup of this vault; keeps the BackupRetention newest dated files and
+// deletes older ones that are backups of this vault; deletes the backups that
+// open only with a retired wrap when the record owes a cleanup; and counts the
+// backups waiting for the person's choice. The vault file is never written or
+// deleted. Errors come back joined; the result is nil only when the folder
+// check failed.
+func WriteBackup(req BackupRequest) (*BackupResult, error) {
+	return runBackup(req, true)
+}
+
+// CleanBackups runs the cleanup and the count of a backup pass without writing
+// a day file or applying retention.
+func CleanBackups(req BackupRequest) (*BackupResult, error) {
+	return runBackup(req, false)
+}
+
+// KeyTestFile returns the newest backup in dir, other than the vault file,
+// whose passphrase wraps meet wraps. It returns nil and no error when none
+// does or wraps is empty, and the error when dir cannot be listed.
+func KeyTestFile(dir, vaultPath string, wraps []string) (*vault.Envelope, error) {
+	if len(wraps) == 0 {
+		return nil, nil
+	}
 	names, err := ListBackups(dir)
 	if err != nil {
-		return nil, fmt.Errorf("store: list the backups in %s to delete older ones: %w", dir, err)
+		return nil, fmt.Errorf("store: list the backups in %s: %w", dir, err)
 	}
-	var vaultInfo os.FileInfo
-	if vaultPath != "" {
-		vaultInfo, _ = os.Stat(vaultPath)
-	}
-	y, m, d := at.UTC().Date()
-	today := time.Date(y, m, d, 0, 0, 0, 0, time.UTC)
-	var removed, failed []string
-	var firstErr error
-	kept := 1
+	vaultInfo := statVault(vaultPath)
 	for _, name := range names {
-		if name == keep {
+		env, info, err := readBackupFile(filepath.Join(dir, name))
+		if err != nil || isSameFile(info, vaultInfo) {
 			continue
 		}
-		path := filepath.Join(dir, name)
-		if vaultInfo != nil {
-			if info, err := os.Stat(path); err == nil && os.SameFile(info, vaultInfo) {
-				continue
-			}
+		if meets(env.PassphraseWrapFingerprints(), wraps) {
+			return env, nil
 		}
-		if !rotated {
-			if day, ok := BackupDate(name); !ok || day.After(today) {
-				continue
-			}
-			if kept < BackupRetention {
-				kept++
-				continue
-			}
+	}
+	return nil, nil
+}
+
+type backupRead struct {
+	env   *vault.Envelope
+	info  os.FileInfo
+	wraps []string
+	err   error
+}
+
+type backupPass struct {
+	req       BackupRequest
+	current   []string
+	vaultInfo os.FileInfo
+	reads     map[string]backupRead
+	gone      map[string]bool
+	res       *BackupResult
+	errs      []error
+}
+
+func runBackup(req BackupRequest, write bool) (*BackupResult, error) {
+	if err := CheckBackupDir(req.Dir); err != nil {
+		return nil, err
+	}
+	digest, err := VaultDigest(req.Env)
+	if err != nil {
+		return nil, err
+	}
+	p := &backupPass{
+		req:       req,
+		current:   req.Env.PassphraseWrapFingerprints(),
+		vaultInfo: statVault(req.VaultPath),
+		reads:     map[string]backupRead{},
+		gone:      map[string]bool{},
+		res:       &BackupResult{Digest: digest, UndecidedFiles: -1},
+	}
+	if write {
+		removeStaleBackupTemps(req.Dir, time.Now())
+	}
+	entries, listErr := os.ReadDir(req.Dir)
+	names := backupNames(entries)
+	if write && p.writeDayFile(entries, listErr) {
+		if listErr != nil {
+			p.errs = append(p.errs, fmt.Errorf("store: could not read %s to delete older backups: %w", req.Dir, listErr))
+		} else {
+			p.retain(names)
 		}
+	}
+	if req.Configured && req.Record.CleanupOwed {
+		p.clean(names, listErr)
+	}
+	if req.Configured && len(req.Record.Undecided) > 0 && listErr == nil {
+		p.count(names)
+	}
+	return p.res, errors.Join(p.errs...)
+}
+
+func (p *backupPass) read(name string) backupRead {
+	if r, ok := p.reads[name]; ok {
+		return r
+	}
+	env, info, err := readBackupFile(filepath.Join(p.req.Dir, name))
+	r := backupRead{env: env, info: info, err: err}
+	if err == nil {
+		r.wraps = env.PassphraseWrapFingerprints()
+	}
+	p.reads[name] = r
+	return r
+}
+
+func (p *backupPass) writeDayFile(entries []os.DirEntry, listErr error) bool {
+	if !HasPassphraseWrap(p.req.Env) {
+		p.errs = append(p.errs, ErrBackupNeedsPassphrase)
+		return false
+	}
+	stripped := *p.req.Env
+	stripped.Wraps = p.req.Env.Wraps[:0:0]
+	for _, w := range p.req.Env.Wraps {
+		if w.Type == "passphrase" {
+			stripped.Wraps = append(stripped.Wraps, w)
+		}
+	}
+	name := BackupName(p.req.At)
+	path := filepath.Join(p.req.Dir, name)
+	data, err := stripped.Marshal()
+	if err != nil {
+		p.errs = append(p.errs, &BackupWriteError{Path: path, Err: err})
+		return false
+	}
+	for attempt := 0; ; attempt++ {
+		if attempt > 0 {
+			delete(p.reads, name)
+			entries, listErr = os.ReadDir(p.req.Dir)
+		}
+		exists, err := p.checkDayFile(name, entries, listErr)
+		if err != nil {
+			p.errs = append(p.errs, err)
+			return false
+		}
+		err = writeAtomicFlush(path, data, exists, backupTempPrefix, syncBackupDir)
+		var taken *ExistsError
+		if errors.As(err, &taken) && !exists && attempt == 0 {
+			continue
+		}
+		delete(p.reads, name)
+		var dirSync *DirSyncError
+		switch {
+		case errors.As(err, &dirSync):
+			p.res.NotDurable = true
+			p.errs = append(p.errs, &BackupNotDurableError{Path: path, Dir: dirSync.Dir, Err: dirSync.Err})
+		case err != nil:
+			p.errs = append(p.errs, &BackupWriteError{Path: path, Err: err})
+			return false
+		}
+		p.res.Path = path
+		p.res.Written = stripped.PassphraseWrapFingerprints()
+		return true
+	}
+}
+
+// checkDayFile reports whether a file to replace is at the day file name, or
+// why the pass must leave it.
+func (p *backupPass) checkDayFile(name string, entries []os.DirEntry, listErr error) (bool, error) {
+	path := filepath.Join(p.req.Dir, name)
+	lst, err := os.Lstat(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, &BackupWriteError{Path: path, Err: err}
+	}
+	refuse := func(found string, reason DayFileReason) error {
+		return &BackupDayFileError{Path: found, Name: name, Reason: reason}
+	}
+	if st, err := os.Stat(path); err == nil && isSameFile(st, p.vaultInfo) {
+		return false, refuse(path, DayFileIsVault)
+	}
+	if !lst.Mode().IsRegular() {
+		return false, refuse(path, DayFileNotRegular)
+	}
+	if listErr != nil {
+		return false, &BackupWriteError{Path: path, Err: listErr}
+	}
+	if found, exact := listedName(entries, name); !exact {
+		return false, refuse(filepath.Join(p.req.Dir, found), DayFileOtherName)
+	}
+	r := p.read(name)
+	switch {
+	case r.err != nil:
+		return false, refuse(path, DayFileNotThisVault)
+	case p.req.Record.Belongs(r.wraps, p.current):
+		return true, nil
+	case p.req.Record.IsUndecided(r.wraps, p.current):
+		return false, refuse(path, DayFileUndecided)
+	}
+	return false, refuse(path, DayFileNotThisVault)
+}
+
+// listedName reports whether entries hold name byte for byte. When they do
+// not, it returns the entry that differs from name only in letter case, or
+// name itself when none does.
+func listedName(entries []os.DirEntry, name string) (string, bool) {
+	other := name
+	for _, e := range entries {
+		if e.Name() == name {
+			return name, true
+		}
+		if other == name && strings.EqualFold(e.Name(), name) {
+			other = e.Name()
+		}
+	}
+	return other, false
+}
+
+func (p *backupPass) retain(names []string) {
+	y, m, d := p.req.At.UTC().Date()
+	today := time.Date(y, m, d, 0, 0, 0, 0, time.UTC)
+	keep := BackupName(p.req.At)
+	var failed []string
+	var firstErr error
+	for _, name := range retentionCandidates(names, keep, today) {
+		r := p.read(name)
+		if r.err != nil || isSameFile(r.info, p.vaultInfo) || !r.info.Mode().IsRegular() || !p.req.Record.Belongs(r.wraps, p.current) {
+			continue
+		}
+		path := filepath.Join(p.req.Dir, name)
 		if err := removeFile(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			failed = append(failed, path)
 			if firstErr == nil {
@@ -213,10 +490,106 @@ func pruneBackups(dir, keep, vaultPath string, at time.Time, rotated bool) ([]st
 			}
 			continue
 		}
-		removed = append(removed, path)
+		p.gone[name] = true
+		p.res.Removed = append(p.res.Removed, path)
+		if p.req.Record.IsCleanupTarget(r.wraps, p.current) {
+			p.res.RemovedRetired = append(p.res.RemovedRetired, path)
+		}
 	}
 	if len(failed) > 0 {
-		return removed, &BackupPruneError{Paths: failed, Err: firstErr}
+		p.errs = append(p.errs, &BackupPruneError{Paths: failed, Err: firstErr})
 	}
-	return removed, nil
+}
+
+// retentionCandidates returns the names past the BackupRetention newest dated
+// names, counting keep, among names carrying a real day no later than today.
+func retentionCandidates(names []string, keep string, today time.Time) []string {
+	var dated []string
+	for _, name := range names {
+		if name == keep {
+			continue
+		}
+		if day, ok := BackupDate(name); ok && !day.After(today) {
+			dated = append(dated, name)
+		}
+	}
+	sort.Sort(sort.Reverse(sort.StringSlice(dated)))
+	if len(dated) < BackupRetention {
+		return nil
+	}
+	return dated[BackupRetention-1:]
+}
+
+func (p *backupPass) clean(names []string, listErr error) {
+	if listErr != nil {
+		p.errs = append(p.errs, &BackupCleanupError{Dir: p.req.Dir, Err: listErr})
+		return
+	}
+	var failed []string
+	for _, name := range names {
+		if p.gone[name] {
+			continue
+		}
+		r := p.read(name)
+		if r.err != nil || isSameFile(r.info, p.vaultInfo) || !p.req.Record.IsCleanupTarget(r.wraps, p.current) {
+			continue
+		}
+		path := filepath.Join(p.req.Dir, name)
+		if err := removeFile(path); err != nil {
+			if !errors.Is(err, fs.ErrNotExist) {
+				failed = append(failed, path)
+			}
+			continue
+		}
+		p.gone[name] = true
+		p.res.Cleaned = append(p.res.Cleaned, path)
+	}
+	if len(failed) > 0 {
+		p.errs = append(p.errs, &BackupCleanupError{Dir: p.req.Dir, Paths: failed})
+		return
+	}
+	p.res.CleanupCovered = append([]string{}, p.req.Record.Retired...)
+}
+
+func (p *backupPass) count(names []string) {
+	n := 0
+	for _, name := range names {
+		if p.gone[name] {
+			continue
+		}
+		r := p.read(name)
+		if r.err == nil && !isSameFile(r.info, p.vaultInfo) && p.req.Record.IsUndecided(r.wraps, p.current) {
+			n++
+		}
+	}
+	p.res.UndecidedFiles = n
+}
+
+func decodeBackup(r io.Reader, path string, info os.FileInfo) (*vault.Envelope, error) {
+	if info.Size() > MaxVaultSize {
+		return nil, &TooLargeError{Path: path, Limit: MaxVaultSize}
+	}
+	data, err := io.ReadAll(io.LimitReader(r, MaxVaultSize+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) > MaxVaultSize {
+		return nil, &TooLargeError{Path: path, Limit: MaxVaultSize}
+	}
+	return vault.Unmarshal(data)
+}
+
+func statVault(path string) os.FileInfo {
+	if path == "" {
+		return nil
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		return nil
+	}
+	return info
+}
+
+func isSameFile(info, vaultInfo os.FileInfo) bool {
+	return info != nil && vaultInfo != nil && os.SameFile(info, vaultInfo)
 }
