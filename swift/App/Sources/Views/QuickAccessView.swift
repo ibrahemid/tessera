@@ -12,6 +12,9 @@ struct QuickAccessView: View {
     @FocusState private var searchFocused: Bool
     @ScaledMetric(relativeTo: .body) private var emptyIconSize: CGFloat = 22
     private let hideCodesOverride: Bool?
+    #if DEBUG
+    private var onListChange: (@MainActor (QuickAccessList) -> Void)?
+    #endif
 
     static let width: CGFloat = 400
     static let listHeight: CGFloat = 340
@@ -25,7 +28,8 @@ struct QuickAccessView: View {
     }
 
     #if DEBUG
-    init(clock: QuickAccessClock, query: String = "", cursor: String? = nil, hideCodes: Bool? = nil) {
+    init(clock: QuickAccessClock, query: String = "", cursor: String? = nil, hideCodes: Bool? = nil,
+         onListChange: (@MainActor (QuickAccessList) -> Void)? = nil) {
         var preset = QuickAccessList()
         preset.query = query
         if let cursor { preset.point(at: cursor) }
@@ -34,6 +38,7 @@ struct QuickAccessView: View {
         onOpenApp = {}
         _list = State(initialValue: preset)
         hideCodesOverride = hideCodes
+        self.onListChange = onListChange
     }
     #endif
 
@@ -52,6 +57,9 @@ struct QuickAccessView: View {
         .background(Palette.background)
         .background(CaptureShield())
         .onExitCommand(perform: onClose)
+        #if DEBUG
+        .onChange(of: list, initial: true) { _, list in onListChange?(list) }
+        #endif
     }
 
     // MARK: Open
@@ -75,12 +83,23 @@ struct QuickAccessView: View {
         }
         .onAppear { DispatchQueue.main.async { searchFocused = true } }
         .onKeyPress(phases: .down) { press in
-            guard let delta = QuickAccessList.moveDelta(key: press.key, modifiers: press.modifiers) else {
+            guard !searchFocused,
+                  let delta = QuickAccessList.moveDelta(key: press.key, modifiers: press.modifiers) else {
                 return .ignored
             }
             list.move(by: delta, in: order)
             return .handled
         }
+        .background(SearchArrowMonitor(take: moveFromSearch))
+    }
+
+    private func moveFromSearch(_ arrow: SearchArrow) -> Bool {
+        guard searchFocused,
+              let delta = QuickAccessList.moveDelta(key: arrow.key, modifiers: arrow.modifiers) else {
+            return false
+        }
+        list.move(by: delta, in: visible.map(\.id))
+        return true
     }
 
     private func searchHeader(order: [String], accounts: [Account]) -> some View {

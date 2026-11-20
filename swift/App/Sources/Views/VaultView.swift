@@ -190,10 +190,10 @@ struct VaultView: View {
             .onChange(of: query) { (_: String, q: String) in selectFirstMatch(for: q) }
     }
 
-    // Arrows are routed here: a key handler inside the split view's detail column never receives them.
     private var keyHandling: some View {
         dataObservers
             .onKeyPress(phases: .down) { (press: KeyPress) -> KeyPress.Result in handleKeyPress(press) }
+            .background(SearchArrowMonitor(take: handleSearchArrow))
     }
 
     private var accountSheets: some View {
@@ -281,17 +281,22 @@ struct VaultView: View {
 
     private func handleKeyPress(_ press: KeyPress) -> KeyPress.Result {
         guard !isPresenting,
-              let route = VaultKeyRoute.route(key: press.key, characters: press.characters,
-                                              modifiers: press.modifiers, searchFocused: searchFocused)
+              case .type(let text)? = VaultKeyRoute.route(key: press.key, characters: press.characters,
+                                                          modifiers: press.modifiers, searchFocused: searchFocused)
         else { return .ignored }
-        switch route {
-        case .move(let delta, let extending):
-            moveSelection(delta, extending: extending)
-        case .type(let text):
-            query.append(text)
-            searchFocused = true
-        }
+        query.append(text)
+        searchFocused = true
         return .handled
+    }
+
+    private func handleSearchArrow(_ arrow: SearchArrow) -> Bool {
+        guard !isPresenting,
+              case .move(let delta, let extending)? = VaultKeyRoute.route(key: arrow.key, characters: "",
+                                                                         modifiers: arrow.modifiers,
+                                                                         searchFocused: searchFocused)
+        else { return false }
+        moveSelection(delta, extending: extending)
+        return true
     }
 
     private var sidebar: some View {

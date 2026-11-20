@@ -67,8 +67,9 @@ final class InterfaceSidebarTests: XCTestCase {
     }
 
     private func showsSidebarAtItsIdealWidth(_ window: NSWindow) -> Bool {
-        guard let c = columns(in: window) else { return false }
-        return c.sidebar.minX == 0 && c.sidebar.width == sidebarIdealWidth && c.detail.minX >= c.sidebar.maxX
+        guard let c = columns(in: window), let content = window.contentView?.bounds else { return false }
+        return c.sidebar.minX >= content.minX && c.sidebar.maxX <= content.maxX
+            && c.sidebar.width == sidebarIdealWidth && c.detail.minX >= c.sidebar.maxX
     }
 
     private func showsDetailAcrossTheWindow(_ window: NSWindow) -> Bool {
@@ -80,20 +81,11 @@ final class InterfaceSidebarTests: XCTestCase {
         return "; scroll view frames \(frames) on \(ProcessInfo.processInfo.operatingSystemVersionString)"
     }
 
-    private func expectFailureBeforeMacOS27() {
-        if #unavailable(macOS 27) {
-            let options = XCTExpectedFailure.Options()
-            options.isStrict = false
-            XCTExpectFailure("split view column frames are verified on macOS 27 only", options: options)
-        }
-    }
-
     private func hasSidebarToggle(_ window: NSWindow) -> Bool {
         window.toolbar?.items.contains { $0.itemIdentifier.rawValue.contains(toggleIdentifier) } ?? false
     }
 
     func testWindowLayoutShowsTheSidebarAtItsIdealWidthWithItsToggle() async throws {
-        expectFailureBeforeMacOS27()
         let (window, _, suite) = try hostVault(compact: false)
         defer {
             window.close()
@@ -117,7 +109,6 @@ final class InterfaceSidebarTests: XCTestCase {
     }
 
     func testLeavingCompactRightAfterLaunchShowsTheSidebarAtItsIdealWidthWithItsToggle() async throws {
-        expectFailureBeforeMacOS27()
         let (window, defaults, suite) = try hostVault(compact: true)
         defer {
             window.close()
@@ -134,7 +125,6 @@ final class InterfaceSidebarTests: XCTestCase {
     }
 
     func testCompactRoundTripRestoresTheSidebarAndItsToggle() async throws {
-        expectFailureBeforeMacOS27()
         let (window, defaults, suite) = try hostVault(compact: false)
         defer {
             window.close()
