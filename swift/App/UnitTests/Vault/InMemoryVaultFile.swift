@@ -74,7 +74,8 @@ final class InMemoryVaultFile: VaultTransaction {
             s.envelope = commit.envelope
             s.revision += 1
             return CommittedVault(envelope: commit.envelope, accounts: commit.accounts, dek: commit.dek,
-                                  bytes: try commit.envelope.encoded(), modifiedAt: Self.modified(s.revision))
+                                  bytes: try commit.envelope.encoded(), modifiedAt: Self.modified(s.revision),
+                                  isRotation: commit.isRotation)
         }
     }
 
@@ -83,7 +84,8 @@ final class InMemoryVaultFile: VaultTransaction {
             s.envelope = commit.envelope
             s.revision += 1
             return CommittedVault(envelope: commit.envelope, accounts: commit.accounts, dek: commit.dek,
-                                  bytes: try commit.envelope.encoded(), modifiedAt: Self.modified(s.revision))
+                                  bytes: try commit.envelope.encoded(), modifiedAt: Self.modified(s.revision),
+                                  isRotation: commit.isRotation)
         }
     }
 

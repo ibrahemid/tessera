@@ -37,7 +37,7 @@ final class SheetsUITests: XCTestCase {
         let expected: [(tab: String, element: XCUIElement)] = [
             ("Security", app.staticTexts["Recovery passphrase"]),
             ("Vault", app.buttons["Reset Tessera…"]),
-            ("Backup", app.buttons["Export encrypted backup…"]),
+            ("Backup", app.buttons["Export…"]),
             ("General", app.staticTexts["Theme"]),
         ]
         for (tab, element) in expected {

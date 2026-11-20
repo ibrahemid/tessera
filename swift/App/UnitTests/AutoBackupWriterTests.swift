@@ -1,3 +1,4 @@
+import Combine
 import Darwin
 import Foundation
 import os
@@ -322,5 +323,163 @@ final class AutoBackupWriterTests: XCTestCase {
 
         XCTAssertEqual(result, success(day))
         XCTAssertEqual(names(in: dir), [BackupDates.name(day)])
+    }
+}
+
+@MainActor
+final class AutoBackupCommitTests: XCTestCase {
+    private static let recovery = "recovery-passphrase-1"
+    private static let changed = "recovery-passphrase-2"
+
+    private func addAccount(_ issuer: String) -> AccountChange {
+        let account = VaultChange.stamped(VaultFixture.account("", issuer: issuer, account: "me"))
+        return { $0.append(account) }
+    }
+
+    private func backedUpModel(_ rig: ModelRig, folder: URL, recovery: Bool = true) async throws -> AppModel {
+        let model = try await rig.openedModel()
+        if recovery { try await rig.saveRecovery(Self.recovery, in: model) }
+        await settle(model)
+        XCTAssertTrue(model.backupSettings.chooseFolder(folder))
+        return model
+    }
+
+    private func settle(_ model: AppModel) async {
+        await model.settlePendingCommits()
+        await model.settlePendingBackups()
+    }
+
+    private func backups(in dir: URL) -> [String] {
+        ((try? FileManager.default.contentsOfDirectory(atPath: dir.path)) ?? [])
+            .filter { $0.hasPrefix("tessera-backup-") }.sorted()
+    }
+
+    private func issuers(at url: URL, passphrase: String = AutoBackupCommitTests.recovery) throws -> Set<String> {
+        let data = try Data(contentsOf: url)
+        return Set(try Envelope.decode(data).open(passphrase: passphrase, argon2: TestArgon2()).map(\.issuer))
+    }
+
+    private func recordedResults(_ settings: BackupSettings) -> (AnyCancellable, () -> [BackupResult?]) {
+        var results: [BackupResult?] = []
+        let watch = settings.$lastResult.dropFirst().sink { results.append($0) }
+        return (watch, { results })
+    }
+
+    func testACommitWritesOneBackup() async throws {
+        let rig = try makeModelRig()
+        let folder = try makeScratchDirectory()
+        let model = try await backedUpModel(rig, folder: folder)
+        let (watch, results) = recordedResults(model.backupSettings)
+        defer { watch.cancel() }
+
+        XCTAssertTrue(model.mutate(addAccount("GitHub")))
+        await settle(model)
+
+        XCTAssertEqual(results().count, 1)
+        let result = try XCTUnwrap(model.backupSettings.lastResult)
+        XCTAssertNil(result.failure)
+        let name = try XCTUnwrap(result.fileName)
+        XCTAssertEqual(backups(in: folder), [name])
+        XCTAssertEqual(try issuers(at: folder.appendingPathComponent(name)), ["GitHub"])
+        XCTAssertNil(model.notice)
+    }
+
+    func testRemovedFolderFailsWhileTheCommitStillAdopts() async throws {
+        let rig = try makeModelRig()
+        let folder = try makeScratchDirectory()
+        let model = try await backedUpModel(rig, folder: folder)
+        try FileManager.default.removeItem(at: folder)
+
+        XCTAssertTrue(model.mutate(addAccount("GitHub")))
+        await settle(model)
+
+        XCTAssertEqual(model.accounts.map(\.issuer), ["GitHub"])
+        let saved = try rig.fileEnvelope().open(passphrase: Self.recovery, argon2: rig.argon2)
+        XCTAssertEqual(saved.map(\.issuer), ["GitHub"])
+        let text = UserMessage.text(for: AutoBackupError.folderUnavailable)
+        XCTAssertEqual(model.backupSettings.lastResult?.failure, text)
+        XCTAssertEqual(model.notice, .failure(text))
+    }
+
+    func testOnlyTheFirstFailureIsShown() async throws {
+        let rig = try makeModelRig()
+        let folder = try makeScratchDirectory()
+        let model = try await backedUpModel(rig, folder: folder)
+        try FileManager.default.removeItem(at: folder)
+        XCTAssertTrue(model.mutate(addAccount("GitHub")))
+        await settle(model)
+        model.clearNotice()
+
+        XCTAssertTrue(model.mutate(addAccount("AWS")))
+        await settle(model)
+
+        XCTAssertNil(model.notice)
+        XCTAssertEqual(model.backupSettings.lastResult?.failure,
+                       UserMessage.text(for: AutoBackupError.folderUnavailable))
+    }
+
+    func testTwoCommitsInOrderLeaveTheLaterEnvelope() async throws {
+        let rig = try makeModelRig()
+        let folder = try makeScratchDirectory()
+        let model = try await backedUpModel(rig, folder: folder)
+        let (watch, results) = recordedResults(model.backupSettings)
+        defer { watch.cancel() }
+
+        XCTAssertTrue(model.mutate(addAccount("First")))
+        XCTAssertTrue(model.mutate(addAccount("Second")))
+        await settle(model)
+
+        XCTAssertEqual(results().count, 2)
+        let name = try XCTUnwrap(model.backupSettings.lastResult?.fileName)
+        XCTAssertEqual(backups(in: folder), [name])
+        XCTAssertEqual(try issuers(at: folder.appendingPathComponent(name)), ["First", "Second"])
+    }
+
+    func testKeyChangeRemovesOlderBackups() async throws {
+        let rig = try makeModelRig()
+        let folder = try makeScratchDirectory()
+        let model = try await backedUpModel(rig, folder: folder)
+        let older = folder.appendingPathComponent("tessera-backup-20200101.json")
+        try VaultFiles.write(Data("{}".utf8), to: older, mode: 0o600)
+
+        XCTAssertTrue(model.mutate(addAccount("GitHub")))
+        await settle(model)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: older.path))
+
+        try await rig.saveRecovery(Self.changed, in: model)
+        await settle(model)
+
+        let result = try XCTUnwrap(model.backupSettings.lastResult)
+        XCTAssertNil(result.failure)
+        let name = try XCTUnwrap(result.fileName)
+        XCTAssertEqual(backups(in: folder), [name])
+        XCTAssertEqual(try issuers(at: folder.appendingPathComponent(name), passphrase: Self.changed), ["GitHub"])
+    }
+
+    func testWithoutARecoveryPassphraseNothingIsWritten() async throws {
+        let rig = try makeModelRig()
+        let folder = try makeScratchDirectory()
+        let model = try await backedUpModel(rig, folder: folder, recovery: false)
+
+        XCTAssertTrue(model.mutate(addAccount("GitHub")))
+        await settle(model)
+
+        XCTAssertEqual(model.backupSettings.lastResult?.failure,
+                       UserMessage.text(for: AutoBackupError.needsPassphrase))
+        XCTAssertEqual(backups(in: folder), [])
+        XCTAssertEqual(model.accounts.map(\.issuer), ["GitHub"])
+    }
+
+    func testTurnedOffRecordsNothing() async throws {
+        let rig = try makeModelRig()
+        let model = try await rig.openedModel()
+        try await rig.saveRecovery(Self.recovery, in: model)
+
+        XCTAssertTrue(model.mutate(addAccount("GitHub")))
+        await settle(model)
+
+        XCTAssertEqual(model.backupSettings.folder, .none)
+        XCTAssertNil(model.backupSettings.lastResult)
+        XCTAssertNil(model.notice)
     }
 }

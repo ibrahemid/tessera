@@ -134,7 +134,7 @@ final class SheetsBackupFileTests: XCTestCase {
 
     func testRejectsNonBackupData() {
         XCTAssertEqual(BackupFile.problem(in: Data("{\"accounts\":[]}".utf8)),
-                       "That file isn’t a Tessera backup. Choose a file made with Export encrypted backup.")
+                       "That file isn’t a Tessera backup. Choose another file.")
     }
 
     func testRejectsEnvelopeWithoutPasswordWrap() throws {
@@ -165,7 +165,95 @@ final class SheetsBackupFileTests: XCTestCase {
         XCTAssertEqual(BackupRestoreOutcome.restored(3).line, "Restored 3 accounts.")
         XCTAssertEqual(BackupRestoreOutcome.nothingNew(1).line, "The account in this backup is already in your vault.")
         XCTAssertEqual(BackupRestoreOutcome.nothingNew(4).line, "All 4 accounts in this backup are already in your vault.")
+        XCTAssertEqual(BackupRestoreOutcome.nothingNew(0).line, "This backup has no accounts to restore.")
         XCTAssertNil(BackupRestoreOutcome.failed("x").line)
+    }
+
+    func testFileOverTheInputLimitIsRefused() throws {
+        let url = try makeScratchDirectory().appendingPathComponent("big.json")
+        XCTAssertTrue(FileManager.default.createFile(atPath: url.path, contents: nil))
+        let handle = try FileHandle(forWritingTo: url)
+        try handle.truncate(atOffset: UInt64(Importers.maxInputBytes + 1))
+        try handle.close()
+
+        XCTAssertEqual(BackupFile.problem(at: url),
+                       UserMessage.text(for: InputLimitError(fileName: "big.json", limit: .fileBytes)))
+    }
+
+    func testMissingFileSaysToChooseAnother() throws {
+        let url = try makeScratchDirectory().appendingPathComponent("gone.json")
+        XCTAssertEqual(BackupFile.problem(at: url), "Couldn’t read gone.json. Choose another file.")
+    }
+}
+
+@MainActor
+final class SheetsBackupRestoreTests: XCTestCase {
+    private static let password = "backup-password"
+
+    private func account(_ issuer: String, trashedAt: Int64 = 0) -> Account {
+        var a = VaultChange.stamped(VaultFixture.account("", issuer: issuer, account: "me"))
+        a.deletedAt = trashedAt
+        return a
+    }
+
+    private func backupFile(_ accounts: [Account]) throws -> URL {
+        let url = try makeScratchDirectory().appendingPathComponent("tessera-backup.json")
+        try BackupExport.write(accounts, password: Self.password, argon2: TestArgon2(), to: url)
+        return url
+    }
+
+    func testRestoreAddsLiveAccountsOnly() async throws {
+        let rig = try makeModelRig()
+        let model = try await rig.openedModel()
+        let url = try backupFile([account("GitHub"), account("Old", trashedAt: 1_800_000_000)])
+
+        let outcome = await model.restoreBackup(from: url, password: Self.password)
+
+        XCTAssertEqual(outcome, .restored(1))
+        XCTAssertEqual(model.vaultAccounts.map(\.issuer), ["GitHub"])
+        XCTAssertTrue(model.trashedAccounts.isEmpty)
+    }
+
+    func testRestoreOfOnlyTrashedAccountsAddsNothing() async throws {
+        let rig = try makeModelRig()
+        let model = try await rig.openedModel()
+        let url = try backupFile([account("Old", trashedAt: 1_800_000_000)])
+
+        let outcome = await model.restoreBackup(from: url, password: Self.password)
+
+        XCTAssertEqual(outcome, .nothingNew(0))
+        XCTAssertTrue(model.vaultAccounts.isEmpty)
+    }
+
+    func testRestoreRefusesAFileOverTheInputLimit() async throws {
+        let rig = try makeModelRig()
+        let model = try await rig.openedModel()
+        let url = try makeScratchDirectory().appendingPathComponent("big.json")
+        XCTAssertTrue(FileManager.default.createFile(atPath: url.path, contents: nil))
+        let handle = try FileHandle(forWritingTo: url)
+        try handle.truncate(atOffset: UInt64(Importers.maxInputBytes + 1))
+        try handle.close()
+
+        let outcome = await model.restoreBackup(from: url, password: Self.password)
+
+        XCTAssertEqual(outcome, .failed(UserMessage.text(for: InputLimitError(fileName: "big.json", limit: .fileBytes))))
+    }
+
+    func testExportKeepsTrashedAccounts() async throws {
+        let rig = try makeModelRig()
+        let model = try await rig.openedModel()
+        let added = [account("GitHub"), account("Old", trashedAt: 1_800_000_000)]
+        let trashed = added[1]
+        XCTAssertTrue(model.mutate { $0.append(contentsOf: added) })
+        await model.settlePendingCommits()
+        let url = try makeScratchDirectory().appendingPathComponent("tessera-backup.json")
+
+        let outcome = await model.exportBackup(to: url, password: Self.password)
+
+        XCTAssertEqual(outcome, .saved(url))
+        let exported = try Envelope.decode(Data(contentsOf: url)).open(passphrase: Self.password, argon2: TestArgon2())
+        XCTAssertEqual(Set(exported.map(\.issuer)), ["GitHub", "Old"])
+        XCTAssertEqual(exported.first { $0.issuer == "Old" }?.deletedAt, trashed.deletedAt)
     }
 }
 

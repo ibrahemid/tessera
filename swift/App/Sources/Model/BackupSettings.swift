@@ -96,6 +96,13 @@ final class BackupSettings: ObservableObject {
         }
     }
 
+    #if DEBUG
+    func preview(folder: BackupFolder, lastResult: BackupResult?) {
+        self.folder = folder
+        self.lastResult = lastResult
+    }
+    #endif
+
     private func resolveSaved() -> BackupFolder {
         guard let data = defaults.data(forKey: Self.folderBookmarkKey) else { return .none }
         guard let resolution = resolver.resolve(data) else { return .unavailable }

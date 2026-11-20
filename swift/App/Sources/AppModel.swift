@@ -63,6 +63,7 @@ final class AppModel: ObservableObject {
     /// The 1 Hz clock. Views that render countdowns observe this, not the model.
     let ticker = Ticker()
     let quickAccess = QuickAccessSettings()
+    private(set) lazy var backupSettings = BackupSettings(defaults: dependencies.defaults)
 
     let store: VaultStore
     let dependencies: AppDependencies

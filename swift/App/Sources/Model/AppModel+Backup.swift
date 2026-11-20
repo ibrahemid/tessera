@@ -18,6 +18,7 @@ enum BackupRestoreOutcome: Equatable {
     var line: String? {
         switch self {
         case .restored(let n): return "Restored \(n) account\(n == 1 ? "" : "s")."
+        case .nothingNew(0): return "This backup has no accounts to restore."
         case .nothingNew(let n):
             return n == 1 ? "The account in this backup is already in your vault."
                           : "All \(n) accounts in this backup are already in your vault."
@@ -26,21 +27,37 @@ enum BackupRestoreOutcome: Equatable {
     }
 }
 
+struct BackupReadError: Error, Equatable {
+    let message: String
+}
+
 /// Checks a file is a Tessera encrypted backup before asking for its password.
 enum BackupFile {
     /// Why `url` can't be restored with a password, or nil when it can.
     static func problem(at url: URL) -> String? {
+        do {
+            return problem(in: try read(url))
+        } catch {
+            return error.message
+        }
+    }
+
+    /// The contents of `url`, within the input limit for files.
+    static func read(_ url: URL) throws(BackupReadError) -> Data {
         let scoped = url.startAccessingSecurityScopedResource()
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-        guard let data = try? Data(contentsOf: url) else {
-            return "Couldn’t read \(url.lastPathComponent). Choose another file."
+        do {
+            return try InputFile.read(url, limit: .fileBytes)
+        } catch let limit as InputLimitError {
+            throw BackupReadError(message: UserMessage.text(for: limit))
+        } catch {
+            throw BackupReadError(message: "Couldn’t read \(url.lastPathComponent). Choose another file.")
         }
-        return problem(in: data)
     }
 
     static func problem(in data: Data) -> String? {
         guard let env = try? Envelope.decode(data) else {
-            return "That file isn’t a Tessera backup. Choose a file made with Export encrypted backup."
+            return "That file isn’t a Tessera backup. Choose another file."
         }
         guard env.hasPassphraseWrap else {
             return UserMessage.text(for: VaultError.noPassphraseWrap, context: .restore)
@@ -96,20 +113,22 @@ extension AppModel {
         }
     }
 
-    /// Ask for a backup file to restore.
+    /// Ask for a backup file to restore, starting in the automatic backup
+    /// folder when one is set.
     func chooseBackupFile() -> URL? {
-        promptOpen(types: [.json], message: "Choose a Tessera backup.", allowsOther: true).first
+        promptOpen(types: [.json], message: "Choose a Tessera backup.", allowsOther: true,
+                   directory: backupSettings.folderURL).first
     }
 
     /// Restore accounts from the Tessera encrypted backup at `url`. Decrypts with
     /// the backup password (argon2 off the main thread) and merges into the
     /// current vault, skipping exact duplicates.
     func restoreBackup(from url: URL, password: String) async -> BackupRestoreOutcome {
-        let scoped = url.startAccessingSecurityScopedResource()
-        let data = try? Data(contentsOf: url)
-        if scoped { url.stopAccessingSecurityScopedResource() }
-        guard let data else {
-            return .failed("Couldn’t read \(url.lastPathComponent). Choose another file.")
+        let data: Data
+        do {
+            data = try BackupFile.read(url)
+        } catch {
+            return .failed(error.message)
         }
         if let problem = BackupFile.problem(in: data) { return .failed(problem) }
         let imported: [Account]
@@ -121,11 +140,12 @@ extension AppModel {
         } catch {
             return .failed(UserMessage.text(for: error, context: .restore))
         }
+        let live = Account.live(imported)
         let candidates: [Account]
         let outcome: CommitOutcome
         do {
-            candidates = try restoreCandidates(imported)
-            guard !candidates.isEmpty else { return .nothingNew(imported.count) }
+            candidates = try restoreCandidates(live)
+            guard !candidates.isEmpty else { return .nothingNew(live.count) }
             outcome = try await stage(VaultChange.appendingNew(candidates), onFailure: .reload).value
         } catch {
             return .failed(UserMessage.text(for: error, context: .save))
@@ -134,7 +154,7 @@ extension AppModel {
         case .committed(let committed):
             let ids = Set(candidates.map(\.id))
             let added = committed.accounts.filter { ids.contains($0.id) }.count
-            return added == 0 ? .nothingNew(imported.count) : .restored(added)
+            return added == 0 ? .nothingNew(live.count) : .restored(added)
         case .failed(let error):
             return .failed(UserMessage.text(for: error, context: .save))
         }
@@ -165,13 +185,28 @@ extension AppModel {
         return panel.runModal() == .OK ? panel.url : nil
     }
 
-    func promptOpen(types: [UTType], message: String, multiple: Bool = false, allowsOther: Bool = false) -> [URL] {
+    func promptOpen(types: [UTType], message: String, multiple: Bool = false, allowsOther: Bool = false,
+                    directory: URL? = nil) -> [URL] {
         let panel = NSOpenPanel()
         panel.allowedContentTypes = types
         panel.allowsMultipleSelection = multiple
         panel.allowsOtherFileTypes = allowsOther
         panel.message = message
+        if let directory { panel.directoryURL = directory }
         return panel.runModal() == .OK ? panel.urls : []
+    }
+
+    /// Ask for the automatic backup folder.
+    func promptBackupFolder() -> URL? {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.canCreateDirectories = true
+        panel.allowsMultipleSelection = false
+        panel.prompt = "Choose"
+        panel.message = "Tessera saves an encrypted backup here after each change."
+        if let folder = backupSettings.folderURL { panel.directoryURL = folder }
+        return panel.runModal() == .OK ? panel.url : nil
     }
 
     /// Backup accounts not already in the vault, with fresh ids so a restore

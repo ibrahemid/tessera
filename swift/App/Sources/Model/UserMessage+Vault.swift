@@ -7,7 +7,7 @@ extension UserMessage {
     static let couldNotOpenVault = "Couldn’t open that vault."
     static let cancelButton = "Cancel"
     static let vaultSwitchBody =
-        "The app will use this file from now on. To copy accounts out of a backup instead, use Restore from backup."
+        "The app will use this file from now on. To copy accounts out of a backup instead, use Restore… in Settings > Backup."
     static let vaultSwitchConfirm = "Use this vault"
     static let vaultFilePanelMessage =
         "Choose the tess vault file. The CLI keeps it at ~/.local/share/tessera/vault.json."

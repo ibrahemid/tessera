@@ -281,7 +281,8 @@ struct KeyLifecycle: Sendable {
             guard legacyGuard.allSatisfy(freshEnvelope.containsWrap) else { throw MigrationError.legacyWrapChanged }
             guard Self.hasSameWraps(freshEnvelope, envelope) else { throw MigrationError.wrapsChanged }
             let next = fresh.accounts == accounts ? candidate : try candidate.reseal(accounts: fresh.accounts, dek: dek)
-            return VaultCommit(envelope: next, accounts: fresh.accounts, dek: dek, backupPolicy: .copyCurrent)
+            return VaultCommit(envelope: next, accounts: fresh.accounts, dek: dek, backupPolicy: .copyCurrent,
+                               isRotation: true)
         }
         try checkpoint.reached(.committed)
 
@@ -381,7 +382,9 @@ struct KeyLifecycle: Sendable {
         do {
             let committed = try await transaction.commit(heldDEK: heldDEK) { fresh in
                 seen.set(fresh.snapshot.bytes)
-                return try transform(fresh)
+                let commit = try transform(fresh)
+                seen.set(commit)
+                return commit
             }
             return (committed, seen.value ?? fallback)
         } catch {
@@ -393,7 +396,8 @@ struct KeyLifecycle: Sendable {
             }
             guard let accounts = try? snapshot.envelope.open(dek: dek) else { throw error }
             return (CommittedVault(envelope: snapshot.envelope, accounts: accounts, dek: dek, bytes: snapshot.bytes,
-                                   modifiedAt: snapshot.modifiedAt), seen.value ?? fallback)
+                                   modifiedAt: snapshot.modifiedAt, isRotation: seen.isRotation),
+                    seen.value ?? fallback)
         }
     }
 
@@ -562,7 +566,9 @@ struct KeyLifecycle: Sendable {
 }
 
 private final class SeenBytes: Sendable {
-    private let state = OSAllocatedUnfairLock<Data?>(initialState: nil)
-    func set(_ bytes: Data) { state.withLock { $0 = bytes } }
-    var value: Data? { state.withLock { $0 } }
+    private let state = OSAllocatedUnfairLock<(bytes: Data?, isRotation: Bool)>(initialState: (nil, false))
+    func set(_ bytes: Data) { state.withLock { $0.bytes = bytes } }
+    func set(_ commit: VaultCommit) { state.withLock { $0.isRotation = commit.isRotation } }
+    var value: Data? { state.withLock { $0.bytes } }
+    var isRotation: Bool { state.withLock { $0.isRotation } }
 }

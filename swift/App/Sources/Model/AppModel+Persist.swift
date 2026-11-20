@@ -31,6 +31,8 @@ struct PersistenceState {
     var settled: UInt64 = 0
     var latestCommit: UInt64 = 0
     var tail: Task<Void, Never>?
+    var backupTail: Task<Void, Never>?
+    var isBackupRotationPending = false
     var shown: [ShownChange] = []
     var whenSettled: (@MainActor () -> Void)?
 
@@ -57,6 +59,7 @@ protocol VaultPersisting: PendingCommitFlushing {
     func lock(reason: LockReason)
     func copyToPasteboard(_ value: String, kind: SecretClipboard.Kind, to pasteboard: any SecretPasteboard) -> Bool
     func announce(_ text: String)
+    func backUpCommit(_ committed: CommittedVault)
 }
 
 enum VaultChange {
@@ -122,6 +125,8 @@ enum VaultChange {
 }
 
 extension VaultPersisting {
+    func backUpCommit(_ committed: CommittedVault) {}
+
     @discardableResult
     func mutate(_ change: @escaping AccountChange) -> Bool {
         do {
@@ -193,6 +198,7 @@ extension VaultPersisting {
         vaultAccounts = next
         dek = committed.dek
         lastVaultModified = committed.modifiedAt
+        backUpCommit(committed)
     }
 
     func reportFailure(_ error: any Error) {
@@ -225,6 +231,7 @@ extension VaultPersisting {
             } else {
                 envelope = committed.envelope
                 lastVaultModified = committed.modifiedAt
+                backUpCommit(committed)
             }
         case .failed(let error) where (error as? VaultWriteError) == .keyChanged:
             lock(reason: .keyChanged)

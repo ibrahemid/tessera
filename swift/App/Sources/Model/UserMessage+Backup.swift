@@ -6,8 +6,9 @@ extension UserMessage {
         "Automatic backups need a recovery passphrase. Set one in Settings > Security."
     static let backupFolderUnavailable = "Can’t reach the backup folder. Choose it again."
     static let backupOff = "Off"
-    static let backupReady = "On. Tessera saves a backup to this folder after each change."
+    static let backupReady = "Tessera saves a backup here after each change. It opens with the recovery passphrase."
     static let noAutomaticBackupYet = "No backup yet"
+    static let backupFolderNotKept = "Couldn’t keep access to that folder. Choose another one."
 
     static func text(for e: AutoBackupError) -> String {
         switch e {
@@ -40,9 +41,7 @@ extension UserMessage {
     static func lastAutomaticBackup(_ result: BackupResult?) -> String {
         guard let result else { return noAutomaticBackupYet }
         if let failure = result.failure { return failure }
-        let time = result.at.formatted(date: .abbreviated, time: .shortened)
-        guard let fileName = result.fileName else { return "Saved \(time)" }
-        return "Saved \(fileName), \(time)"
+        return result.at.formatted(date: .abbreviated, time: .shortened)
     }
 
     private static func backupReason(_ code: Int32) -> String {

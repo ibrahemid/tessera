@@ -249,13 +249,14 @@ struct SettingsView: View {
 
     private var backupTab: some View {
         Form {
+            AutomaticBackupSection(settings: model.backupSettings)
             Section("Encrypted backup") {
-                LabeledContent("Last backup", value: lastBackupText)
-                Button("Export encrypted backup…") { exporting = true }
+                LabeledContent("Last export", value: lastBackupText)
+                Button("Export…") { exporting = true }
                     .disabled(model.isLocked || model.accounts.isEmpty)
                 feedbackLine(.export)
                 VStack(alignment: .leading, spacing: 6) {
-                    Button("Restore from backup…") { restoring = true }
+                    Button("Restore…") { restoring = true }
                         .disabled(model.isLocked)
                     hint("Adds the accounts from a backup to this vault. The backup file isn’t changed.")
                 }

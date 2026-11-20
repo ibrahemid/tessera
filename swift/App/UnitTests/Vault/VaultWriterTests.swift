@@ -55,6 +55,26 @@ final class VaultWriterTests: XCTestCase {
         }
     }
 
+    func testARotationCommitComesBackMarked() async throws {
+        for access in allAccess {
+            let location = try makeLocation(access)
+            let created = try await makeVault(at: location)
+            let writer = VaultWriter(location: location, queue: makeQueue())
+            let appendAWS = VaultFiles.appending(aws, dek: created.dek)
+
+            let plain = try await writer.commit(heldDEK: created.dek, VaultFiles.appending(github, dek: created.dek))
+            let rotated = try await writer.commit(heldDEK: created.dek) { opened in
+                var commit = try appendAWS(opened)
+                commit.isRotation = true
+                return commit
+            }
+
+            XCTAssertFalse(plain.isRotation)
+            XCTAssertTrue(rotated.isRotation)
+            XCTAssertEqual(rotated.accounts, [github, aws])
+        }
+    }
+
     func testCommitStartsFromTheFileNotFromAnEarlierRead() async throws {
         for access in allAccess {
             let location = try makeLocation(access)

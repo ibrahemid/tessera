@@ -90,7 +90,7 @@ enum UserMessage {
             }
         case .noPassphraseWrap:
             return context == .restore
-                ? "This file has no backup password. Choose a file made with Export encrypted backup."
+                ? "This file has no backup password. Choose a file made with Export… in Settings > Backup."
                 : "This vault has no passphrase. Open it with Touch ID."
         case .corrupt, .unsupportedVersion, .unsupportedAEAD, .badBase64:
             return damagedFile(context)

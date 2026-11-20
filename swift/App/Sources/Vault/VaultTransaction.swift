@@ -33,6 +33,7 @@ struct VaultCommit: Sendable {
     let accounts: [Account]
     let dek: Data
     let backupPolicy: BackupPolicy
+    var isRotation: Bool = false
 }
 
 struct CommittedVault: Sendable {
@@ -41,6 +42,7 @@ struct CommittedVault: Sendable {
     let dek: Data
     let bytes: Data
     let modifiedAt: Date?
+    var isRotation: Bool = false
 }
 
 struct DamagedVaultInfo: Sendable, Equatable {

@@ -288,6 +288,37 @@ final class KeyLifecycleTests: XCTestCase {
         XCTAssertEqual(rig.items.accounts, [])
     }
 
+    func testRotationComesBackMarked() async throws {
+        let (rig, outcome) = try await rotateWithoutEnclave(fault: nil)
+
+        XCTAssertTrue(outcome.committed.isRotation)
+        XCTAssertEqual(rig.disk.vault, outcome.committed.bytes)
+    }
+
+    func testARotationThatLandsDespiteAReportedFailureComesBackMarked() async throws {
+        let (rig, outcome) = try await rotateWithoutEnclave(fault: .failAfterRename)
+
+        XCTAssertTrue(outcome.committed.isRotation)
+        XCTAssertEqual(rig.disk.vault, outcome.committed.bytes)
+    }
+
+    private func rotateWithoutEnclave(fault: FakeVaultDisk.CommitFault?)
+        async throws -> (LifecycleRig, MigrationOutcome) {
+        let rig = try makeRig(.folder, isEnclaveAvailable: false)
+        var envelope = try Envelope.create(accounts: KeyFixture.accounts, passphrase: recovery, argon2: rig.argon2)
+        let dek = try envelope.recoverDEK(passphrase: recovery, argon2: rig.argon2)
+        try envelope.addPassphraseWrap(dek: dek, passphrase: appKey, argon2: rig.argon2)
+        try rig.write(envelope)
+        let start = try await rig.openExisting(passphrases: [appKey])
+        let salt = try start.envelope.recoverDEKAndSalt(passphrase: appKey, argon2: rig.argon2).salt
+        if let fault { rig.disk.injectCommitFault(fault, onCommit: rig.disk.commits + 1) }
+
+        let outcome = try await rig.lifecycle().rotate(opened: start.opened, heldDEK: start.dek, newPassphrase: next,
+                                                       appKey: AppKeyWrap(passphrase: appKey, salt: salt),
+                                                       requireBiometrics: false, context: nil)
+        return (rig, outcome)
+    }
+
     // MARK: - Create
 
     func testCreateWritesAVaultOpenedByTheNewKey() async throws {

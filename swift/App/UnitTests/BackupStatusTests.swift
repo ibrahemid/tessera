@@ -179,11 +179,9 @@ final class BackupStatusTests: XCTestCase {
                        UserMessage.text(for: BackupStatus.ready(last: nil)))
     }
 
-    func testLastBackupLineShowsTheFileOrTheFailure() {
+    func testLastBackupLineShowsTheTimeOrTheFailure() {
         XCTAssertEqual(UserMessage.lastAutomaticBackup(nil), UserMessage.noAutomaticBackupYet)
-        let line = UserMessage.lastAutomaticBackup(success)
-        XCTAssertTrue(line.contains("tessera-backup-20261120.json"), line)
-        XCTAssertTrue(line.contains(at.formatted(date: .abbreviated, time: .shortened)), line)
+        XCTAssertEqual(UserMessage.lastAutomaticBackup(success), at.formatted(date: .abbreviated, time: .shortened))
         XCTAssertEqual(UserMessage.lastAutomaticBackup(failure), failure.failure)
     }
 }
