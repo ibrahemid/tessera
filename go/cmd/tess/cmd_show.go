@@ -61,6 +61,11 @@ func newShowCmd() *cobra.Command {
 				out(cmd, "%s", mustJSON(newShowRecord(a)))
 				return nil
 			}
+			if withSecret {
+				if err := otpauth.CheckType(a); err != nil {
+					return err
+				}
+			}
 			var link string
 			if withQR || withURI {
 				if link, err = otpauth.Format(a); err != nil {

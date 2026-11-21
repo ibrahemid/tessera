@@ -194,3 +194,36 @@ func TestShowRefusesALinkForAnUnknownType(t *testing.T) {
 		t.Fatalf("show okta: err %v stdout %q", err, stdout)
 	}
 }
+
+func TestShowRefusesTheSetupKeyOfAnUnknownType(t *testing.T) {
+	for _, tc := range []struct {
+		typ  account.Type
+		want string
+	}{
+		{"future-otp", `error: account "f": unknown type "future-otp"; update Tessera to export it` + "\n"},
+		{"", `error: account "f": unknown type ""; update Tessera to export it` + "\n"},
+		{"TOTP", `error: account "f": unknown type "TOTP"; update Tessera to export it` + "\n"},
+		{" totp ", `error: account "f": unknown type " totp "; update Tessera to export it` + "\n"},
+	} {
+		path := withVault(t)
+		a := futureAccount()
+		a.Type = tc.typ
+		known := handled("a", "ACME", "x", "acme")
+		sealAsWritten(t, path, []account.Account{a, known})
+		for _, args := range [][]string{{"--secret"}, {"--secret", "--uri"}} {
+			stdout, stderr, err := runRootStreams(t, append([]string{"show", "okta"}, args...)...)
+			var unknown *otpauth.UnknownTypeError
+			if !errors.As(err, &unknown) || stdout != "" || stderr != tc.want {
+				t.Errorf("type %q, show okta %v: err %v\nstdout %q\nstderr %q", tc.typ, args, err, stdout, stderr)
+			}
+		}
+		stdout, stderr, err := runRootStreams(t, "show", "okta", "--secret", "--json")
+		if !errors.Is(err, errShowJSONSecret) || stdout != "" || stderr != "error: "+errShowJSONSecret.Error()+"\n" {
+			t.Errorf("type %q, show okta --secret --json: err %v\nstdout %q\nstderr %q", tc.typ, err, stdout, stderr)
+		}
+		stdout, _, err = runRootStreams(t, "show", "acme", "--secret")
+		if want := "secret     " + base32x.EncodeNoPad(known.Secret) + "\n"; err != nil || !strings.HasSuffix(stdout, want) {
+			t.Errorf("type %q, show acme --secret: err %v stdout %q", tc.typ, err, stdout)
+		}
+	}
+}

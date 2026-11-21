@@ -135,7 +135,7 @@ The other export routes:
 Every route except `--file` leaves the Trash out. It also leaves out an account
 of a type this version of `tess` does not know, written by a newer version, and
 names it on stderr. Naming that account alone, in `tess export` or in
-`tess show --uri` or `--qr`, fails instead.
+`tess show --secret`, `--uri` or `--qr`, fails instead.
 
 ### Files and overwrites
 
