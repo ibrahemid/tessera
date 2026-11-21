@@ -32,9 +32,14 @@ func snapshotAccounts(accts []account.Account, idxs []int) []account.Account {
 // position. Any account that is gone or differs from its snapshot fails the
 // whole check with errChangedWhileAsking.
 func unchangedIndices(accts []account.Account, snap []account.Account) ([]int, error) {
+	ids := make([]string, len(snap))
+	for n, want := range snap {
+		ids[n] = want.ID
+	}
+	pos := indexByIDs(accts, ids)
 	idxs := make([]int, 0, len(snap))
 	for _, want := range snap {
-		i := indexByID(accts, want.ID)
+		i := pos[want.ID]
 		if i < 0 || !reflect.DeepEqual(accts[i], want) {
 			return nil, errChangedWhileAsking
 		}

@@ -95,23 +95,32 @@ func dedupeAccounts(cmd *cobra.Command, yes bool) error {
 			return nil
 		}
 	}
-	err = s.mutate(func(fresh *session) error {
-		if _, err := unchangedIndices(fresh.accounts, snap); err != nil {
-			return err
-		}
-		ts := now().Unix()
-		for _, e := range extras {
-			i := indexByID(fresh.accounts, e.ID)
-			fresh.accounts[i].DeletedAt = ts
-			fresh.accounts[i].UpdatedAt = ts
-		}
-		return nil
-	})
+	err = s.mutate(func(fresh *session) error { return trashExtras(fresh, snap, extras) })
 	if err != nil {
 		return err
 	}
 	out(cmd, "Moved %s to the Trash", duplicateCount(len(extras)))
 	out(cmd, "%s", restoreHint(extras))
+	return nil
+}
+
+// trashExtras moves extras to the Trash, after checking that no account of snap
+// changed since the duplicates were found.
+func trashExtras(fresh *session, snap, extras []account.Account) error {
+	if _, err := unchangedIndices(fresh.accounts, snap); err != nil {
+		return err
+	}
+	ids := make([]string, len(extras))
+	for n, e := range extras {
+		ids[n] = e.ID
+	}
+	pos := indexByIDs(fresh.accounts, ids)
+	ts := now().Unix()
+	for _, e := range extras {
+		i := pos[e.ID]
+		fresh.accounts[i].DeletedAt = ts
+		fresh.accounts[i].UpdatedAt = ts
+	}
 	return nil
 }
 

@@ -88,6 +88,11 @@ check_linux() {
   "$ROOT/test/linux/run.sh" --go-test
 }
 
+check_go_test_time() {
+  env XDG_DATA_HOME="$LOG_DIR/xdg" TESSERA_VAULT= go -C "$ROOT/go" test -count=1 ./internal/detect ./internal/importers ./internal/timetest &&
+    env XDG_DATA_HOME="$LOG_DIR/xdg" TESSERA_VAULT= go -C "$ROOT/go" test -count=1 -run 'TimeGrowsLinearly$' ./cmd/tess
+}
+
 # The CLI links no HTTP, TLS or other network client code on any platform it ships for.
 check_go_no_network() {
   for target_os in darwin linux windows; do
@@ -106,7 +111,7 @@ gate_go() {
   run_check go-vet-gendocs go -C "$ROOT/go" vet -tags gendocs ./cmd/tess
   run_check go-test-gendocs env XDG_DATA_HOME="$LOG_DIR/xdg" TESSERA_VAULT= go -C "$ROOT/go" test -race -tags gendocs ./cmd/tess
   run_check go-test env XDG_DATA_HOME="$LOG_DIR/xdg" TESSERA_VAULT= go -C "$ROOT/go" test -race ./...
-  run_check go-test-time env XDG_DATA_HOME="$LOG_DIR/xdg" TESSERA_VAULT= go -C "$ROOT/go" test -count=1 ./internal/detect ./internal/importers ./internal/timetest
+  run_check go-test-time check_go_test_time
   if command -v govulncheck >/dev/null 2>&1; then
     run_check go-vuln check_govuln
   fi

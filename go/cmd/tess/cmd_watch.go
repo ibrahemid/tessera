@@ -452,9 +452,11 @@ func applyWatchEdit(fresh *session, id string, e tui.Edit) error {
 // repeats, in the order typed.
 func parseWatchTags(text string) []string {
 	var tags []string
+	seen := map[string]bool{}
 	for _, part := range strings.Split(text, ",") {
 		t := account.CleanText(part)
-		if t != "" && !slices.Contains(tags, t) {
+		if t != "" && !seen[t] {
+			seen[t] = true
 			tags = append(tags, t)
 		}
 	}

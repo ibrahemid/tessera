@@ -324,10 +324,18 @@ const reasonAlreadyInVault = "already in the vault"
 // s is nil when nothing reached the vault.
 func reportImport(cmd *cobra.Command, s *session, merged mergeResult, problems problemList, asJSON bool) {
 	failed := problems.count()
+	var addedIDs []string
 	for _, o := range merged.outcomes {
-		if o.status == outcomeFailed {
+		switch o.status {
+		case outcomeFailed:
 			failed++
+		case outcomeAdded:
+			addedIDs = append(addedIDs, o.id)
 		}
+	}
+	var pos map[string]int
+	if s != nil {
+		pos = indexByIDs(s.accounts, addedIDs)
 	}
 	if asJSON {
 		r := importReport{Items: make([]importItem, 0, len(merged.outcomes)+len(problems.listed)),
@@ -336,10 +344,8 @@ func reportImport(cmd *cobra.Command, s *session, merged mergeResult, problems p
 			item := importItem{Status: string(o.status), Issuer: &o.issuer, Account: &o.account, Type: &o.typ, Reason: o.reason}
 			if o.status == outcomeAdded {
 				item.ID = o.id
-				if s != nil {
-					if i := indexByID(s.accounts, o.id); i >= 0 {
-						item.Handle = s.accounts[i].Handle
-					}
+				if i, ok := pos[o.id]; ok && i >= 0 {
+					item.Handle = s.accounts[i].Handle
 				}
 			}
 			r.Items = append(r.Items, item)
@@ -355,7 +361,7 @@ func reportImport(cmd *cobra.Command, s *session, merged mergeResult, problems p
 		switch o.status {
 		case outcomeAdded:
 			h := ""
-			if i := indexByID(s.accounts, o.id); i >= 0 {
+			if i, ok := pos[o.id]; ok && i >= 0 {
 				h = displayHandle(s.accounts[i])
 			}
 			out(cmd, "Added %s as %s", o.label, h)
