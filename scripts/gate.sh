@@ -162,15 +162,82 @@ check_app_release_build() {
   }
 }
 
+# Swift source lines under swift/App/Sources that match the pattern $1 outside a region compiled only with DEBUG.
+# Text that matches $2 is ignored.
+debug_only_violations() {
+  # shellcheck disable=SC2016
+  find "$ROOT/swift/App/Sources" -name '*.swift' -print0 | xargs -0 awk -v names="$1" -v allow="$2" '
+    function cond_state(c) {
+      gsub(/[ \t]/, "", c)
+      if (c == "DEBUG") return "debug"
+      if (c == "!DEBUG") return "release"
+      if (c !~ /\|\|/ && (c ~ /^DEBUG&&/ || c ~ /&&DEBUG$/ || c ~ /&&DEBUG&&/)) return "debug"
+      return "other"
+    }
+    FNR == 1 { depth = 0 }
+    /^[ \t]*#if[ \t]/ {
+      c = $0; sub(/^[ \t]*#if[ \t]+/, "", c); sub(/[ \t]*\/\/.*$/, "", c)
+      depth++; state[depth] = cond_state(c); first[depth] = state[depth]; next
+    }
+    /^[ \t]*#elseif[ \t]/ { if (depth > 0) state[depth] = "other"; next }
+    /^[ \t]*#else([ \t]|$)/ {
+      if (depth > 0) {
+        if (first[depth] == "debug") state[depth] = "release"
+        else if (first[depth] == "release") state[depth] = "debug"
+        else state[depth] = "other"
+      }
+      next
+    }
+    /^[ \t]*#endif/ { if (depth > 0) depth--; next }
+    {
+      line = $0
+      if (allow != "") gsub(allow, "", line)
+      if (line !~ names) next
+      for (i = 1; i <= depth; i++) if (state[i] == "debug") next
+      printf "%s:%d: %s\n", FILENAME, FNR, $0
+    }
+  ' | sed "s#^$ROOT/##"
+}
+
+# Launch switches, environment names, test doubles and harness types exist only in DEBUG builds, `--selftest` aside.
+# The source is the proof: an optimized build keeps a string of 15 bytes or fewer in registers, where strings(1)
+# cannot see it, and a type with no stored state leaves no name behind.
+check_app_debug_only() {
+  types="InMemoryKeyItemStore SoftwareEnclaveKey UITestOwnerAuthenticator SelfTestSE MarketingShot Screenshots"
+  rc=0
+  found="$(debug_only_violations '"(--[a-z][a-z-]*|-uitest[a-z-]*|TESSERA_[A-Z_]+)"' '"--selftest"' | head -n 20)"
+  [ -z "$found" ] || { printf 'launch switches or environment names outside #if DEBUG:\n%s\n' "$found"; rc=1; }
+  for name in $types; do
+    declared="(class|struct|enum|actor)[ \t]+$name([^A-Za-z0-9_]|\$)"
+    grep -rqE --include='*.swift' "$declared" "$ROOT/swift/App/Sources" ||
+      { printf '%s is not declared under swift/App/Sources: update the list in this check\n' "$name"; rc=1; }
+    found="$(debug_only_violations "$declared" '')"
+    [ -z "$found" ] || { printf 'declared outside #if DEBUG:\n%s\n' "$found"; rc=1; }
+  done
+  return "$rc"
+}
+
+# Names strings(1) can see in a Release build: types with stored state and literals over 15 bytes.
 check_app_release_symbols() {
-  doubles="InMemoryKeyItemStore|SoftwareEnclaveKey|UITestOwnerAuthenticator|-uitest|TESSERA_VAULT|TESSERA_UITEST_DIR|--selftest-se|com\.ibrahemid\.tessera\.selftest"
   bin="$(derived_data)-release/Build/Products/Release/Tessera.app/Contents/MacOS/Tessera"
   [ -f "$bin" ] || { printf 'no Release binary at %s\n' "$bin"; return 1; }
   debug="$(derived_data)/Build/Products/Debug/Tessera.app/Contents/MacOS"
-  control="$(cat "$debug/Tessera" "$debug/Tessera.debug.dylib" 2>/dev/null | strings -a | grep -cE -- "$doubles")"
-  [ "${control:-0}" -gt 0 ] || { printf 'the Debug build in %s shows none of the names, so their absence from Release proves nothing\n' "$debug"; return 1; }
-  found="$(strings -a "$bin" | grep -E -- "$doubles" | sort -u | head -n 10)"
-  [ -z "$found" ] || { printf 'test doubles or test switches in the Release binary:\n%s\n' "$found"; return 1; }
+  debug_strings="$LOG_DIR/app-debug.strings"
+  release_strings="$LOG_DIR/app-release.strings"
+  cat "$debug/Tessera" "$debug/Tessera.debug.dylib" 2>/dev/null | strings -a >"$debug_strings"
+  strings -a "$bin" >"$release_strings"
+  rc=0
+  for name in InMemoryKeyItemStore SoftwareEnclaveKey UITestOwnerAuthenticator com.ibrahemid.tessera.selftest \
+    TESSERA_SHOT_CAPTURES TESSERA_ALLOW_CAPTURE; do
+    grep -qF -- "$name" "$debug_strings" ||
+      { printf '%s is not in the Debug build in %s, so its absence from Release proves nothing\n' "$name" "$debug"; rc=1; }
+    if grep -qF -- "$name" "$release_strings"; then
+      printf '%s is in the Release binary\n' "$name"
+      rc=1
+    fi
+  done
+  rm -f "$debug_strings" "$release_strings"
+  return "$rc"
 }
 
 check_app_release_settings() (
@@ -224,6 +291,7 @@ report_app_skips() {
 gate_app() {
   run_check app-entitlements check_entitlements
   run_check app-ellipsis check_app_ellipsis
+  run_check app-debug-only check_app_debug_only
   run_check app-build check_app_build
   run_check app-unit check_app_unit
   report_app_skips
