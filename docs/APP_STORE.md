@@ -66,13 +66,19 @@ proving Go and Swift cross-decrypt on every change.
 - `com.apple.security.files.bookmarks.app-scope`: persist a security-scoped
   bookmark to a vault file the user opens (a vault shared with the `tess` CLI),
   so the app reopens it on later launches without re-prompting.
+- `keychain-access-groups`: one entry, `$(AppIdentifierPrefix)$(PRODUCT_BUNDLE_IDENTIFIER)`,
+  the access group of the app's data protection keychain items (the app key and
+  each Secure Enclave key's data representation).
 
 Nothing else. Tessera makes no network requests; adding a network entitlement it
 doesn't use invites rejection.
 
+`swift/App/Resources/Tessera-AdHoc.entitlements` is the same file without
+`keychain-access-groups`, for ad hoc signed builds (`scripts/gate.sh app`
+checks the two stay that way).
+
 No camera entitlement (on-screen QR uses ScreenCaptureKit, which is TCC-gated at
-runtime, not entitlement-gated). Local Keychain/Secure Enclave needs no
-entitlement for a device-local app id.
+runtime, not entitlement-gated).
 
 ## Privacy manifest
 
@@ -106,10 +112,11 @@ submission sheet (`docs/app-store-submission.html`) and are removed for good.
 Neither ever reached the live listing; the shipped 1.0.2 description carries
 neither string.
 
-- **No menu bar.** The app has no `NSStatusItem` and no `MenuBarExtra`. Menu-bar
-  quick access is a post-v1 idea (see the comment in `TesseraApp.swift`). Nothing
-  in the listing, the review notes, or the screenshots may mention it until it
-  ships.
+- **Menu bar.** The v1.0.0 sheet described a menu bar item the app did not have.
+  The app now has one: an `NSStatusItem` that opens the account list in a
+  popover (`StatusItemController.swift`), shown unless Settings > Show in menu
+  bar is off (`tessera.menuBar`), and opened by the optional global shortcut
+  when hidden (`QuickAccessSettings.swift`).
 - **The CLI is not inside the app bundle.** `Tessera.app` contains one binary,
   the app. `tess` is a separate free download, so the copy says so instead of
   "the included tess command-line tool".

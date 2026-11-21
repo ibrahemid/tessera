@@ -72,9 +72,14 @@ names, repeated names and groups the file does not define are dropped.
 An account with the same type, issuer, account name (case-insensitive) and
 secret as a live account in the vault, or as one earlier in the same import, is
 skipped and listed as already in the vault. Each item that fails is listed with its source and the reason, and the
-rest of the batch is still imported. `tess import` exits with an error only
-when nothing was imported and something failed. `--json` writes the same
-report as JSON.
+rest of the batch is still imported. The report lists the first 100 problems
+and counts the rest. `tess import` exits with an error only when nothing was
+imported and something failed. `--json` writes the same report as JSON.
+
+One input yields at most 100000 accounts. An input with more is refused whole
+with `input has more than 100000 accounts`. A file over 64 MiB is refused
+before it is parsed, and an image over 32 MiB or 40,000,000 pixels before it is
+decoded.
 
 ## Out of Tessera
 
