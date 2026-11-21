@@ -207,10 +207,10 @@ check_app_debug_only() {
   rc=0
   found="$(debug_only_violations '"(--[a-z][a-z-]*|-uitest[a-z-]*|TESSERA_[A-Z_]+)"' '"--selftest"' | head -n 20)"
   [ -z "$found" ] || { printf 'launch switches or environment names outside #if DEBUG:\n%s\n' "$found"; rc=1; }
-  for name in $types; do
-    declared="(class|struct|enum|actor)[ \t]+$name([^A-Za-z0-9_]|\$)"
+  for type_name in $types; do
+    declared="(class|struct|enum|actor)[ \t]+$type_name([^A-Za-z0-9_]|\$)"
     grep -rqE --include='*.swift' "$declared" "$ROOT/swift/App/Sources" ||
-      { printf '%s is not declared under swift/App/Sources: update the list in this check\n' "$name"; rc=1; }
+      { printf '%s is not declared under swift/App/Sources: update the list in this check\n' "$type_name"; rc=1; }
     found="$(debug_only_violations "$declared" '')"
     [ -z "$found" ] || { printf 'declared outside #if DEBUG:\n%s\n' "$found"; rc=1; }
   done
@@ -227,12 +227,12 @@ check_app_release_symbols() {
   cat "$debug/Tessera" "$debug/Tessera.debug.dylib" 2>/dev/null | strings -a >"$debug_strings"
   strings -a "$bin" >"$release_strings"
   rc=0
-  for name in InMemoryKeyItemStore SoftwareEnclaveKey UITestOwnerAuthenticator com.ibrahemid.tessera.selftest \
+  for symbol in InMemoryKeyItemStore SoftwareEnclaveKey UITestOwnerAuthenticator com.ibrahemid.tessera.selftest \
     TESSERA_SHOT_CAPTURES TESSERA_ALLOW_CAPTURE; do
-    grep -qF -- "$name" "$debug_strings" ||
-      { printf '%s is not in the Debug build in %s, so its absence from Release proves nothing\n' "$name" "$debug"; rc=1; }
-    if grep -qF -- "$name" "$release_strings"; then
-      printf '%s is in the Release binary\n' "$name"
+    grep -qF -- "$symbol" "$debug_strings" ||
+      { printf '%s is not in the Debug build in %s, so its absence from Release proves nothing\n' "$symbol" "$debug"; rc=1; }
+    if grep -qF -- "$symbol" "$release_strings"; then
+      printf '%s is in the Release binary\n' "$symbol"
       rc=1
     fi
   done
