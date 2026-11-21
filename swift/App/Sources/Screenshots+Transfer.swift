@@ -60,6 +60,10 @@ extension Screenshots {
                 AnyView(MergeVaultView(fileName: "laptop-vault.json", version: 2, needsPassphrase: true,
                                        passphrase: "correct-horse"))
             },
+            Shot(screen: "merge", variant: "passphrase-shown") {
+                AnyView(MergeVaultView(fileName: "laptop-vault.json", version: 2, needsPassphrase: true,
+                                       passphrase: "correct-horse", showsPassphrase: true))
+            },
             Shot(screen: "merge", variant: "wrong-passphrase") {
                 AnyView(MergeVaultView(fileName: "laptop-vault.json", version: 2, needsPassphrase: true,
                                        passphrase: "wrong-horse",

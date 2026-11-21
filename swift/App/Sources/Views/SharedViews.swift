@@ -73,7 +73,25 @@ struct FieldBox<Content: View>: View {
             .textFieldStyle(.plain).font(Typo.label(13)).foregroundStyle(Palette.textPrimary)
             .padding(.horizontal, 11).padding(.vertical, 9)
             .background(Palette.surfaceHi, in: RoundedRectangle(cornerRadius: 9))
-            .overlay(RoundedRectangle(cornerRadius: 9).stroke(Palette.border, lineWidth: 1))
+            .overlay(RoundedRectangle(cornerRadius: 9).stroke(Palette.fieldBorder, lineWidth: 1))
+    }
+}
+
+/// A field with its name above it.
+struct LabeledField<Content: View>: View {
+    let label: String
+    @ViewBuilder var content: Content
+
+    init(_ label: String, @ViewBuilder content: () -> Content) {
+        self.label = label
+        self.content = content()
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(label).font(Typo.label(11, .medium)).foregroundStyle(Palette.textSecondary)
+            FieldBox { content }
+        }
     }
 }
 
@@ -204,15 +222,12 @@ struct EmptyState: View {
         VStack(spacing: 12) {
             MosaicMark(side: 44)
             Text("No accounts yet").font(Typo.display(16)).foregroundStyle(Palette.textPrimary)
-            Text("Add your first account from an otpauth link or a QR code on screen.")
+            Text("Add your first account from a setup link or a QR code on screen.")
                 .multilineTextAlignment(.center).font(Typo.label(12)).foregroundStyle(Palette.textSecondary).frame(maxWidth: 320)
-            Button(action: add) {
-                Label("Add account", systemImage: "plus").font(Typo.label(12, .semibold)).foregroundStyle(Palette.accentInk)
-            }.buttonStyle(.plain).padding(.top, 2)
+            Button(action: add) { Label("Add Account", systemImage: "plus") }
+                .buttonStyle(.borderedProminent).tint(Palette.accentFill).padding(.top, 2)
             if let openExisting {
-                Button(action: openExisting) {
-                    Text("Use a vault created by the tess CLI").font(Typo.label(12)).foregroundStyle(Palette.textSecondary)
-                }.buttonStyle(.plain)
+                Button("Use a Vault Created by tess…", action: openExisting).buttonStyle(.bordered)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)

@@ -58,7 +58,7 @@ struct CountdownRing: View {
                 .animation(RingMotion.animates(from: previous, to: fraction, reduceMotion: reduceMotion)
                            ? .linear(duration: 1) : nil, value: fraction)
             Text("\(remaining)")
-                .font(.system(size: max(10, size * 0.34), weight: low ? .bold : .medium))
+                .font(.system(size: max(Typo.minimumSize, size * 0.34), weight: low ? .bold : .medium))
                 .monospacedDigit()
                 .foregroundStyle(low ? Palette.warning : Palette.textSecondary)
         }

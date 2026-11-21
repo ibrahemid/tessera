@@ -25,6 +25,7 @@ struct EditAccountView: View {
     @FocusState private var issuerFocused: Bool
     @FocusState private var noteFocused: Bool
     @ScaledMetric(relativeTo: .body) private var noteHeight: CGFloat = 54
+    @State private var noteTextHeight: CGFloat = 0
 
     init(account: Account) {
         self.account = account
@@ -57,33 +58,34 @@ struct EditAccountView: View {
     private var secretInput: SecretInput { ParameterEdit.secretInput(draft.secretText) }
     private var isBlocked: Bool { model.hasUnrecognizedAccount }
 
-    var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("Edit account").font(Typo.display(16)).foregroundStyle(Palette.textPrimary)
-                .frame(maxWidth: .infinity)
+    static func title(isReadOnly: Bool) -> String { isReadOnly ? "Account Details" : "Edit Account" }
 
+    /// The tallest the fields grow before they scroll, so the footer stays on screen.
+    static func fieldsCap(screenHeight: CGFloat) -> CGFloat { max(200, min(460, screenHeight - 320)) }
+
+    static func footer(isReadOnly: Bool, canSave: Bool, noteFocused: Bool,
+                       close: @escaping () -> Void, save: @escaping () -> Void) -> SheetButtons {
+        if isReadOnly { return .done(close) }
+        // Return in the note inserts a line break instead of saving.
+        return SheetButtons(cancel: SheetAction(title: "Cancel", perform: close),
+                           primary: SheetAction(title: "Save", enabled: canSave, perform: save),
+                           primaryIsDefault: !noteFocused)
+    }
+
+    var body: some View {
+        SheetScaffold(Self.title(isReadOnly: isBlocked),
+                      footer: Self.footer(isReadOnly: isBlocked, canSave: canSave, noteFocused: noteFocused,
+                                          close: { dismiss() }, save: attemptSave)) {
             if isBlocked {
                 ErrorLine(UserMessage.unknownTypeBlocksChanges).fixedSize(horizontal: false, vertical: true)
             }
-
-            Group { fields }.disabled(isBlocked)
-
+            CappedScroll(maxHeight: Self.fieldsCap(screenHeight: NSScreen.main?.visibleFrame.height ?? 800)) {
+                VStack(alignment: .leading, spacing: 12) { fields }
+                    .disabled(isBlocked)
+                    .padding(1)
+            }
             if let e = error { ErrorLine(e) }
-
-            HStack {
-                if isBlocked {
-                    Spacer()
-                    ActionButton("Done") { dismiss() }
-                } else {
-                    Button("Cancel") { dismiss() }.buttonStyle(.plain).foregroundStyle(Palette.textSecondary)
-                        .keyboardShortcut(.cancelAction)
-                    Spacer()
-                    // Return in the note inserts a line break instead of saving.
-                    ActionButton("Save", enabled: canSave, isDefault: !noteFocused) { attemptSave() }
-                }
-            }.font(Typo.label(12, .medium))
         }
-        .padding(24).frame(width: 360).background(Palette.background)
         .background(CaptureShield())
         .onAppear { if !isBlocked { issuerFocused = true } }
         .confirmationDialog(ParameterEdit.confirmationTitle(for: account), isPresented: $confirmingCodes,
@@ -96,18 +98,18 @@ struct EditAccountView: View {
     }
 
     @ViewBuilder private var fields: some View {
-        labeledField("Issuer") {
+        LabeledField("Issuer") {
             TextField("Issuer", text: $issuer)
                 .textFieldStyle(.plain).autocorrectionDisabled()
                 .focused($issuerFocused)
                 .onChange(of: issuer) { error = nil }
         }
-        labeledField("Account") {
+        LabeledField("Account") {
             TextField("Account", text: $accountLabel)
                 .textFieldStyle(.plain).autocorrectionDisabled()
                 .onChange(of: accountLabel) { error = nil }
         }
-        labeledField("Alias") {
+        LabeledField("Alias") {
             TextField("Alias", text: $alias)
                 .font(Typo.code(13)).textFieldStyle(.plain).autocorrectionDisabled()
                 .onChange(of: alias) { error = nil }
@@ -119,12 +121,12 @@ struct EditAccountView: View {
             Text("An alias is required. Type one to save.")
                 .font(Typo.label(11)).foregroundStyle(Palette.textSecondary)
         }
-        labeledField("Folder") {
+        LabeledField("Folder") {
             TextField("Folder", text: $folder)
                 .textFieldStyle(.plain).autocorrectionDisabled()
                 .onChange(of: folder) { error = nil }
         }
-        labeledField("Note") {
+        LabeledField("Note") {
             if isBlocked {
                 Text(note).font(Typo.label(13)).foregroundStyle(Palette.textSecondary)
                     .frame(maxWidth: .infinity, minHeight: noteHeight, alignment: .topLeading)
@@ -132,10 +134,12 @@ struct EditAccountView: View {
             } else {
                 TextEditor(text: $note)
                     .font(Typo.label(13)).scrollContentBackground(.hidden)
+                    .scrollIndicators(noteTextHeight > noteHeight ? .automatic : .never)
                     .autocorrectionDisabled()
                     .focused($noteFocused)
                     .frame(height: noteHeight)
                     .padding(.horizontal, -5)
+                    .background(alignment: .topLeading) { noteMeasure }
                     .accessibilityLabel("Note")
                     .onChange(of: note) { error = nil }
             }
@@ -149,7 +153,7 @@ struct EditAccountView: View {
                 Text("Advanced").font(Typo.label(12, .medium)).foregroundStyle(Palette.textPrimary)
                 Spacer()
                 if !showsAdvanced {
-                    Text(paramSummary(draft)).font(Typo.label(11)).foregroundStyle(Palette.textSecondary)
+                    Text(draft.summary).font(Typo.label(11)).foregroundStyle(Palette.textSecondary)
                 }
             }
             .contentShape(Rectangle())
@@ -166,7 +170,7 @@ struct EditAccountView: View {
 
     private var tagsField: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text("Tags").font(Typo.label(10, .medium)).foregroundStyle(Palette.textSecondary)
+            Text("Tags").font(Typo.label(11, .medium)).foregroundStyle(Palette.textSecondary)
             if !tags.isEmpty {
                 ChipFlow(spacing: 6) {
                     ForEach(tags, id: \.self) { tag in
@@ -200,56 +204,13 @@ struct EditAccountView: View {
 
     private var advanced: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 10) {
-                GridRow {
-                    Text("Type")
-                    Picker("Type", selection: Binding(get: { draft.type }, set: { draft.setType($0) })) {
-                        Text("Time-based (TOTP)").tag(OTPType.totp)
-                        Text("Counter (HOTP)").tag(OTPType.hotp)
-                        Text("Steam").tag(OTPType.steam)
-                        if !account.type.isRecognized {
-                            Text(RowSpeech.unavailable).tag(account.type)
-                        }
-                    }
-                    .labelsHidden().fixedSize()
-                }
-                if draft.type != .steam {
-                    GridRow {
-                        Text("Algorithm")
-                        Picker("Algorithm", selection: $draft.algorithm) {
-                            ForEach(ParameterDraft.algorithms, id: \.self) { Text($0).tag($0) }
-                        }
-                        .labelsHidden().fixedSize()
-                    }
-                    GridRow {
-                        Text("Digits")
-                        HStack(spacing: 6) {
-                            Text("\(draft.digits)").foregroundStyle(Palette.textPrimary).monospacedDigit()
-                            Stepper("Digits", value: $draft.digits, in: 6...8)
-                                .labelsHidden()
-                                .accessibilityValue("\(draft.digits)")
-                        }
-                    }
-                    if draft.type == .hotp {
-                        GridRow {
-                            Text("Counter")
-                            numberField("Counter", value: $draft.counter)
-                        }
-                    } else {
-                        GridRow {
-                            Text("Period")
-                            HStack(spacing: 8) {
-                                numberField("Period in seconds", value:Binding(get: { Int64(draft.period) },
-                                                                     set: { draft.period = Int(clamping: $0) }))
-                                Text("seconds")
-                            }
-                        }
-                    }
-                }
+            CodeParameterGrid(draft: $draft, unrecognizedType: account.type.isRecognized ? nil : account.type) {
+                error = nil
             }
-            labeledField("Replace setup key") {
-                TextField("Setup key or otpauth link", text: $draft.secretText)
-                    .font(Typo.code(13)).textFieldStyle(.plain).autocorrectionDisabled()
+            LabeledField("Replace setup key") {
+                TextField("Setup key or setup link", text: $draft.secretText)
+                    .font(draft.secretText.isEmpty ? Typo.label(13) : Typo.code(13))
+                    .textFieldStyle(.plain).autocorrectionDisabled()
                     .onChange(of: draft.secretText) {
                         error = nil
                         if case .link(let link) = secretInput { draft.adopt(link) }
@@ -259,16 +220,16 @@ struct EditAccountView: View {
                 ErrorLine(ParameterEditError.invalidSecret.text)
             }
         }
-        .font(Typo.label(12)).foregroundStyle(Palette.textSecondary)
     }
 
-    private func numberField(_ label: String, value: Binding<Int64>) -> some View {
-        FieldBox {
-            TextField(label, value: value, format: .number.grouping(.never))
-                .labelsHidden()
-                .onChange(of: value.wrappedValue) { error = nil }
-        }
-        .frame(width: 110)
+    /// The note's laid-out height, so the editor shows a scroller only once the text overflows.
+    private var noteMeasure: some View {
+        Text(verbatim: note.isEmpty ? " " : note).font(Typo.label(13))
+            .padding(.horizontal, 5)
+            .fixedSize(horizontal: false, vertical: true)
+            .hidden()
+            .accessibilityHidden(true)
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { noteTextHeight = $0 }
     }
 
     // MARK: Save
@@ -304,19 +265,79 @@ struct EditAccountView: View {
         dismiss()
     }
 
-    @ViewBuilder private func labeledField<Content: View>(_ label: String,
-                                                          @ViewBuilder _ field: () -> Content) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(label).font(Typo.label(10, .medium)).foregroundStyle(Palette.textSecondary)
-            FieldBox { field() }
+}
+
+/// The type, algorithm, digits and period or counter of a code, as Add and Edit show them.
+struct CodeParameterGrid: View {
+    @Binding var draft: ParameterDraft
+    var unrecognizedType: OTPType?
+    var onEdit: () -> Void = {}
+
+    var body: some View {
+        Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 10) {
+            GridRow {
+                Text("Type")
+                Picker("Type", selection: Binding(get: { draft.type }, set: { draft.setType($0) })) {
+                    ForEach(ParameterDraft.types, id: \.self) { Text(Self.title(for: $0)).tag($0) }
+                    if let unrecognizedType {
+                        Text(RowSpeech.unavailable).tag(unrecognizedType)
+                    }
+                }
+                .labelsHidden().fixedSize()
+            }
+            if draft.type != .steam {
+                GridRow {
+                    Text("Algorithm")
+                    Picker("Algorithm", selection: $draft.algorithm) {
+                        ForEach(ParameterDraft.algorithms, id: \.self) { Text($0).tag($0) }
+                    }
+                    .labelsHidden().fixedSize()
+                }
+                GridRow {
+                    Text("Digits")
+                    HStack(spacing: 6) {
+                        Text("\(draft.digits)").foregroundStyle(Palette.textPrimary).monospacedDigit()
+                        Stepper("Digits", value: $draft.digits, in: 6...8)
+                            .labelsHidden()
+                            .accessibilityValue("\(draft.digits)")
+                    }
+                }
+                if draft.type == .hotp {
+                    GridRow {
+                        Text("Counter")
+                        numberField("Counter", value: $draft.counter)
+                    }
+                } else {
+                    GridRow {
+                        Text("Period")
+                        HStack(spacing: 8) {
+                            numberField("Period in seconds", value: Binding(get: { Int64(draft.period) },
+                                                                            set: { draft.period = Int(clamping: $0) }))
+                            Text("seconds")
+                        }
+                    }
+                }
+            }
+        }
+        .font(Typo.label(12)).foregroundStyle(Palette.textSecondary)
+    }
+
+    static func title(for type: OTPType) -> String {
+        switch type {
+        case .totp: "Time-based (TOTP)"
+        case .hotp: "Counter (HOTP)"
+        case .steam: "Steam"
+        case .unrecognized: RowSpeech.unavailable
         }
     }
 
-    /// The current code parameters, e.g. "TOTP · SHA1 · 6 digits · 30s".
-    private func paramSummary(_ d: ParameterDraft) -> String {
-        var parts = [d.type.rawValue.uppercased(), d.algorithm, "\(d.digits) digits"]
-        parts.append(d.type == .hotp ? "counter \(d.counter)" : "\(d.period)s")
-        return parts.joined(separator: " · ")
+    private func numberField(_ label: String, value: Binding<Int64>) -> some View {
+        FieldBox {
+            TextField(label, value: value, format: .number.grouping(.never))
+                .labelsHidden()
+                .onChange(of: value.wrappedValue) { onEdit() }
+        }
+        .frame(width: 110)
     }
 }
 

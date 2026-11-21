@@ -223,23 +223,33 @@ final class SheetsImportSummaryTests: XCTestCase {
 
     func testLineCountsImagesWithoutQR() {
         let s = ImportSummary(added: 1, duplicates: 1, failures: [failure(.noQR), failure(.noQR), failure()])
-        XCTAssertEqual(s.line, "Added 1 · 1 duplicate skipped · 2 images had no QR code · 1 not imported")
+        XCTAssertEqual(s.line,
+                       "Added 1 account and skipped 1 duplicate. 2 images had no QR code and 1 item couldn’t be imported.")
+    }
+
+    func testLineIsOnePhraseWhenOnlyOneThingHappened() {
+        XCTAssertEqual(ImportSummary(added: 3, duplicates: 0, failures: []).line, "Added 3 accounts")
+        XCTAssertEqual(ImportSummary(added: 0, duplicates: 2, failures: []).line, "Skipped 2 duplicates")
+        XCTAssertEqual(ImportSummary(added: 0, duplicates: 0, failures: [failure()]).line, "1 item couldn’t be imported")
+        XCTAssertEqual(ImportSummary(added: 0, duplicates: 0, failures: []).line, "No accounts added")
     }
 
     func testLineWithEveryProblemListedHasNoCount() {
         let s = ImportSummary(added: 2, duplicates: 0, failures: Array(repeating: failure(), count: InputDetect.maxItemErrors))
         XCTAssertEqual(s.failures.count, InputDetect.maxItemErrors)
-        XCTAssertEqual(s.line, "Added 2 · 100 not imported")
+        XCTAssertEqual(s.line, "Added 2 accounts. 100 items couldn’t be imported.")
+        XCTAssertNil(s.listNote)
     }
 
-    func testLineSaysOnceHowManyProblemsAreNotListed() {
+    func testListNoteSaysOnceHowManyProblemsAreListed() {
         var problems = ImportProblems(Array(repeating: failure(), count: InputDetect.maxItemErrors - 1))
         problems.add(failure(.noQR))
         problems.add(failure(.noQR))
         problems.add(failure())
         let s = ImportSummary(added: 1, duplicates: 0, problems: problems)
         XCTAssertEqual(s.failures.count, InputDetect.maxItemErrors)
-        XCTAssertEqual(s.line, "Added 1 · 2 images had no QR code · 100 not imported · first 100 listed")
+        XCTAssertEqual(s.line, "Added 1 account. 2 images had no QR code and 100 items couldn’t be imported.")
+        XCTAssertEqual(s.listNote, "Showing the first 100.")
     }
 
     func testCountedItemErrorsAreNotListed() {
@@ -248,7 +258,8 @@ final class SheetsImportSummaryTests: XCTestCase {
         problems.add(report.errors, omitted: report.omittedErrors) { "Line \($0.line)" }
         let s = ImportSummary(added: 0, duplicates: 0, problems: problems)
         XCTAssertEqual(s.failures.map(\.source).last, "Line 100")
-        XCTAssertEqual(s.line, "Added 0 · 130 not imported · first 100 listed")
+        XCTAssertEqual(s.line, "130 items couldn’t be imported")
+        XCTAssertEqual(s.listNote, "Showing the first 100.")
     }
 }
 

@@ -29,22 +29,22 @@ struct ExportAccountsView: View {
     #endif
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Text("Export accounts").font(Typo.display(18)).foregroundStyle(Palette.textPrimary)
+        SheetScaffold("Export Accounts", footer: footer) {
             if let finished {
                 report(finished.format, finished.outcome)
-                HStack {
-                    Spacer()
-                    ActionButton("Done") { dismiss() }
-                }
             } else {
                 form
                 if let error { ErrorLine(error) }
-                footer
+            }
+        } leading: {
+            if busy {
+                ProgressView().controlSize(.small)
+                Text("Exporting…").font(Typo.label(12)).foregroundStyle(Palette.textSecondary)
+            } else if finished == nil, format.writesFolder {
+                Button("Show QR Codes…") { showingCodes = true }.buttonStyle(.bordered)
             }
         }
         .disabled(busy)
-        .padding(20).frame(width: 400).background(Palette.background)
         .onChange(of: model.isLocked) { _, locked in if locked { dismiss() } }
         .sheet(isPresented: $showingCodes) {
             TransferQRView(accounts: model.accountsToExport(scope, selectedIDs: selectedIDs))
@@ -76,22 +76,11 @@ struct ExportAccountsView: View {
         .onChange(of: scope) { _, _ in error = nil }
     }
 
-    private var footer: some View {
-        HStack(spacing: 10) {
-            if busy {
-                ProgressView().controlSize(.small)
-                Text("Exporting…").font(Typo.label(12)).foregroundStyle(Palette.textSecondary)
-            }
-            Spacer()
-            Button("Cancel") { dismiss() }.buttonStyle(.plain).foregroundStyle(Palette.textSecondary)
-                .keyboardShortcut(.cancelAction)
-            if format.writesFolder {
-                Button("Show QR Codes…") { showingCodes = true }
-                ActionButton("Save Images…", action: export)
-            } else {
-                ActionButton("Export…", action: export)
-            }
-        }
+    private var footer: SheetButtons {
+        if finished != nil { return .done { dismiss() } }
+        return SheetButtons(cancel: SheetAction(title: "Cancel") { dismiss() },
+                           primary: SheetAction(title: format.writesFolder ? "Save Images…" : "Export…",
+                                                perform: export))
     }
 
     @ViewBuilder

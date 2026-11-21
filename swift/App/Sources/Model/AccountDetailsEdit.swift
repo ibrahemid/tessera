@@ -10,6 +10,15 @@ struct ParameterDraft: Equatable {
     var secretText = ""
 
     static let algorithms = ["SHA1", "SHA256", "SHA512"]
+    static let types: [OTPType] = [.totp, .hotp, .steam]
+
+    init() {
+        type = .totp
+        algorithm = "SHA1"
+        digits = 6
+        period = 30
+        counter = 0
+    }
 
     init(_ account: Account) {
         type = account.type
@@ -30,6 +39,14 @@ struct ParameterDraft: Equatable {
         }
         if new != .hotp, period <= 0 { period = 30 }
         type = new
+    }
+
+    var summary: String {
+        switch type {
+        case .steam: return "Steam · \(period)s"
+        case .hotp: return "HOTP · \(algorithm) · \(digits) digits · counter \(counter)"
+        default: return "\(type.rawValue.uppercased()) · \(algorithm) · \(digits) digits · \(period)s"
+        }
     }
 
     mutating func adopt(_ link: Account) {
@@ -108,7 +125,7 @@ enum ParameterEditError: Error, Equatable {
 
     var text: String {
         switch self {
-        case .invalidSecret: return "Paste a setup key or an otpauth link."
+        case .invalidSecret: return "Paste a setup key or a setup link."
         case .unknownType: return "Update Tessera to save changes to this account."
         }
     }

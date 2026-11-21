@@ -35,29 +35,18 @@ struct QRExportView: View {
     private var name: String { account.displayName }
 
     var body: some View {
-        VStack(spacing: 12) {
-            VStack(spacing: 2) {
-                Text(name).font(Typo.display(16)).foregroundStyle(Palette.textPrimary)
-                Text("Move this account to another app").font(Typo.label(11)).foregroundStyle(Palette.textSecondary)
-            }
+        SheetScaffold(name, footer: .secrets(gate.state, close: { dismiss() }, retry: { Task { await showSecrets() } })) {
+            Text("Move this account to another app").font(Typo.label(12)).foregroundStyle(Palette.textSecondary)
             if gate.isOpen {
                 secrets
             } else if case .failed(let text) = gate.state {
-                ErrorLine(text)
-                HStack {
-                    Button("Try again") { Task { await showSecrets() } }
-                        .buttonStyle(.plain).foregroundStyle(Palette.accentInk)
-                        .keyboardShortcut(.defaultAction)
-                    Spacer()
-                    Button("Done") { dismiss() }.buttonStyle(.plain).foregroundStyle(Palette.textSecondary)
-                }.font(Typo.label(12, .medium)).frame(maxWidth: 240)
-            } else {
-                Button("Cancel") { dismiss() }
-                    .buttonStyle(.plain).foregroundStyle(Palette.textSecondary)
-                    .keyboardShortcut(.defaultAction)
+                ErrorLine(text).fixedSize(horizontal: false, vertical: true)
+            }
+        } leading: {
+            if gate.isOpen, let img = qrImage {
+                Button("Save Image…") { save(img) }.buttonStyle(.bordered)
             }
         }
-        .padding(24).frame(width: 300).background(Palette.background)
         .background(CaptureShield())
         .task { await showSecrets() }
     }
@@ -73,37 +62,30 @@ struct QRExportView: View {
         // Export copies the SECRET / setup link (for migration), not the
         // rotating code — copying the code here would be useless.
         if let key = model.secretBase32(for: account) {
-            copyButton("Copy setup key", field: .secret, value: key)
+            copyButton("Copy Setup Key", field: .secret, value: key)
         } else {
-            ErrorLine(UserMessage.unknownTypeLeftOut)
+            ErrorLine(UserMessage.unknownTypeLeftOut).fixedSize(horizontal: false, vertical: true)
         }
-        if let link = model.otpauthURI(for: account) { copyButton("Copy setup link", field: .link, value: link) }
+        if let link = model.otpauthURI(for: account) { copyButton("Copy Setup Link", field: .link, value: link) }
         if let e = copyError { ErrorLine(e) }
         if hasCopied {
             Text("The clipboard clears \(Int(AppModel.pasteboardExpiry)) seconds after each copy.")
-                .multilineTextAlignment(.center).font(Typo.label(11)).foregroundStyle(Palette.textSecondary)
-                .frame(maxWidth: 240)
+                .font(Typo.label(11)).foregroundStyle(Palette.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)
         }
 
         if let img = qrImage {
-            Image(nsImage: img).interpolation(.none).resizable()
-                .frame(width: 190, height: 190)
-                .background(.white, in: RoundedRectangle(cornerRadius: 8))
-            Text("Or scan this QR with another authenticator. It contains the secret.")
-                .multilineTextAlignment(.center).font(Typo.label(11)).foregroundStyle(Palette.textSecondary)
-                .frame(maxWidth: 240)
-                .fixedSize(horizontal: false, vertical: true)
+            VStack(spacing: 8) {
+                Image(nsImage: img).interpolation(.none).resizable()
+                    .frame(width: 190, height: 190)
+                    .background(.white, in: RoundedRectangle(cornerRadius: 8))
+                Text("Or scan this QR with another authenticator. It contains the secret.")
+                    .multilineTextAlignment(.center).font(Typo.label(11)).foregroundStyle(Palette.textSecondary)
+                    .frame(maxWidth: 260)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .frame(maxWidth: .infinity)
             if let e = saveError { ErrorLine(e) }
-            HStack {
-                Button("Save image…") { save(img) }.buttonStyle(.plain).foregroundStyle(Palette.accentInk)
-                Spacer()
-                Button("Done") { dismiss() }.buttonStyle(.plain).foregroundStyle(Palette.textSecondary)
-                    .keyboardShortcut(.defaultAction)
-            }.font(Typo.label(12, .medium)).frame(maxWidth: 240)
-        } else {
-            Button("Done") { dismiss() }.buttonStyle(.plain).foregroundStyle(Palette.textSecondary)
-                .keyboardShortcut(.defaultAction)
         }
     }
 
@@ -116,7 +98,7 @@ struct QRExportView: View {
                     .font(Typo.label(12, .medium)).foregroundStyle(Palette.textPrimary)
                 Spacer()
             }
-            .padding(.horizontal, 12).padding(.vertical, 9).frame(maxWidth: 240)
+            .padding(.horizontal, 12).padding(.vertical, 9).frame(maxWidth: .infinity)
             .background(Palette.surfaceHi, in: RoundedRectangle(cornerRadius: 9))
             .overlay(RoundedRectangle(cornerRadius: 9).stroke(Palette.border, lineWidth: 1))
         }
@@ -146,6 +128,18 @@ struct QRExportView: View {
             saveError = nil
         } catch {
             saveError = UserMessage.text(for: error, context: .export, url: url)
+        }
+    }
+}
+
+extension SheetButtons {
+    /// The footer of a sheet behind the owner check: Cancel while it runs, Try Again after a failure, then Done.
+    static func secrets(_ state: SecretGate.State, close: @escaping () -> Void,
+                        retry: @escaping () -> Void) -> SheetButtons {
+        switch state {
+        case .checking: .cancel(close)
+        case .failed: .retry(retry, close: close)
+        case .open: .done(close)
         }
     }
 }

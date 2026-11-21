@@ -26,8 +26,8 @@ extension UserMessage {
         case .malformedExport(let kind): malformedExport(kind)
         case .unrecognizedExport: "Not an export from an app Tessera imports from."
         case .invalidMigrationLink: "This Google Authenticator export link isn’t valid. Copy or scan it again."
-        case .invalidLink: "This otpauth link isn’t valid. Copy or scan it again."
-        case .unrecognizedInput: "Not an otpauth link, an app export or a setup key."
+        case .invalidLink: "This setup link isn’t valid. Copy or scan it again."
+        case .unrecognizedInput: "Not a setup link, an app export or a setup key."
         case .tooManyAccounts: tooManyAccounts
         }
     }
@@ -62,7 +62,7 @@ extension UserMessage {
         case .invalidSecret: badEntry("An entry in this export has a setup key that isn’t valid.")
         case .unsupportedType: badEntry("An entry in this export uses a code type Tessera doesn’t support.")
         case .unsupportedAlgorithm: badEntry("An entry in this export uses a hash algorithm Tessera doesn’t support.")
-        case .invalidLink: badEntry("An entry in this export has an otpauth link that isn’t valid.")
+        case .invalidLink: badEntry("An entry in this export has a setup link that isn’t valid.")
         case .invalidEntry: badEntry("An entry in this export isn’t valid.")
         case .tooManyAccounts: tooManyAccounts
         }
@@ -71,4 +71,35 @@ extension UserMessage {
     private static func badEntry(_ what: String) -> String {
         what + " Fix or remove it in the app it came from, then export again."
     }
+}
+
+extension ImportSummary {
+    var addedText: String? {
+        let skipped = Self.count(duplicates, "duplicate")
+        guard added > 0 else { return duplicates > 0 ? "Skipped \(skipped)" : nil }
+        let addedPart = "Added \(Self.count(added, "account"))"
+        return duplicates > 0 ? "\(addedPart) and skipped \(skipped)" : addedPart
+    }
+
+    var problemText: String? {
+        var parts: [String] = []
+        if noQRCount > 0 { parts.append("\(Self.count(noQRCount, "image")) had no QR code") }
+        if itemFailCount > 0 { parts.append("\(Self.count(itemFailCount, "item")) couldn’t be imported") }
+        return parts.isEmpty ? nil : parts.joined(separator: " and ")
+    }
+
+    var listNote: String? {
+        problems.unlisted > 0 ? "Showing the first \(InputDetect.maxItemErrors)." : nil
+    }
+
+    var line: String {
+        let parts = [addedText, problemText].compactMap { $0 }
+        switch parts.count {
+        case 0: return "No accounts added"
+        case 1: return parts[0]
+        default: return parts.map { "\($0)." }.joined(separator: " ")
+        }
+    }
+
+    private static func count(_ n: Int, _ noun: String) -> String { "\(n) \(noun)\(n == 1 ? "" : "s")" }
 }

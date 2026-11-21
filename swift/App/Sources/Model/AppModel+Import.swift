@@ -81,15 +81,6 @@ struct ImportSummary: Sendable {
     /// Something failed or nothing came in: the per-item report should open
     /// rather than a one-line notice.
     var needsReview: Bool { !problems.isEmpty || (added == 0 && duplicates == 0) }
-
-    var line: String {
-        var parts = ["Added \(added)"]
-        if duplicates > 0 { parts.append("\(duplicates) duplicate\(duplicates == 1 ? "" : "s") skipped") }
-        if noQRCount > 0 { parts.append("\(noQRCount) image\(noQRCount == 1 ? "" : "s") had no QR code") }
-        if itemFailCount > 0 { parts.append("\(itemFailCount) not imported") }
-        if problems.unlisted > 0 { parts.append("first \(InputDetect.maxItemErrors) listed") }
-        return parts.joined(separator: " · ")
-    }
 }
 
 /// What a file import left for the screen that started it.

@@ -12,6 +12,9 @@ struct MergeVaultView: View {
     @State private var error: String?
     @State private var report: MergeReport?
     @FocusState private var passphraseFocused: Bool
+    #if DEBUG
+    private var showsPassphrase = false
+    #endif
 
     private enum FileState {
         case opened(MergeSource)
@@ -34,7 +37,7 @@ struct MergeVaultView: View {
 
     #if DEBUG
     init(fileName: String, version: Int = 1, needsPassphrase: Bool = false, direction: MergeDirection = .intoThisVault,
-         passphrase: String = "", error: String? = nil, report: MergeReport? = nil) {
+         passphrase: String = "", showsPassphrase: Bool = false, error: String? = nil, report: MergeReport? = nil) {
         if let made = try? Envelope.createUnwrapped(accounts: []) {
             var envelope = made.0
             envelope.version = version
@@ -45,34 +48,53 @@ struct MergeVaultView: View {
         }
         _direction = State(initialValue: direction)
         _passphrase = State(initialValue: passphrase)
+        self.showsPassphrase = showsPassphrase
         _error = State(initialValue: error)
         _report = State(initialValue: report)
     }
     #endif
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Text("Merge with vault file").font(Typo.display(18)).foregroundStyle(Palette.textPrimary)
+        SheetScaffold("Merge with Vault File", footer: footer) {
             if let report {
                 reportLines(report)
                 if let error { ErrorLine(error).fixedSize(horizontal: false, vertical: true) }
-                HStack {
-                    Spacer()
-                    ActionButton("Done") { dismiss() }
-                }
             } else {
                 Text("An account in both files keeps the copy changed most recently.")
                     .font(Typo.label(12)).foregroundStyle(Palette.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
                 if let file { setup(file) }
                 if let error { ErrorLine(error).fixedSize(horizontal: false, vertical: true) }
-                footer
+            }
+        } leading: {
+            if let busy {
+                ProgressView().controlSize(.small)
+                Text(busy).font(Typo.label(12)).foregroundStyle(Palette.textSecondary)
             }
         }
         .disabled(busy != nil)
-        .padding(20).frame(width: 400).background(Palette.background)
         .background(CaptureShield())
         .onChange(of: model.isLocked) { _, locked in if locked { dismiss() } }
+    }
+
+    private var footer: SheetButtons {
+        guard report != nil else {
+            return SheetButtons(cancel: SheetAction(title: "Cancel") { dismiss() },
+                               primary: SheetAction(title: file == nil ? "Choose File…" : "Merge",
+                                                    enabled: busy == nil && canRun, perform: primary))
+        }
+        var retry: MergeSource?
+        if error != nil, case .opened(let source)? = file { retry = source }
+        return Self.reportFooter(canRetry: retry != nil, close: { dismiss() },
+                                 retry: { if let retry { merge(retry) } })
+    }
+
+    /// After a merge that stopped partway, Merge Again runs it once more; otherwise Done closes.
+    static func reportFooter(canRetry: Bool, close: @escaping () -> Void,
+                             retry: @escaping () -> Void) -> SheetButtons {
+        guard canRetry else { return .done(close) }
+        return SheetButtons(cancel: SheetAction(title: "Done", perform: close),
+                           primary: SheetAction(title: "Merge Again", perform: retry))
     }
 
     @ViewBuilder
@@ -83,7 +105,7 @@ struct MergeVaultView: View {
             Text(file.candidate.url.lastPathComponent).font(Typo.code(12)).foregroundStyle(Palette.textPrimary)
                 .lineLimit(1).truncationMode(.middle)
             Spacer()
-            Button("Choose another…") { choose() }
+            Button("Choose Another File…") { choose() }
                 .buttonStyle(.plain).font(Typo.label(12)).foregroundStyle(Palette.accentInk)
         }
         Picker("Merge", selection: $direction) {
@@ -91,30 +113,23 @@ struct MergeVaultView: View {
         }
         .pickerStyle(.radioGroup)
         if direction.writesThere && file.candidate.isVersion1 {
-            ErrorLine("Merging can move this file to vault format 2, which Tessera and tess before 1.2.0 can’t open.")
+            ErrorLine(Self.formatWarning)
                 .fixedSize(horizontal: false, vertical: true)
         }
         if file.needsPassphrase {
             Text("Enter the passphrase for this file.")
                 .font(Typo.label(12)).foregroundStyle(Palette.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)
-            FieldBox {
-                SecureField("Passphrase", text: $passphrase).focused($passphraseFocused).onSubmit(primary)
-            }
+            passphraseField
         }
     }
 
-    private var footer: some View {
-        HStack(spacing: 10) {
-            if let busy {
-                ProgressView().controlSize(.small)
-                Text(busy).font(Typo.label(12)).foregroundStyle(Palette.textSecondary)
-            }
-            Spacer()
-            Button("Cancel") { dismiss() }.buttonStyle(.plain).foregroundStyle(Palette.textSecondary)
-                .keyboardShortcut(.cancelAction)
-            ActionButton(file == nil ? "Choose File…" : "Merge", enabled: busy == nil && canRun, action: primary)
-        }
+    private var passphraseField: PassphraseField {
+        let field = PassphraseField("Passphrase", text: $passphrase, focus: $passphraseFocused, onSubmit: primary)
+        #if DEBUG
+        if showsPassphrase { return field.showingText() }
+        #endif
+        return field
     }
 
     private var canRun: Bool {
@@ -133,8 +148,16 @@ struct MergeVaultView: View {
         }
     }
 
+    static let formatWarning = "Merging into the other file or both ways can move it to vault format 2, "
+        + "which Tessera and tess before 1.2.0 can’t open."
+
     static func phrase(_ side: MergeSideReport) -> String {
-        side.phrase.isEmpty ? "no accounts to merge" : side.phrase
+        let duplicates = side.duplicate == 1 ? "duplicate skipped" : "duplicates skipped"
+        let parts = [(side.added, "added"), (side.updated, "updated"), (side.trashed, "moved to the Trash"),
+                     (side.unchanged, "unchanged"), (side.duplicate, duplicates), (side.invalid, "invalid")]
+            .filter { $0.0 > 0 }
+            .map { "\($0.0) \($0.1)" }
+        return parts.isEmpty ? "no accounts to merge" : parts.joined(separator: ", ")
     }
 
     private func primary() {

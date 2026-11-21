@@ -96,6 +96,14 @@ extension Screenshots {
             Shot(screen: "add", variant: "manual-contrast", highContrast: true) {
                 AnyView(AddAccountView(input: "JBSWY3DPEHPK3PXP", manual: true))
             },
+            Shot(screen: "add", variant: "report-added", afterAppear: { $0.importReport = addedReport }) {
+                AnyView(AddAccountView())
+            },
+            Shot(screen: "add", variant: "manual-steam") { AnyView(AddAccountView(input: "", manual: true, entry: steamEntry)) },
+            Shot(screen: "notice", variant: "import", size: mainSize, chrome: .window,
+                 setUp: { $0.present(.info(ImportSummary(added: 3, duplicates: 1, failures: []).line)) }, view: root),
+            Shot(screen: "notice", variant: "import-problems", size: mainSize, chrome: .window,
+                 setUp: { $0.present(.info(addedReport.line)) }, view: root),
 
             Shot(screen: "edit", variant: "contrast", highContrast: true) { AnyView(EditAccountView(account: accounts[0])) },
             Shot(screen: "qr", variant: "copied") { AnyView(QRExportView(account: accounts[0], copiedSecret: true)) },
@@ -133,6 +141,18 @@ extension Screenshots {
             ImportItemFailure(source: "screenshot.png", reason: "No QR code found.", kind: .noQR),
             ImportItemFailure(source: "notes.pdf", reason: "Not a QR image or a file Tessera can import."),
         ])
+    }
+
+    static var addedReport: ImportSummary {
+        ImportSummary(added: 3, duplicates: 1, failures: [
+            ImportItemFailure(source: "screenshot.png", reason: "No QR code found.", kind: .noQR),
+        ])
+    }
+
+    static var steamEntry: ManualEntry {
+        var parameters = ParameterDraft()
+        parameters.setType(.steam)
+        return ManualEntry(issuer: "Steam", account: "ibrahem", secret: "JBSWY3DPEHPK3PXP", parameters: parameters)
     }
 
     static var limitReport: ImportSummary {

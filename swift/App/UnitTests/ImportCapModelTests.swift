@@ -27,7 +27,7 @@ final class ImportCapModelTests: XCTestCase {
         XCTAssertEqual(after.bytes, before.bytes)
         let report = try XCTUnwrap(model.importReport)
         XCTAssertEqual(report.failures.map(\.reason), [UserMessage.tooManyAccounts])
-        XCTAssertEqual(report.line, "Added 0 · 1 not imported")
+        XCTAssertEqual(report.line, "1 item couldn’t be imported")
     }
 
     func testFilesOverTheCapTogetherChangeNothing() async throws {
@@ -65,6 +65,7 @@ final class ImportCapModelTests: XCTestCase {
         let report = try XCTUnwrap(model.importReport)
         XCTAssertEqual(report.failures.count, InputDetect.maxItemErrors)
         XCTAssertEqual(report.failures.last?.source, "Line 101")
-        XCTAssertEqual(report.line, "Added 1 · 150 not imported · first 100 listed")
+        XCTAssertEqual(report.line, "Added 1 account. 150 items couldn’t be imported.")
+        XCTAssertEqual(report.listNote, "Showing the first 100.")
     }
 }

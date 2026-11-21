@@ -120,7 +120,7 @@ final class ImportReasonTests: XCTestCase {
                                         file: StaticString = #filePath, line: UInt = #line) {
         XCTAssertFalse(text.isEmpty, message, file: file, line: line)
         XCTAssertTrue(text.hasSuffix("."), message, file: file, line: line)
-        for banned in ["...", "—", "!", "'"] {
+        for banned in ["...", "—", "!", "'", "otpauth"] {
             XCTAssertFalse(text.contains(banned), "\(banned) in \(message)", file: file, line: line)
         }
     }

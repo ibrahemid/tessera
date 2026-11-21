@@ -32,17 +32,30 @@ struct TransferQRView: View {
     }
     #endif
 
+    static let previousShortcut = KeyboardShortcut("[", modifiers: .command)
+    static let nextShortcut = KeyboardShortcut("]", modifiers: .command)
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Text("Transfer to Google Authenticator").font(Typo.display(18)).foregroundStyle(Palette.textPrimary)
+        SheetScaffold("Transfer to Google Authenticator",
+                      footer: .secrets(gate.state, close: { dismiss() }, retry: { Task { await showCodes() } })) {
             if gate.isOpen, batches.isLoaded {
                 codes
             } else if case .failed(let text) = gate.state {
-                ErrorLine(text)
+                ErrorLine(text).fixedSize(horizontal: false, vertical: true)
+            } else if gate.state == .checking {
+                Text("Confirm it’s you to show the codes.")
+                    .font(Typo.label(12)).foregroundStyle(Palette.textSecondary)
             }
-            footer
+        } leading: {
+            if gate.isOpen, batches.batches.count > 1 {
+                Button("Previous") { batches.previous() }
+                    .disabled(!batches.canGoBack)
+                    .keyboardShortcut(Self.previousShortcut)
+                Button("Next") { batches.next() }
+                    .disabled(!batches.canGoForward)
+                    .keyboardShortcut(Self.nextShortcut)
+            }
         }
-        .padding(20).frame(width: 400).background(Palette.background)
         .background(CaptureShield())
         .task { await showCodes() }
         .onChange(of: batches.batches) { _, _ in renderImages() }
@@ -104,36 +117,11 @@ struct TransferQRView: View {
     private func names(_ batch: TransferBatch) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             SectionLabel(batch.names.count == 1 ? "1 account" : "\(batch.names.count) accounts")
-            CappedScroll(maxHeight: 96) {
-                VStack(alignment: .leading, spacing: 3) {
-                    ForEach(Array(batch.names.enumerated()), id: \.offset) { _, name in
-                        Text(name).font(Typo.label(12)).foregroundStyle(Palette.textPrimary)
-                            .lineLimit(1).truncationMode(.middle)
-                    }
-                }
-                .padding(.horizontal, 4)
-                .frame(maxWidth: .infinity, alignment: .leading)
+            WholeRowScroll(maxHeight: 96, spacing: 3, count: batch.names.count) { i in
+                Text(batch.names[i]).font(Typo.label(12)).foregroundStyle(Palette.textPrimary)
+                    .lineLimit(1).truncationMode(.middle)
             }
-        }
-    }
-
-    private var footer: some View {
-        HStack(spacing: 10) {
-            if gate.isOpen, batches.batches.count > 1 {
-                Button("Previous") { batches.previous() }
-                    .disabled(!batches.canGoBack)
-                    .keyboardShortcut(.leftArrow, modifiers: [])
-                Button("Next") { batches.next() }
-                    .disabled(!batches.canGoForward)
-                    .keyboardShortcut(.rightArrow, modifiers: [])
-            }
-            Spacer()
-            if case .failed = gate.state {
-                Button("Done") { dismiss() }
-                ActionButton("Try again") { Task { await showCodes() } }
-            } else {
-                ActionButton(gate.state == .checking ? "Cancel" : "Done") { dismiss() }
-            }
+            .padding(.horizontal, 4)
         }
     }
 }
@@ -146,19 +134,14 @@ struct ExportSkipList: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             SectionLabel("Left out")
-            CappedScroll(maxHeight: maxHeight) {
-                VStack(alignment: .leading, spacing: 6) {
-                    ForEach(Array(skipped.enumerated()), id: \.offset) { _, skip in
-                        VStack(alignment: .leading, spacing: 1) {
-                            Text(skip.label).font(Typo.label(12, .medium)).foregroundStyle(Palette.textPrimary)
-                                .lineLimit(1).truncationMode(.middle)
-                            Text(skip.reason).font(Typo.label(11)).foregroundStyle(Palette.textSecondary)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                        .accessibilityElement(children: .combine)
-                    }
+            WholeRowScroll(maxHeight: maxHeight, spacing: 6, count: skipped.count) { i in
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(skipped[i].label).font(Typo.label(12, .medium)).foregroundStyle(Palette.textPrimary)
+                        .lineLimit(1).truncationMode(.middle)
+                    Text(skipped[i].reason).font(Typo.label(11)).foregroundStyle(Palette.textSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
+                .accessibilityElement(children: .combine)
             }
             .padding(.horizontal, 11).padding(.vertical, 9)
             .background(Palette.surfaceHi, in: RoundedRectangle(cornerRadius: 9))
@@ -179,5 +162,40 @@ struct CappedScroll<Content: View>: View {
         }
         .scrollBounceBehavior(.basedOnSize)
         .frame(height: min(contentHeight ?? maxHeight, maxHeight))
+    }
+}
+
+/// A scroll view as tall as its rows, up to `maxHeight`, cut after the last row that fits whole.
+struct WholeRowScroll<Row: View>: View {
+    let maxHeight: CGFloat
+    var spacing: CGFloat
+    let count: Int
+    @ViewBuilder let row: (Int) -> Row
+    @State private var heights: [Int: CGFloat] = [:]
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: spacing) {
+                ForEach(0..<count, id: \.self) { i in
+                    row(i).onGeometryChange(for: CGFloat.self) { $0.size.height } action: { heights[i] = $0 }
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .scrollBounceBehavior(.basedOnSize)
+        .frame(height: Self.height(rows: (0..<count).map { heights[$0] }, spacing: spacing, maxHeight: maxHeight))
+    }
+
+    /// The rows' total height up to the first row that would pass `maxHeight`; `maxHeight` until each
+    /// counted row is measured, or when the first row alone is taller.
+    static func height(rows: [CGFloat?], spacing: CGFloat, maxHeight: CGFloat) -> CGFloat {
+        var total: CGFloat = 0
+        for (i, row) in rows.enumerated() {
+            guard let row else { return maxHeight }
+            let next = total + (i == 0 ? 0 : spacing) + row
+            if next > maxHeight { return i == 0 ? maxHeight : total }
+            total = next
+        }
+        return total
     }
 }
