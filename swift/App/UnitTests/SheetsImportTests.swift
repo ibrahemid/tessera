@@ -269,5 +269,6 @@ final class SheetsImportProgressTests: XCTestCase {
         XCTAssertEqual(ImportProgressView.text(for: ImportProgress(done: 0, total: 1)), "Reading 1 file…")
         XCTAssertEqual(ImportProgressView.text(for: ImportProgress(done: 0, total: 3)), "Reading 1 of 3 files…")
         XCTAssertEqual(ImportProgressView.text(for: ImportProgress(done: 3, total: 3)), "Reading 3 of 3 files…")
+        XCTAssertEqual(ImportProgressView.text(for: ImportProgress(done: 1, total: 3, isStopping: true)), "Stopping…")
     }
 }

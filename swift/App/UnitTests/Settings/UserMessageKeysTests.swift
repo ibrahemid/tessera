@@ -63,6 +63,12 @@ final class UserMessageKeysTests: XCTestCase {
         XCTAssertFalse(text.contains("recovery passphrase"))
     }
 
+    func testAFailedOwnerCheckLeavesTryAgainToTheButton() {
+        let text = UserMessage.text(for: LAError(.authenticationFailed), context: .export)
+        XCTAssertEqual(text, "Touch ID didn’t recognize that finger.")
+        XCTAssertEqual(SheetButtons.secrets(.failed(text), close: {}, retry: {}).primary?.title, "Try Again")
+    }
+
     func testCancelledKeychainAndOwnerChecksHaveNoText() {
         let cancels: [any Error] = [
             KeyItemError.unexpected(errSecUserCanceled, operation: "read"),

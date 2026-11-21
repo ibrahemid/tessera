@@ -116,7 +116,7 @@ enum ParameterEdit {
     }
 
     static let confirmationMessage =
-        "Tessera will show different codes. Sign-in works only if the service uses the same secret and settings."
+        "Tessera will show different codes. Sign-in works only if the service uses the same setup key and settings."
 }
 
 enum ParameterEditError: Error, Equatable {

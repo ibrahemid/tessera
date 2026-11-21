@@ -148,7 +148,7 @@ enum UserMessage {
 
     private static func text(for code: LAError.Code) -> String? {
         switch code {
-        case .authenticationFailed: return "Touch ID didn’t recognize that finger. Try again."
+        case .authenticationFailed: return "Touch ID didn’t recognize that finger."
         case .biometryLockout:
             return "Touch ID is locked after too many tries. Lock and unlock your Mac with its password, then try again."
         default: return nil

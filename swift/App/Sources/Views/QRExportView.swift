@@ -79,7 +79,7 @@ struct QRExportView: View {
                 Image(nsImage: img).interpolation(.none).resizable()
                     .frame(width: 190, height: 190)
                     .background(.white, in: RoundedRectangle(cornerRadius: 8))
-                Text("Or scan this QR with another authenticator. It contains the secret.")
+                Text("Or scan this QR with another authenticator. It contains the setup key.")
                     .multilineTextAlignment(.center).font(Typo.label(11)).foregroundStyle(Palette.textSecondary)
                     .frame(maxWidth: 260)
                     .fixedSize(horizontal: false, vertical: true)

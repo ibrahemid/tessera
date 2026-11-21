@@ -359,7 +359,7 @@ struct SettingsView: View {
             }
             Section("Plain text") {
                 VStack(alignment: .leading, spacing: 6) {
-                    Button("Export as otpauth links…") {
+                    Button("Export as Setup Links…") {
                         Task {
                             let report = await model.exportPlaintextLinks()
                             feedback[.links] = report?.notice
@@ -371,7 +371,7 @@ struct SettingsView: View {
                 }
                 feedbackLine(.links)
                 if !linksLeftOut.isEmpty { ExportSkipList(skipped: linksLeftOut) }
-                Button("Export for another app…") { exportingAccounts = true }
+                Button("Export for Another App…") { exportingAccounts = true }
                     .disabled(model.isLocked || model.accounts.isEmpty)
             }
         }
@@ -383,7 +383,7 @@ struct SettingsView: View {
     // MARK: Pieces
 
     private var lastBackupText: String {
-        guard let d = model.lastBackupExport else { return "None on record" }
+        guard let d = model.lastBackupExport else { return "None" }
         return d.formatted(date: .abbreviated, time: .shortened)
     }
 
@@ -458,27 +458,24 @@ enum VaultLocationLabel: Equatable {
 
 // MARK: Sheets
 
-/// Footer shared by the password sheets: a busy line on the left, Cancel and the
-/// default action on the right.
-struct SheetFooter: View {
-    let busyText: String?
-    let actionTitle: String
-    let actionEnabled: Bool
-    let cancel: () -> Void
-    let action: () -> Void
+/// The busy line a password sheet shows left of its buttons.
+struct SheetBusyLine: View {
+    let text: String?
 
     var body: some View {
-        HStack(spacing: 10) {
-            if let busyText {
-                ProgressView().controlSize(.small)
-                Text(busyText).font(Typo.label(12)).foregroundStyle(Palette.textSecondary)
-            }
-            Spacer()
-            Button("Cancel", action: cancel).buttonStyle(.plain).foregroundStyle(Palette.textSecondary)
-                .keyboardShortcut(.cancelAction)
-                .disabled(busyText != nil)
-            ActionButton(actionTitle, enabled: actionEnabled, action: action)
+        if let text {
+            ProgressView().controlSize(.small)
+            Text(text).font(Typo.label(12)).foregroundStyle(Palette.textSecondary)
         }
+    }
+}
+
+/// Cancel beside the sheet's default action.
+extension SheetButtons {
+    static func confirm(_ title: String, enabled: Bool, cancel: @escaping () -> Void,
+                        perform: @escaping () -> Void) -> SheetButtons {
+        SheetButtons(cancel: SheetAction(title: "Cancel", perform: cancel),
+                     primary: SheetAction(title: title, enabled: enabled, perform: perform))
     }
 }
 
@@ -504,6 +501,9 @@ struct RecoveryPassphraseView: View {
     @State private var confirmingWithout = false
     @State private var error: String?
     @FocusState private var firstFocused: Bool
+    #if DEBUG
+    private var showsPassphrase = false
+    #endif
 
     init(purpose: Purpose = .recovery, onSaved: @escaping (_ report: String?) -> Void = { _ in },
          onTouchID: @escaping (TouchIDChangeResult) -> Void = { _ in }) {
@@ -514,13 +514,14 @@ struct RecoveryPassphraseView: View {
 
     #if DEBUG
     init(purpose: Purpose = .recovery, passphrase: String, confirm: String, saving: Bool = false,
-         error: String? = nil, confirmingWithout: Bool = false) {
+         error: String? = nil, confirmingWithout: Bool = false, showsPassphrase: Bool = false) {
         self.purpose = purpose
         _passphrase = State(initialValue: passphrase)
         _confirm = State(initialValue: confirm)
         _saving = State(initialValue: saving)
         _error = State(initialValue: error)
         _confirmingWithout = State(initialValue: confirmingWithout)
+        self.showsPassphrase = showsPassphrase
     }
     #endif
 
@@ -542,18 +543,17 @@ struct RecoveryPassphraseView: View {
             if confirmingWithout { withoutPassphrase } else { form }
         }
         .disabled(saving)
-        .padding(20).frame(width: 400).background(Palette.background)
         .background(CaptureShield())
     }
 
     private var form: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Text(title).font(Typo.display(18)).foregroundStyle(Palette.textPrimary)
+        SheetScaffold(title, footer: .confirm(purpose == .touchID ? "Save and Turn On" : "Save",
+                                              enabled: issue == nil && !saving, cancel: { dismiss() }, perform: save)) {
             Text(explanation)
                 .font(Typo.label(12)).foregroundStyle(Palette.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)
-            FieldBox { SecureField("Recovery passphrase", text: $passphrase).focused($firstFocused) }
-            FieldBox { SecureField("Confirm passphrase", text: $confirm).onSubmit(save) }
+            passphraseField
+            PassphraseField("Confirm passphrase", text: $confirm, onSubmit: save)
             if let i = PasswordRule.visibleIssue(password: passphrase, confirm: confirm) {
                 ErrorLine(PasswordRule.text(for: i, noun: "passphrase"))
             }
@@ -565,37 +565,38 @@ struct RecoveryPassphraseView: View {
                 }
                 .buttonStyle(.plain).font(Typo.label(12)).foregroundStyle(Palette.textSecondary)
             }
-            SheetFooter(busyText: saving ? "Saving…" : nil,
-                        actionTitle: purpose == .touchID ? "Save and Turn On" : "Save",
-                        actionEnabled: issue == nil && !saving,
-                        cancel: { dismiss() }, action: save)
+        } leading: {
+            SheetBusyLine(text: saving ? "Saving…" : nil)
         }
         .onAppear { firstFocused = true }
+    }
+
+    private var passphraseField: PassphraseField {
+        let field = PassphraseField("Recovery passphrase", text: $passphrase, focus: $firstFocused)
+        #if DEBUG
+        if showsPassphrase { return field.showingText() }
+        #endif
+        return field
     }
 
     /// Turning Touch ID on without a passphrase names what a fingerprint
     /// change would cost before it goes ahead. Back is the default button.
     private var withoutPassphrase: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Text(UserMessage.touchIDWithoutRecoveryTitle).font(Typo.display(18)).foregroundStyle(Palette.textPrimary)
-                .fixedSize(horizontal: false, vertical: true)
+        SheetScaffold(UserMessage.touchIDWithoutRecoveryTitle,
+                      footer: SheetButtons(primary: SheetAction(title: "Back", enabled: !saving) {
+                          error = nil
+                          confirmingWithout = false
+                      })) {
             Text(UserMessage.touchIDWithoutRecoveryMessage)
                 .font(Typo.label(12)).foregroundStyle(Palette.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)
             if let e = error { ErrorLine(e) }
+        } leading: {
             if saving {
-                HStack(spacing: 8) {
-                    ProgressView().controlSize(.small)
-                    Text("Turning on Touch ID…").font(Typo.label(12)).foregroundStyle(Palette.textSecondary)
-                }
-            }
-            HStack(spacing: 10) {
-                Spacer()
+                SheetBusyLine(text: "Turning on Touch ID…")
+            } else {
                 Button("Turn On Touch ID", role: .destructive, action: turnOnWithout)
-                ActionButton("Back", enabled: !saving) {
-                    error = nil
-                    confirmingWithout = false
-                }
+                    .buttonStyle(.bordered)
             }
         }
     }
@@ -646,13 +647,18 @@ struct ExportBackupView: View {
     @State private var busy = false
     @State private var error: String?
     @FocusState private var firstFocused: Bool
+    #if DEBUG
+    private var showsPassword = false
+    #endif
 
     #if DEBUG
-    init(password: String = "", confirm: String = "", busy: Bool = false, error: String? = nil) {
+    init(password: String = "", confirm: String = "", busy: Bool = false, error: String? = nil,
+         showsPassword: Bool = false) {
         _password = State(initialValue: password)
         _confirm = State(initialValue: confirm)
         _busy = State(initialValue: busy)
         _error = State(initialValue: error)
+        self.showsPassword = showsPassword
     }
     #endif
 
@@ -664,29 +670,36 @@ struct ExportBackupView: View {
     private var blocked: String? { model.backupExportProblem }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Text("Export Encrypted Backup").font(Typo.display(18)).foregroundStyle(Palette.textPrimary)
+        SheetScaffold("Export Encrypted Backup",
+                      footer: .confirm("Export…", enabled: issue == nil && !busy && blocked == nil,
+                                       cancel: { dismiss() }, perform: submit)) {
             if let blocked {
                 ErrorLine(blocked)
             } else {
                 Text("Encrypts every account in this vault with a password of at least \(PasswordRule.minLength) characters. You’ll need it to restore.")
                     .font(Typo.label(12)).foregroundStyle(Palette.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
-                FieldBox { SecureField("Backup password", text: $password).focused($firstFocused) }
-                FieldBox { SecureField("Confirm password", text: $confirm).onSubmit(submit) }
+                passwordField
+                PassphraseField("Confirm password", text: $confirm, onSubmit: submit)
                 if let i = PasswordRule.visibleIssue(password: password, confirm: confirm) {
                     ErrorLine(PasswordRule.text(for: i, noun: "password"))
                 }
                 if let e = error { ErrorLine(e) }
             }
-            SheetFooter(busyText: busy ? "Encrypting…" : nil, actionTitle: "Export…",
-                        actionEnabled: issue == nil && !busy && blocked == nil,
-                        cancel: { dismiss() }, action: submit)
+        } leading: {
+            SheetBusyLine(text: busy ? "Encrypting…" : nil)
         }
         .disabled(busy)
-        .padding(20).frame(width: 400).background(Palette.background)
         .background(CaptureShield())
         .onAppear { firstFocused = true }
+    }
+
+    private var passwordField: PassphraseField {
+        let field = PassphraseField("Backup password", text: $password, focus: $firstFocused)
+        #if DEBUG
+        if showsPassword { return field.showingText() }
+        #endif
+        return field
     }
 
     private func submit() {
@@ -733,9 +746,15 @@ struct RestoreBackupView: View {
     }
     #endif
 
+    static func primaryTitle(hasFile: Bool) -> String {
+        hasFile ? "Restore" : "Choose File…"
+    }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Text("Restore from Backup").font(Typo.display(18)).foregroundStyle(Palette.textPrimary)
+        SheetScaffold("Restore from Backup",
+                      footer: .confirm(Self.primaryTitle(hasFile: file != nil),
+                                       enabled: !busy && (file == nil || !password.isEmpty),
+                                       cancel: { dismiss() }, perform: primary)) {
             Text("Adds the accounts from a Tessera backup to this vault. Accounts already here are skipped, and the backup file isn’t changed.")
                 .font(Typo.label(12)).foregroundStyle(Palette.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -749,16 +768,13 @@ struct RestoreBackupView: View {
                     Button("Choose Another File…") { choose() }
                         .buttonStyle(.plain).font(Typo.label(12)).foregroundStyle(Palette.accentInk)
                 }
-                FieldBox { SecureField("Backup password", text: $password).focused($passwordFocused).onSubmit(primary) }
+                PassphraseField("Backup password", text: $password, focus: $passwordFocused, onSubmit: primary)
             }
             if let e = error { ErrorLine(e) }
-            SheetFooter(busyText: busy ? "Decrypting…" : nil,
-                        actionTitle: file == nil ? "Choose file…" : "Restore",
-                        actionEnabled: !busy && (file == nil || !password.isEmpty),
-                        cancel: { dismiss() }, action: primary)
+        } leading: {
+            SheetBusyLine(text: busy ? "Decrypting…" : nil)
         }
         .disabled(busy)
-        .padding(20).frame(width: 400).background(Palette.background)
         .background(CaptureShield())
         .onAppear {
             if checksFileOnAppear, let file, let problem = BackupFile.problem(at: file) { error = problem; self.file = nil }

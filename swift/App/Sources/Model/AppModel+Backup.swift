@@ -52,13 +52,13 @@ enum BackupFile {
         } catch let limit as InputLimitError {
             throw BackupReadError(message: UserMessage.text(for: limit))
         } catch {
-            throw BackupReadError(message: "Couldn’t read \(url.lastPathComponent). Choose another file.")
+            throw BackupReadError(message: "Couldn’t read \(url.lastPathComponent).")
         }
     }
 
     static func problem(in data: Data) -> String? {
         guard let env = try? Envelope.decode(data) else {
-            return "That file isn’t a Tessera backup. Choose another file."
+            return "That file isn’t a Tessera backup."
         }
         guard env.hasPassphraseWrap else {
             return UserMessage.text(for: VaultError.noPassphraseWrap, context: .restore)

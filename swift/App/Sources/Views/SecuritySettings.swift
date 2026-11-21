@@ -73,19 +73,18 @@ struct FinishKeyChangeView: View {
     #endif
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Text("Finish Key Change").font(Typo.display(18)).foregroundStyle(Palette.textPrimary)
+        SheetScaffold("Finish Key Change",
+                      footer: .confirm("Finish", enabled: !busy && !passphrase.isEmpty,
+                                       cancel: { dismiss() }, perform: finish)) {
             Text(UserMessage.finishKeyChangeExplanation)
                 .font(Typo.label(12)).foregroundStyle(Palette.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)
-            FieldBox { SecureField("Recovery passphrase", text: $passphrase).focused($focused).onSubmit(finish) }
+            PassphraseField("Recovery passphrase", text: $passphrase, focus: $focused, onSubmit: finish)
             if let error { ErrorLine(error) }
-            SheetFooter(busyText: busy ? "Finishing…" : nil, actionTitle: "Finish",
-                        actionEnabled: !busy && !passphrase.isEmpty,
-                        cancel: { dismiss() }, action: finish)
+        } leading: {
+            SheetBusyLine(text: busy ? "Finishing…" : nil)
         }
         .disabled(busy)
-        .padding(20).frame(width: 400).background(Palette.background)
         .background(CaptureShield())
         .onAppear { focused = true }
     }

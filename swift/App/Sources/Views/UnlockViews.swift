@@ -154,6 +154,16 @@ struct PassphraseUnlockView: View {
         isRecovery ? [.retryTouchID, .reset] : [.reset]
     }
 
+    static func detail(isRecovery: Bool) -> String {
+        isRecovery
+            ? "This Mac’s Touch ID key didn’t open the vault. The key stops working when this Mac’s fingerprints change. Enter the recovery passphrase to open it and set Touch ID up again."
+            : "It was created outside this app, for example with the tess CLI. After it opens once, Tessera unlocks it automatically."
+    }
+
+    static func fieldLabel(isRecovery: Bool) -> String {
+        isRecovery ? "Recovery passphrase" : "Vault passphrase"
+    }
+
     @EnvironmentObject var model: AppModel
     @State private var passphrase = ""
     @State private var unlocking = false
@@ -165,13 +175,12 @@ struct PassphraseUnlockView: View {
             MosaicMark(side: 50)
             Text(model.passphraseIsRecovery ? "Touch ID can’t open this vault" : "This vault has a passphrase")
                 .font(Typo.display(20)).foregroundStyle(Palette.textPrimary)
-            Text(model.passphraseIsRecovery
-                 ? "Its Secure Enclave key no longer works, which normally means the Mac’s enrolled fingerprints changed. Enter the recovery passphrase to open it and set Touch ID up again."
-                 : "It was created outside this app, for example with the tess CLI. After it opens once, Tessera unlocks it automatically.")
+            Text(Self.detail(isRecovery: model.passphraseIsRecovery))
                 .multilineTextAlignment(.center).font(Typo.label(13)).foregroundStyle(Palette.textSecondary)
                 .frame(maxWidth: 360)
             ReservedErrorLine(text: model.errorMessage)
-            FieldBox { SecureField("Vault passphrase", text: $passphrase).focused($fieldFocused).onSubmit(unlock) }
+            PassphraseField(Self.fieldLabel(isRecovery: model.passphraseIsRecovery), text: $passphrase,
+                            focus: $fieldFocused, onSubmit: unlock)
                 .frame(maxWidth: 260)
             PrimaryButton(unlocking ? "Unlocking…" : "Unlock", enabled: !passphrase.isEmpty && !unlocking) { unlock() }
                 .frame(maxWidth: 260)

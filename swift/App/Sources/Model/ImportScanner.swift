@@ -7,6 +7,8 @@ import TesseraCore
 struct ImportProgress: Equatable, Sendable {
     var done: Int
     var total: Int
+    /// Stop was chosen; the import ends before its next file.
+    var isStopping = false
 }
 
 /// Everything a batch of files yielded before merging: accounts to add, items
@@ -32,14 +34,20 @@ enum ImportScanner {
                      progress: @Sendable (Int) -> Void = { _ in }) -> ImportScan {
         var result = ImportScan()
         for (i, url) in urls.enumerated() {
-            if let hit = scanFile(url, limit: accountLimit, into: &result) {
-                var problems = ImportProblems()
-                problems.add(ImportItemFailure(source: hit.source, reason: UserMessage.tooManyAccounts))
-                return ImportScan(problems: problems)
-            }
+            guard scan(url, accountLimit: accountLimit, into: &result) else { return result }
             progress(i + 1)
         }
         return result
+    }
+
+    /// Adds one file of a batch to `result`. False when the batch passed
+    /// `accountLimit`; `result` then holds nothing but that one problem.
+    static func scan(_ url: URL, accountLimit: Int = Account.maxPerInput, into result: inout ImportScan) -> Bool {
+        guard let hit = scanFile(url, limit: accountLimit, into: &result) else { return true }
+        var problems = ImportProblems()
+        problems.add(ImportItemFailure(source: hit.source, reason: UserMessage.tooManyAccounts))
+        result = ImportScan(problems: problems)
+        return false
     }
 
     /// The file or image at which a batch passed its account limit.

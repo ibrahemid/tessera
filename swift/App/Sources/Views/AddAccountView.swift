@@ -16,6 +16,7 @@ struct AddAccountView: View {
     @State private var restoreFile: URL?
     /// The field's text when the shown report was produced, so an edit after it offers Add again.
     @State private var reportInput = ""
+    @State private var importStopped = false
     @FocusState private var inputFocused: Bool
     @FocusState private var issuerFocused: Bool
     /// Opened to show the report of an import started elsewhere (a drop on the
@@ -41,8 +42,10 @@ struct AddAccountView: View {
     }
 
     #if DEBUG
-    init(input: String, manual: Bool = false, keepReport: Bool = false, entry: ManualEntry? = nil) {
+    init(input: String, manual: Bool = false, keepReport: Bool = false, entry: ManualEntry? = nil,
+         importStopped: Bool = false) {
         _input = State(initialValue: input)
+        _importStopped = State(initialValue: importStopped)
         _showManual = State(initialValue: manual)
         _manual = State(initialValue: entry ?? ManualEntry(secret: manual ? input : ""))
         self.keepReport = keepReport
@@ -145,9 +148,11 @@ struct AddAccountView: View {
 
     @ViewBuilder private var resultArea: some View {
         if let p = model.importProgress {
-            ImportProgressView(progress: p)
+            ImportProgressView(progress: p) { model.stopImport() }
         } else if let report = model.importReport, !report.isEmpty {
             ImportReportView(report: report)
+        } else if importStopped {
+            StatusLine(UserMessage.importStopped)
         } else if let e = model.errorMessage {
             ErrorLine(e)
             if e == UserMessage.screenRecordingDenied {
@@ -176,6 +181,7 @@ struct AddAccountView: View {
     /// Dismiss on a clean success; stay so the per-item report stays visible when
     /// anything failed.
     private func finish(_ added: Bool) {
+        importStopped = false
         reportInput = input
         if added, model.importReport?.hasDetail == false { dismiss() }
     }
@@ -184,8 +190,11 @@ struct AddAccountView: View {
     /// same rule as the paste path.
     private func importFiles(_ urls: [URL]) async {
         guard !urls.isEmpty else { return }
+        importStopped = false
         let result = await model.importFiles(urls)
-        if let backup = result.backup {
+        if result.stopped {
+            importStopped = true
+        } else if let backup = result.backup {
             restoreFile = backup
         } else {
             finish(result.added > 0)
@@ -259,20 +268,27 @@ struct ImportReportView: View {
     }
 }
 
-/// Files read so far in a running import.
+/// Files read so far in a running import, and Stop.
 struct ImportProgressView: View {
     let progress: ImportProgress
+    var stop: () -> Void = {}
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            ProgressView(value: Double(progress.done), total: Double(max(progress.total, 1)))
-            Text(Self.text(for: progress))
-                .font(Typo.label(11)).foregroundStyle(Palette.textSecondary)
+        HStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: 6) {
+                ProgressView(value: Double(progress.done), total: Double(max(progress.total, 1)))
+                Text(Self.text(for: progress))
+                    .font(Typo.label(11)).foregroundStyle(Palette.textSecondary)
+            }
+            .accessibilityElement(children: .combine)
+            Button("Stop", action: stop)
+                .buttonStyle(.bordered).controlSize(.small)
+                .disabled(progress.isStopping)
         }
-        .accessibilityElement(children: .combine)
     }
 
     static func text(for progress: ImportProgress) -> String {
-        progress.total == 1 ? "Reading 1 file…"
+        if progress.isStopping { return "Stopping…" }
+        return progress.total == 1 ? "Reading 1 file…"
             : "Reading \(min(progress.done + 1, progress.total)) of \(progress.total) files…"
     }
 }

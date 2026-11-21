@@ -2,6 +2,8 @@ import Foundation
 import TesseraCore
 
 extension UserMessage {
+    static let importStopped = "Import stopped. Nothing was added."
+
     /// An import that would bring in more accounts than one import may hold. It
     /// adds none of them.
     static var tooManyAccounts: String {

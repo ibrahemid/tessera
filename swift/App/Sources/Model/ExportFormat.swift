@@ -61,7 +61,7 @@ extension ExportSkip {
         case .unsupportedPeriod: return "\(format.title) stores only 30-second codes."
         case .formulaName: return "Its name starts with =, +, - or @, which a spreadsheet runs as a formula."
         case .formulaNote: return "Exported without its note, which starts with =, +, - or @."
-        case .emptySecret: return "It has no secret."
+        case .emptySecret: return "It has no setup key."
         case .unknownType: return UserMessage.unknownTypeLeftOut
         }
     }

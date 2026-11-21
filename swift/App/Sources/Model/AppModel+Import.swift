@@ -90,6 +90,8 @@ struct ImportResult: Equatable {
     /// instead of importing.
     var backup: URL?
     var failed = false
+    /// Stopped before it finished: nothing was added.
+    var stopped = false
 }
 
 extension AppModel {
@@ -114,11 +116,12 @@ extension AppModel {
                    multiple: true, allowsOther: true)
     }
 
-    /// Import dropped or picked files. Reading and QR scanning run off the main
-    /// thread with `importProgress` updated after each file; accounts merge once
+    /// Import dropped or picked files. Each file is read and QR scanned off the
+    /// main thread, with `importProgress` updated after it; accounts merge once
     /// at the end, and one bad file never aborts the batch. The first Tessera
     /// backup comes back in the result for a restore; any further ones are
-    /// reported as not imported.
+    /// reported as not imported. After `stopImport()` the import ends before
+    /// its next file, adds nothing and leaves no report.
     func importFiles(_ urls: [URL]) async -> ImportResult {
         guard !urls.isEmpty, importProgress == nil else { return ImportResult() }
         errorMessage = nil
@@ -126,19 +129,26 @@ extension AppModel {
             errorMessage = UserMessage.unknownTypeBlocksChanges
             return ImportResult(failed: true)
         }
-        let total = urls.count
-        importProgress = ImportProgress(done: 0, total: total)
+        importProgress = ImportProgress(done: 0, total: urls.count)
         defer { importProgress = nil }
 
-        let scan = await Task.detached(priority: .userInitiated) { [self] in
-            ImportScanner.scan(urls) { done in
-                Task { @MainActor in
-                    guard let p = self.importProgress, p.total == total, done > p.done else { return }
-                    self.importProgress = ImportProgress(done: done, total: total)
-                }
-            }
-        }.value
-
+        var scan = ImportScan()
+        for (i, url) in urls.enumerated() {
+            if importProgress?.isStopping == true { break }
+            let sofar = scan
+            let (next, withinLimit) = await Task.detached(priority: .userInitiated) {
+                var step = sofar
+                let withinLimit = ImportScanner.scan(url, into: &step)
+                return (step, withinLimit)
+            }.value
+            scan = next
+            importProgress?.done = i + 1
+            if !withinLimit { break }
+        }
+        if importProgress?.isStopping == true {
+            importReport = nil
+            return ImportResult(stopped: true)
+        }
         var problems = scan.problems
         for extra in scan.backups.dropFirst() {
             problems.add(ImportItemFailure(source: extra.lastPathComponent,
@@ -151,6 +161,12 @@ extension AppModel {
         }
         let added = finishImport(accounts: scan.accounts, problems: problems)
         return ImportResult(added: added, backup: backup, failed: errorMessage != nil)
+    }
+
+    /// Ends the running file import before its next file.
+    func stopImport() {
+        guard importProgress?.isStopping == false else { return }
+        importProgress?.isStopping = true
     }
 
     /// Merge parsed accounts once, then publish the combined per-item report.

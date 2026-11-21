@@ -149,7 +149,7 @@ final class SheetsBackupFileTests: XCTestCase {
 
     func testRejectsNonBackupData() {
         XCTAssertEqual(BackupFile.problem(in: Data("{\"accounts\":[]}".utf8)),
-                       "That file isn’t a Tessera backup. Choose another file.")
+                       "That file isn’t a Tessera backup.")
     }
 
     func testRejectsEnvelopeWithoutPasswordWrap() throws {
@@ -217,9 +217,9 @@ final class SheetsBackupFileTests: XCTestCase {
                        UserMessage.text(for: InputLimitError(fileName: "big.json", limit: .fileBytes)))
     }
 
-    func testMissingFileSaysToChooseAnother() throws {
+    func testMissingFileNamesTheFile() throws {
         let url = try makeScratchDirectory().appendingPathComponent("gone.json")
-        XCTAssertEqual(BackupFile.problem(at: url), "Couldn’t read gone.json. Choose another file.")
+        XCTAssertEqual(BackupFile.problem(at: url), "Couldn’t read gone.json.")
     }
 }
 

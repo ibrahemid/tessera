@@ -262,6 +262,20 @@ final class ResetKeysTests: XCTestCase {
         XCTAssertEqual(UserMessage.tryTouchIDAgain, "Try Touch ID Again")
     }
 
+    func testThePassphraseScreenNamesWhichPassphraseItWants() {
+        XCTAssertEqual(PassphraseUnlockView.fieldLabel(isRecovery: true), "Recovery passphrase")
+        XCTAssertEqual(PassphraseUnlockView.fieldLabel(isRecovery: false), "Vault passphrase")
+    }
+
+    func testTheRecoveryPassphraseScreenExplainsTheKeyLikeTheRecoveryScreen() {
+        let detail = PassphraseUnlockView.detail(isRecovery: true)
+        XCTAssertTrue(detail.hasPrefix("This Mac’s Touch ID key didn’t open the vault."), detail)
+        XCTAssertTrue(detail.contains("The key stops working when this Mac’s fingerprints change."), detail)
+        XCTAssertTrue(RecoveryView.detail.contains("The key stops working when this Mac’s fingerprints change."))
+        XCTAssertTrue(detail.hasSuffix("Enter the recovery passphrase to open it and set Touch ID up again."), detail)
+        XCTAssertFalse(PassphraseUnlockView.detail(isRecovery: false).contains("Touch ID"))
+    }
+
     // MARK: Touch ID retry
 
     func testRetryLeavesRecoveryAndOpensWithAKeyThatWorksAgain() async throws {

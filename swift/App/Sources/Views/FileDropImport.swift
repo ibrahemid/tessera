@@ -51,7 +51,9 @@ struct FileDropImport: ViewModifier {
             }
             .overlay { if targeted && isEnabled { FileDropHighlight().padding(8) } }
             .overlay(alignment: .bottom) {
-                if let p = model.importProgress, !reviewing { ImportProgressCapsule(progress: p).padding(.bottom, 16) }
+                if let p = model.importProgress, !reviewing {
+                    ImportProgressCapsule(progress: p) { model.stopImport() }.padding(.bottom, 16)
+                }
             }
             .animation(reduceMotion ? nil : .easeOut(duration: 0.15), value: targeted)
             .sheet(isPresented: $reviewing, onDismiss: { reviewBackup = nil }) {
@@ -65,6 +67,10 @@ struct FileDropImport: ViewModifier {
     private func importDropped(_ urls: [URL]) async {
         guard !urls.isEmpty else { return }
         let result = await model.importFiles(urls)
+        if result.stopped {
+            model.present(.info(UserMessage.importStopped))
+            return
+        }
         if let e = model.errorMessage {
             model.errorMessage = nil
             model.present(.failure(e))
@@ -82,21 +88,27 @@ struct FileDropImport: ViewModifier {
     }
 }
 
-/// Files read so far, over the main window while a dropped import runs.
+/// Files read so far, and Stop, over the main window while a dropped import runs.
 struct ImportProgressCapsule: View {
     let progress: ImportProgress
+    var stop: () -> Void = {}
 
     var body: some View {
-        HStack(spacing: 8) {
-            ProgressView().controlSize(.small)
-            Text(ImportProgressView.text(for: progress))
-                .font(Typo.label(12, .medium)).foregroundStyle(Palette.textPrimary)
+        HStack(spacing: 10) {
+            HStack(spacing: 8) {
+                ProgressView().controlSize(.small)
+                Text(ImportProgressView.text(for: progress))
+                    .font(Typo.label(12, .medium)).foregroundStyle(Palette.textPrimary)
+            }
+            .accessibilityElement(children: .combine)
+            Button("Stop", action: stop)
+                .buttonStyle(.bordered).controlSize(.small)
+                .disabled(progress.isStopping)
         }
-        .padding(.horizontal, 14).padding(.vertical, 8)
+        .padding(.leading, 14).padding(.trailing, 8).padding(.vertical, 6)
         .background(Palette.surface, in: Capsule())
         .overlay(Capsule().stroke(Palette.border, lineWidth: 1))
         .shadow(color: .black.opacity(0.12), radius: 8, y: 2)
-        .accessibilityElement(children: .combine)
     }
 }
 

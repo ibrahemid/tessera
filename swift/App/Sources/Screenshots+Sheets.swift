@@ -43,9 +43,16 @@ extension Screenshots {
             Shot(screen: "recoverypassphrase", variant: "busy") {
                 AnyView(RecoveryPassphraseView(passphrase: "correct-horse", confirm: "correct-horse", saving: true))
             },
+            Shot(screen: "recoverypassphrase", variant: "revealed") {
+                AnyView(RecoveryPassphraseView(passphrase: "correct-horse-battery", confirm: "correct-horse-battery",
+                                               showsPassphrase: true))
+            },
 
             Shot(screen: "backup", variant: "export-mismatch") {
                 AnyView(ExportBackupView(password: "correct-horse", confirm: "correct-hors"))
+            },
+            Shot(screen: "backup", variant: "export-revealed") {
+                AnyView(ExportBackupView(password: "correct-horse-battery", confirm: "", showsPassword: true))
             },
             Shot(screen: "backup", variant: "export-busy") {
                 AnyView(ExportBackupView(password: "correct-horse", confirm: "correct-horse", busy: true))
@@ -78,6 +85,11 @@ extension Screenshots {
             Shot(screen: "add", variant: "empty-contrast", highContrast: true) { AnyView(AddAccountView()) },
             Shot(screen: "add", variant: "importing",
                  afterAppear: { $0.importProgress = ImportProgress(done: 1, total: 4) }) { AnyView(AddAccountView()) },
+            Shot(screen: "add", variant: "import-stopping",
+                 afterAppear: { $0.importProgress = ImportProgress(done: 2, total: 4, isStopping: true) }) {
+                AnyView(AddAccountView())
+            },
+            Shot(screen: "add", variant: "import-stopped") { AnyView(AddAccountView(input: "", importStopped: true)) },
             Shot(screen: "add", variant: "report-failed", afterAppear: { $0.importReport = failedReport }) {
                 AnyView(AddAccountView())
             },
@@ -120,6 +132,10 @@ extension Screenshots {
             },
             Shot(screen: "import", variant: "progress", size: mainSize, chrome: .window,
                  setUp: { $0.importProgress = ImportProgress(done: 2, total: 5) }, view: root),
+            Shot(screen: "import", variant: "stopping", size: mainSize, chrome: .window,
+                 setUp: { $0.importProgress = ImportProgress(done: 2, total: 5, isStopping: true) }, view: root),
+            Shot(screen: "import", variant: "stopped", size: mainSize, chrome: .window,
+                 setUp: { $0.present(.info(UserMessage.importStopped)) }, view: root),
             Shot(screen: "import", variant: "report", setUp: { $0.importReport = sampleReport }) {
                 AnyView(AddAccountView(keepReport: true))
             },
