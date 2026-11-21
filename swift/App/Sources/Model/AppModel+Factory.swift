@@ -17,6 +17,7 @@ struct AppDependencies {
     /// Takes away each file a reset of the built-in vault removes.
     var trashFile: @Sendable (URL) throws -> Void
     var checkpoint: any MigrationCheckpoint = NoCheckpoint()
+    var backupWriter = AutoBackupWriter()
 
     var keyring: SEKeyring { SEKeyring(items: keyItems, enclave: enclave, registry: registry) }
 

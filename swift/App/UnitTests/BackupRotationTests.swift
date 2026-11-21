@@ -68,19 +68,18 @@ final class BackupRotationTests: XCTestCase {
                       "tessera-backup-2025010a.json", "notes.txt"]
         let at = BackupDates.at(2026, 3, 1, 9)
         let keep = BackupDates.name(at)
-        let doomed = BackupRotation.namesToDelete((dated + others + [keep]).shuffled(), keep: keep, rotated: false,
-                                                  today: at)
+        let doomed = BackupRotation.retentionCandidates((dated + others + [keep]).shuffled(), keep: keep, today: at)
         XCTAssertEqual(doomed, Array(dated[..<6].reversed()))
     }
 
-    func testRotationDeletesEveryOtherMatchingName() {
+    func testExactNamesNewestFirstTakesEveryDate() {
         let at = BackupDates.at(2026, 11, 20, 11)
         let keep = BackupDates.name(at)
         let names = ["tessera-backup-20261101.json", "tessera-backup-20261119.json", "tessera-backup-20991231.json",
-                     "tessera-backup-20261300.json", "keep-me.json", keep]
-        XCTAssertEqual(BackupRotation.namesToDelete(names, keep: keep, rotated: false, today: at), [])
-        XCTAssertEqual(BackupRotation.namesToDelete(names, keep: keep, rotated: true, today: at),
-                       ["tessera-backup-20991231.json", "tessera-backup-20261300.json",
+                     "tessera-backup-20261300.json", "keep-me.json", "TESSERA-BACKUP-20261118.json", keep]
+        XCTAssertEqual(BackupRotation.retentionCandidates(names, keep: keep, today: at), [])
+        XCTAssertEqual(BackupRotation.exactNamesNewestFirst(names),
+                       ["tessera-backup-20991231.json", "tessera-backup-20261300.json", keep,
                         "tessera-backup-20261119.json", "tessera-backup-20261101.json"])
     }
 
@@ -91,7 +90,7 @@ final class BackupRotationTests: XCTestCase {
             String(format: "tessera-backup-9999%04d.json", Int32($0))
         }
         let keep = BackupDates.name(day)
-        XCTAssertEqual(BackupRotation.namesToDelete(real + fake + [keep], keep: keep, rotated: false, today: day), [])
+        XCTAssertEqual(BackupRotation.retentionCandidates(real + fake + [keep], keep: keep, today: day), [])
     }
 
     func testRetentionNeitherCountsNorPrunesUnrankedNames() {
@@ -100,7 +99,7 @@ final class BackupRotationTests: XCTestCase {
                         "tessera-backup-20261300.json", "tessera-backup-00000000.json"]
         let real = (1...(BackupRotation.retention + 2)).map { BackupDates.name(BackupDates.adding(days: -$0, to: day)) }
         let keep = BackupDates.name(day)
-        let doomed = BackupRotation.namesToDelete(unranked + real + [keep], keep: keep, rotated: false, today: day)
+        let doomed = BackupRotation.retentionCandidates(unranked + real + [keep], keep: keep, today: day)
         XCTAssertEqual(doomed, Array(real.suffix(3)))
     }
 
@@ -112,9 +111,9 @@ final class BackupRotationTests: XCTestCase {
         }
         let names = earlier + [keep, tomorrow]
         let lastMillisecond = BackupDates.at(2026, 11, 20, 23, 59, 59, millisecond: 999)
-        XCTAssertEqual(BackupRotation.namesToDelete(names, keep: keep, rotated: false, today: lastMillisecond), [])
+        XCTAssertEqual(BackupRotation.retentionCandidates(names, keep: keep, today: lastMillisecond), [])
         let nextDay = BackupDates.at(2026, 11, 20, 16, offset: -8 * 3600)
-        XCTAssertEqual(BackupRotation.namesToDelete(names, keep: keep, rotated: false, today: nextDay),
+        XCTAssertEqual(BackupRotation.retentionCandidates(names, keep: keep, today: nextDay),
                        [earlier[earlier.count - 1]])
     }
 
@@ -122,6 +121,7 @@ final class BackupRotationTests: XCTestCase {
         let day = BackupDates.at(2026, 11, 20)
         let keep = BackupDates.name(day)
         let names = [keep, "notes.json", "tessera-backup-20261120.json.bak", "vault.json"]
-        XCTAssertEqual(BackupRotation.namesToDelete(names, keep: keep, rotated: true, today: day), [])
+        XCTAssertEqual(BackupRotation.retentionCandidates(names, keep: keep, today: day), [])
+        XCTAssertEqual(BackupRotation.exactNamesNewestFirst(names), [keep])
     }
 }

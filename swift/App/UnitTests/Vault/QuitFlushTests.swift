@@ -151,4 +151,53 @@ final class QuitFlushTests: XCTestCase {
         XCTAssertFalse(host.hasPendingCommits)
         XCTAssertEqual(clock.sleeperCount, 0)
     }
+
+    func testQuitWaitsWhenOnlyABackupIsPending() throws {
+        let (host, _, _) = try makeHost()
+        let flush = QuitFlush(clock: ManualClock())
+        host.hasPendingBackups = true
+
+        XCTAssertFalse(host.hasPendingCommits)
+        XCTAssertTrue(flush.shouldWait(for: host))
+    }
+
+    func testQuitWaitsForPendingBackups() async throws {
+        let (host, _, _) = try makeHost()
+        let clock = ManualClock()
+        let flush = QuitFlush(clock: clock, bound: .seconds(5))
+        let gate = TestGate()
+        host.hasPendingBackups = true
+        host.backupGate = gate
+
+        let outcome = Task { await flush.run(host) }
+        await waitUntil { gate.isWaiting && clock.sleeperCount == 1 }
+        XCTAssertEqual(host.backupsSettled, 0)
+        gate.open()
+        let result = await outcome.value
+
+        XCTAssertEqual(result, .settled)
+        XCTAssertEqual(host.backupsSettled, 1)
+        XCTAssertFalse(host.hasPendingBackups)
+        XCTAssertEqual(clock.sleeperCount, 0)
+    }
+
+    func testQuitStopsWaitingForBackupsAtTheBound() async throws {
+        let (host, _, _) = try makeHost()
+        let clock = ManualClock()
+        let flush = QuitFlush(clock: clock, bound: .seconds(5))
+        let gate = TestGate()
+        host.hasPendingBackups = true
+        host.backupGate = gate
+
+        let outcome = Task { await flush.run(host) }
+        await waitUntil { gate.isWaiting && clock.sleeperCount == 1 }
+        clock.advance(by: .seconds(5))
+        let result = await outcome.value
+
+        XCTAssertEqual(result, .timedOut)
+        XCTAssertEqual(host.backupsSettled, 0)
+        XCTAssertTrue(host.hasPendingBackups)
+        gate.open()
+        await waitUntil { host.backupsSettled == 1 }
+    }
 }

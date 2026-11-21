@@ -8,20 +8,33 @@ extension Screenshots {
         let folder = BackupFolder.available(RealHome.url().appendingPathComponent("Documents/Tessera Backups"))
         let at = frozenNow
         let saved = BackupResult(at: at, fileName: BackupRotation.fileName(for: at), failure: nil)
-        let failed = BackupSettings.result(of: .failure(.write(errno: ENOSPC)), at: at)
-        func backups(_ folder: BackupFolder, _ last: BackupResult?) -> (AppModel) -> Void {
-            { $0.backupSettings.preview(folder: folder, lastResult: last) }
+        var unconfirmed = saved
+        unconfirmed.notDurable = true
+        func failure(_ error: AutoBackupError) -> BackupResult {
+            BackupSettings.result(of: .failure(error), at: at, folder: "~/Documents/Tessera Backups")
+        }
+        let day = BackupRotation.fileName(for: at)
+        func backups(_ folder: BackupFolder, _ last: BackupResult?, path: String? = nil,
+                     undecided: Int = 0) -> (AppModel) -> Void {
+            { $0.backupSettings.preview(folder: folder, path: path, lastResult: last, undecidedFiles: undecided) }
+        }
+        func shot(_ variant: String, _ apply: @escaping (AppModel) -> Void) -> Shot {
+            Shot(screen: "settings", variant: variant, setUp: withRecoveryPassphrase, afterAppear: apply, view: tab)
         }
         return [
             Shot(screen: "settings", variant: "backup-passphrase", afterAppear: backups(folder, nil), view: tab),
-            Shot(screen: "settings", variant: "backup-unavailable", setUp: withRecoveryPassphrase,
-                 afterAppear: backups(.unavailable, saved), view: tab),
-            Shot(screen: "settings", variant: "backup-ready", setUp: withRecoveryPassphrase,
-                 afterAppear: backups(folder, nil), view: tab),
-            Shot(screen: "settings", variant: "backup-saved", setUp: withRecoveryPassphrase,
-                 afterAppear: backups(folder, saved), view: tab),
-            Shot(screen: "settings", variant: "backup-failed", setUp: withRecoveryPassphrase,
-                 afterAppear: backups(folder, failed), view: tab),
+            shot("backup-off", backups(.none, nil)),
+            shot("backup-unavailable", backups(.unavailable, saved, path: "/Volumes/Backup Disk/Tessera")),
+            shot("backup-ready", backups(folder, nil)),
+            shot("backup-saved", backups(folder, saved)),
+            shot("backup-not-durable", backups(folder, unconfirmed)),
+            shot("backup-failed", backups(folder, failure(.write(errno: ENOSPC)))),
+            shot("backup-denied", backups(folder, failure(.write(errno: EACCES)))),
+            shot("backup-io", backups(folder, failure(.write(errno: EIO)))),
+            shot("backup-refused", backups(folder, failure(.dayFile(name: day, reason: .notThisVault)))),
+            shot("backup-prune", backups(folder, failure(.prune(failed: [day])))),
+            shot("backup-cleanup", backups(folder, failure(.cleanup(failed: ["a", "b"])))),
+            shot("backup-undecided", backups(folder, failure(.dayFile(name: day, reason: .undecided)), undecided: 2)),
         ]
     }
 

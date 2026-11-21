@@ -20,21 +20,23 @@ enum BackupRotation {
 
     static func isBackupName(_ name: String) -> Bool { digits(of: name) != nil }
 
-    static func namesToDelete(_ names: [String], keep: String, rotated: Bool, today: Date) -> [String] {
+    static func retentionCandidates(_ names: [String], keep: String, today: Date) -> [String] {
         let todayNumber = dayNumber(of: today)
         var kept = 1
-        var doomed: [String] = []
-        for name in names.filter(isBackupName).sorted(by: >) where name != keep {
-            if !rotated {
-                guard let day = dayNumber(fromName: name), day <= todayNumber else { continue }
-                if kept < retention {
-                    kept += 1
-                    continue
-                }
+        var candidates: [String] = []
+        for name in exactNamesNewestFirst(names) where !name.utf8.elementsEqual(keep.utf8) {
+            guard let day = dayNumber(fromName: name), day <= todayNumber else { continue }
+            if kept < retention {
+                kept += 1
+                continue
             }
-            doomed.append(name)
+            candidates.append(name)
         }
-        return doomed
+        return candidates
+    }
+
+    static func exactNamesNewestFirst(_ names: [String]) -> [String] {
+        names.filter(isBackupName).sorted { $1.utf8.lexicographicallyPrecedes($0.utf8) }
     }
 
     private static func digits(of name: String) -> [Int64]? {

@@ -67,6 +67,20 @@ func runEnvelopeChecks(_ root: JSONNode, _ check: (Bool, String) -> Void) {
     var refused = false
     do { _ = try appOnly.passphraseWrapsOnly() } catch EnvelopeError.backupNeedsPassphrase { refused = true } catch {}
     check(refused, "backup copy refuses an envelope without a passphrase wrap")
+
+    wrapFingerprintVector(check)
+}
+
+private func wrapFingerprintVector(_ check: (Bool, String) -> Void) {
+    var wrap = VaultWrap(type: "passphrase", kdf: "argon2id", params: Argon2Params(v: 1, m: 131072, t: 3, p: 4),
+                         salt: "AAECAwQFBgcICQoLDA0ODw==", se_key: nil,
+                         nonce: "EBESExQVFhcYGRobHB0eHyAhIiMkJSYn",
+                         ct: "KCkqKywtLi8wMTIzNDU2Nzg5Ojs8PT4/QEFCQ0RFRkdISUpLTE1OT1BRUlNUVVZX")
+    let first = wrap.fingerprint
+    wrap.params?.p = 5
+    check(first == "10b3ffab89b8d7526d0e7b0aeb5d49690a8270e71e3d4090373e61362af411c9"
+            && wrap.fingerprint == "6f73c5d56af4a30b207f8198fe0b29c5bfdcdd0b1c667662c37ea76c333271ee",
+          "wrapFingerprintVector")
 }
 
 private func topLevel(_ envelope: [UInt8], _ key: String) throws -> [UInt8]? {

@@ -10,7 +10,12 @@ import TesseraArgon2
 /// optional "Require Touch ID" setting gates that open with biometrics.
 @MainActor
 final class AppModel: ObservableObject {
-    @Published var isLocked = true { didSet { ticker.setEnabled(!isLocked) } }
+    @Published var isLocked = true {
+        didSet {
+            ticker.setEnabled(!isLocked)
+            backupLockChanged(wasLocked: oldValue)
+        }
+    }
     @Published var isOpening = true
     @Published var needsReset = false        // vault on disk but no way to decrypt it here
     @Published var needsPassphrase = false   // vault openable with its passphrase (e.g. CLI-created)
@@ -69,7 +74,8 @@ final class AppModel: ObservableObject {
     /// The 1 Hz clock. Views that render countdowns observe this, not the model.
     let ticker = Ticker()
     private(set) lazy var quickAccess = QuickAccessSettings(defaults: dependencies.defaults)
-    private(set) lazy var backupSettings = BackupSettings(defaults: dependencies.defaults)
+    private(set) lazy var backupSettings = BackupSettings(defaults: dependencies.defaults,
+                                                          vaultKey: { [unowned self] in store.vaultKey })
 
     let store: VaultStore
     let dependencies: AppDependencies
@@ -86,6 +92,7 @@ final class AppModel: ObservableObject {
     let lockSignal = LockGenerationSignal()
     var lockGeneration: UInt64 { lockSignal.current }
     var persistence = PersistenceState()
+    let backupEvents = BackupEventSink()
     private let observers = NotificationObservers()
     /// Codes memoized per account until its period slot (or the account itself)
     /// changes, so a tick re-renders rows without recomputing every HMAC.
@@ -103,6 +110,15 @@ final class AppModel: ObservableObject {
         observers.add(center, center.addObserver(
             forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main
         ) { [weak self] _ in Task { @MainActor in self?.reloadIfExternalChanged() } })
+        let events = backupEvents.events
+        Task { @MainActor [weak self] in
+            for await (context, event) in events {
+                guard let self else { return }
+                self.handleBackupEvent(context, event)
+                self.backupEvents.markHandled()
+            }
+        }
+        backupSettings.sync()
     }
 
     private static func makeStore(_ dependencies: AppDependencies) -> VaultStore {

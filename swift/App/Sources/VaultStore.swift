@@ -37,6 +37,8 @@ final class VaultStore {
 
     var vaultURL: URL { location.fileURL }
 
+    var vaultKey: String { Self.canonicalPath(location.fileURL) }
+
     var exists: Bool { FileManager.default.fileExists(atPath: location.fileURL.path) }
 
     var modifiedAt: Date? { DurableFile.modificationDate(of: DurableFile.resolvedTarget(location.fileURL)) }
@@ -132,8 +134,15 @@ final class VaultStore {
         return try? url.bookmarkData(options: [.withSecurityScope], includingResourceValuesForKeys: nil, relativeTo: nil)
     }
 
-    private static func canonicalPath(_ url: URL) -> String {
-        let resolved = url.standardizedFileURL.resolvingSymlinksInPath().path
+    static func canonicalPath(_ url: URL) -> String {
+        var existing = url.standardizedFileURL
+        var missing: [String] = []
+        // resolvingSymlinksInPath leaves a path untouched until its last component exists.
+        while existing.pathComponents.count > 1, !FileManager.default.fileExists(atPath: existing.path) {
+            missing.insert(existing.lastPathComponent, at: 0)
+            existing.deleteLastPathComponent()
+        }
+        let resolved = missing.reduce(existing.resolvingSymlinksInPath()) { $0.appendingPathComponent($1) }.path
         return resolved.count > 1 && resolved.hasSuffix("/") ? String(resolved.dropLast()) : resolved
     }
 

@@ -32,7 +32,7 @@ struct PersistenceState {
     var latestCommit: UInt64 = 0
     var tail: Task<Void, Never>?
     var backupTail: Task<Void, Never>?
-    var isBackupRotationPending = false
+    var queuedBackups = 0
     var shown: [ShownChange] = []
     var whenSettled: (@MainActor () -> Void)?
 
@@ -43,6 +43,8 @@ struct PersistenceState {
 protocol PendingCommitFlushing: AnyObject {
     var hasPendingCommits: Bool { get }
     func settlePendingCommits() async
+    var hasPendingBackups: Bool { get }
+    func settlePendingBackups() async
 }
 
 @MainActor
@@ -59,7 +61,6 @@ protocol VaultPersisting: PendingCommitFlushing {
     func lock(reason: LockReason)
     func copyToPasteboard(_ value: String, kind: SecretClipboard.Kind, to pasteboard: any SecretPasteboard) -> Bool
     func announce(_ text: String)
-    func backUpCommit(_ committed: CommittedVault)
 }
 
 enum VaultChange {
@@ -125,8 +126,6 @@ enum VaultChange {
 }
 
 extension VaultPersisting {
-    func backUpCommit(_ committed: CommittedVault) {}
-
     @discardableResult
     func mutate(_ change: @escaping AccountChange) -> Bool {
         do {
@@ -198,7 +197,6 @@ extension VaultPersisting {
         vaultAccounts = next
         dek = committed.dek
         lastVaultModified = committed.modifiedAt
-        backUpCommit(committed)
     }
 
     func reportFailure(_ error: any Error) {
@@ -231,7 +229,6 @@ extension VaultPersisting {
             } else {
                 envelope = committed.envelope
                 lastVaultModified = committed.modifiedAt
-                backUpCommit(committed)
             }
         case .failed(let error) where (error as? VaultWriteError) == .keyChanged:
             lock(reason: .keyChanged)
@@ -278,7 +275,13 @@ extension VaultPersisting {
 }
 
 extension AppModel: VaultPersisting {
-    func makeVaultTransaction() -> any VaultTransaction { dependencies.makeTransaction(store.location) }
+    func makeVaultTransaction() -> any VaultTransaction {
+        let base = dependencies.makeTransaction(store.location)
+        guard !isDemo else { return base }
+        return BackupObservingTransaction(base: base, context: makeBackupContext(), sink: backupEvents) { [weak self] in
+            await self?.testBeforeRotation($0, prior: $1, oldDEK: $2)
+        }
+    }
 
     func stamped(_ a: Account) -> Account { VaultChange.stamped(a) }
 }

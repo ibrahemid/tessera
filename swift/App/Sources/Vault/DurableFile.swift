@@ -89,23 +89,103 @@ enum DurableFile {
         try syncDirectory(dir, target: destination, ignoreAccessDenied: false)
     }
 
-    static func writePrivate(_ data: Data, to url: URL) throws(VaultWriteError) {
-        let fd = open(url.path, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC, 0o600)
-        guard fd >= 0 else { throw .io(operation: "open", url: url, errno: errno) }
-        do throws(VaultWriteError) {
-            if fchmod(fd, 0o600) != 0 { throw .io(operation: "chmod", url: url, errno: errno) }
-            try writeAll(fd, data, target: url)
-            let code = fullSync(fd)
-            if code != 0 { throw .io(operation: "flush", url: url, errno: code) }
-        } catch {
-            close(fd)
-            throw error
-        }
-        if close(fd) != 0 { throw .io(operation: "close", url: url, errno: errno) }
+    typealias Swap = @Sendable (_ from: String, _ to: String, _ exclusive: Bool) -> Int32
+    typealias SyncDirectory = @Sendable (URL) -> Int32
+
+    struct DurableWrite: Equatable, Sendable {
+        let notDurable: Bool
     }
 
-    static func read(_ url: URL, limit: Int = maxVaultSize) throws(VaultWriteError) -> Data {
-        let fd = open(url.path, O_RDONLY | O_NONBLOCK | O_CLOEXEC)
+    static let backupTempPrefix = ".tessera-backup-"
+    private static let backupTempSuffix = ".tmp"
+    private static let backupTempAlphabet = Array("0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz")
+
+    static let systemSwap: Swap = { from, to, exclusive in
+        let result = exclusive ? renamex_np(from, to, UInt32(RENAME_EXCL)) : Darwin.rename(from, to)
+        return result == 0 ? 0 : errno
+    }
+
+    static let systemSyncDirectory: SyncDirectory = { dir in
+        let fd = open(dir.path, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
+        guard fd >= 0 else { return errno }
+        defer { close(fd) }
+        let code = fullSync(fd)
+        return isUnsupported(code) ? 0 : code
+    }
+
+    static func writePrivate(_ data: Data, to url: URL) throws(VaultWriteError) {
+        try writePrivate(data, to: url, swap: systemSwap)
+    }
+
+    static func writePrivate(_ data: Data, to url: URL, swap: Swap) throws(VaultWriteError) {
+        var existing = stat()
+        let exists = lstat(url.path, &existing) == 0
+        if exists, existing.st_mode & S_IFMT == S_IFLNK { throw .io(operation: "open", url: url, errno: ELOOP) }
+        let staging = try stagingDirectory(for: url)
+        defer { try? FileManager.default.removeItem(at: staging) }
+        let temp = try writeTemp(data, in: staging, target: url, fileProtection: false)
+        var code = swap(temp.path, url.path, !exists)
+        if code == EEXIST, !exists { code = swap(temp.path, url.path, false) }
+        if code != 0 {
+            guard code == EPERM || code == EACCES || code == EXDEV else {
+                throw .io(operation: "rename", url: url, errno: code)
+            }
+            do {
+                _ = try FileManager.default.replaceItemAt(url, withItemAt: temp, backupItemName: nil,
+                                                          options: [.usingNewMetadataOnly])
+            } catch {
+                throw .io(operation: "replace", url: url, errno: posixCode(of: error))
+            }
+        }
+        try settlePrivateMode(url)
+    }
+
+    static func writeBackupFile(_ data: Data, named name: String, in folder: URL, replacing: Bool,
+                                syncDirectory: SyncDirectory = systemSyncDirectory)
+        throws(VaultWriteError) -> DurableWrite {
+        let target = folder.appendingPathComponent(name)
+        let (fd, temp) = try createTemp(in: folder, target: target, name: backupTempName)
+        do throws(VaultWriteError) {
+            try writeAll(fd, data, target: target)
+            let code = fullSync(fd)
+            if code != 0 { throw .io(operation: "flush", url: target, errno: code) }
+        } catch {
+            close(fd)
+            unlink(temp.path)
+            throw error
+        }
+        if close(fd) != 0 {
+            let code = errno
+            unlink(temp.path)
+            throw .io(operation: "close", url: target, errno: code)
+        }
+        let code = systemSwap(temp.path, target.path, !replacing)
+        guard code == 0 else {
+            unlink(temp.path)
+            throw .io(operation: "rename", url: target, errno: code)
+        }
+        return DurableWrite(notDurable: syncDirectory(folder) != 0)
+    }
+
+    static func isBackupTempName(_ name: String) -> Bool {
+        let prefix = backupTempPrefix, suffix = backupTempSuffix
+        guard name.utf8.count > prefix.utf8.count + suffix.utf8.count,
+              name.utf8.starts(with: prefix.utf8), name.utf8.reversed().starts(with: suffix.utf8.reversed()) else {
+            return false
+        }
+        let middle = name.utf8.dropFirst(prefix.utf8.count).dropLast(suffix.utf8.count)
+        return middle.allSatisfy {
+            (0x30...0x39).contains($0) || (0x41...0x5A).contains($0) || (0x61...0x7A).contains($0)
+        }
+    }
+
+    static func sweepStaleBackupTemps(in dir: URL, now: Date = Date()) {
+        sweep(in: dir, now: now, matching: isBackupTempName)
+    }
+
+    static func read(_ url: URL, limit: Int = maxVaultSize,
+                     followingLinks: Bool = true) throws(VaultWriteError) -> Data {
+        let fd = open(url.path, O_RDONLY | O_NONBLOCK | O_CLOEXEC | (followingLinks ? 0 : O_NOFOLLOW))
         guard fd >= 0 else {
             let code = errno
             throw code == ENOENT ? .missingFile(url) : .io(operation: "read", url: url, errno: code)
@@ -154,9 +234,13 @@ enum DurableFile {
     }
 
     static func sweepStaleTemps(in dir: URL, now: Date = Date()) {
+        sweep(in: dir, now: now, matching: isTempName)
+    }
+
+    private static func sweep(in dir: URL, now: Date, matching isTemp: (String) -> Bool) {
         guard let names = try? FileManager.default.contentsOfDirectory(atPath: dir.path) else { return }
         let cutoff = now.addingTimeInterval(-staleTempAge).timeIntervalSince1970
-        for name in names where isTempName(name) {
+        for name in names where isTemp(name) {
             let path = dir.appendingPathComponent(name).path
             var info = stat()
             guard lstat(path, &info) == 0, info.st_mode & S_IFMT == S_IFREG,
@@ -254,9 +338,27 @@ enum DurableFile {
         return temp
     }
 
-    private static func createTemp(in dir: URL, target: URL) throws(VaultWriteError) -> (Int32, URL) {
+    private static func settlePrivateMode(_ url: URL) throws(VaultWriteError) {
+        let fd = open(url.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+        guard fd >= 0 else { throw .io(operation: "chmod", url: url, errno: errno) }
+        defer { close(fd) }
+        var info = stat()
+        guard fstat(fd, &info) == 0 else { throw .io(operation: "chmod", url: url, errno: errno) }
+        guard info.st_mode & S_IFMT == S_IFREG else { throw .io(operation: "chmod", url: url, errno: EFTYPE) }
+        if info.st_mode & 0o7777 != 0o600, fchmod(fd, 0o600) != 0 {
+            throw .io(operation: "chmod", url: url, errno: errno)
+        }
+    }
+
+    private static func backupTempName() -> String {
+        let middle = String((0..<12).map { _ in backupTempAlphabet.randomElement() ?? "0" })
+        return backupTempPrefix + middle + backupTempSuffix
+    }
+
+    private static func createTemp(in dir: URL, target: URL,
+                                   name: () -> String = tempName) throws(VaultWriteError) -> (Int32, URL) {
         for _ in 0..<10_000 {
-            let temp = dir.appendingPathComponent(tempName())
+            let temp = dir.appendingPathComponent(name())
             let fd = open(temp.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
             if fd >= 0 {
                 guard fchmod(fd, 0o600) == 0 else {

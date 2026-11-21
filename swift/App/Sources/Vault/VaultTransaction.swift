@@ -34,6 +34,7 @@ struct VaultCommit: Sendable {
     let dek: Data
     let backupPolicy: BackupPolicy
     var isRotation: Bool = false
+    var appKeyWrapSalt: String? = nil
 }
 
 struct CommittedVault: Sendable {
@@ -43,6 +44,7 @@ struct CommittedVault: Sendable {
     let bytes: Data
     let modifiedAt: Date?
     var isRotation: Bool = false
+    var appKeyWrapSalt: String? = nil
 }
 
 struct DamagedVaultInfo: Sendable, Equatable {
@@ -71,6 +73,13 @@ protocol VaultTransaction: Sendable {
     func removeCreated(ifStill committed: Data) async throws -> RestoreOutcome
     func readBackup() async throws -> VaultSnapshot?
     func deleteBackup() async throws
+    func committedIsFinal(_ committed: CommittedVault) async
+    func prepareRotation(opened: OpenedVault, heldDEK: Data) async
+}
+
+extension VaultTransaction {
+    func committedIsFinal(_ committed: CommittedVault) async {}
+    func prepareRotation(opened: OpenedVault, heldDEK: Data) async {}
 }
 
 enum VaultLockError: Error, Equatable {

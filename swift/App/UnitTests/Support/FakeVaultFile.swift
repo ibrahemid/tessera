@@ -227,7 +227,8 @@ struct FakeVaultFile: VaultTransaction {
         let copyingBackup = commit.backupPolicy == .copyCurrent && location.hasDirectoryAccess
         let modifiedAt = try disk.write(bytes, copyingBackup: copyingBackup)
         return CommittedVault(envelope: commit.envelope, accounts: commit.accounts, dek: commit.dek, bytes: bytes,
-                              modifiedAt: modifiedAt, isRotation: commit.isRotation)
+                              modifiedAt: modifiedAt, isRotation: commit.isRotation,
+                              appKeyWrapSalt: commit.appKeyWrapSalt)
     }
 
     private func snapshot(_ bytes: Data, modifiedAt: Date?, url: URL) throws -> VaultSnapshot {

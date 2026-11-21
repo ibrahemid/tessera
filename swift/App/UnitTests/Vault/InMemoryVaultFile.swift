@@ -75,7 +75,7 @@ final class InMemoryVaultFile: VaultTransaction {
             s.revision += 1
             return CommittedVault(envelope: commit.envelope, accounts: commit.accounts, dek: commit.dek,
                                   bytes: try commit.envelope.encoded(), modifiedAt: Self.modified(s.revision),
-                                  isRotation: commit.isRotation)
+                                  isRotation: commit.isRotation, appKeyWrapSalt: commit.appKeyWrapSalt)
         }
     }
 
@@ -85,7 +85,7 @@ final class InMemoryVaultFile: VaultTransaction {
             s.revision += 1
             return CommittedVault(envelope: commit.envelope, accounts: commit.accounts, dek: commit.dek,
                                   bytes: try commit.envelope.encoded(), modifiedAt: Self.modified(s.revision),
-                                  isRotation: commit.isRotation)
+                                  isRotation: commit.isRotation, appKeyWrapSalt: commit.appKeyWrapSalt)
         }
     }
 
@@ -141,6 +141,9 @@ final class PersistHost: VaultPersisting {
     private(set) var lockReasons: [LockReason] = []
     private(set) var copied: [String] = []
     var copySucceeds = true
+    var hasPendingBackups = false
+    var backupGate: TestGate?
+    private(set) var backupsSettled = 0
     let file: InMemoryVaultFile
 
     init(file: InMemoryVaultFile, dek: Data) throws {
@@ -151,6 +154,12 @@ final class PersistHost: VaultPersisting {
     }
 
     func makeVaultTransaction() -> any VaultTransaction { file }
+
+    func settlePendingBackups() async {
+        if let backupGate { await backupGate.wait() }
+        hasPendingBackups = false
+        backupsSettled += 1
+    }
 
     func lock(reason: LockReason) {
         lockGeneration &+= 1

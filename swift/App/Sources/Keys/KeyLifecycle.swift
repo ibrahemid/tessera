@@ -114,6 +114,7 @@ struct KeyLifecycle: Sendable {
         try await verifyReadBack(committed, preCommit: preCommit, newKey: id) { snapshot in
             try expectCurrent(snapshot, id: id, dek: heldDEK, isPending: isPending, context: context)
         }
+        await transaction.committedIsFinal(committed)
 
         var latest = committed
         if transaction.location.hasDirectoryAccess {
@@ -158,6 +159,7 @@ struct KeyLifecycle: Sendable {
         try await verifyReadBack(committed, preCommit: preCommit, newKey: id) { snapshot in
             try expectCurrent(snapshot, id: id, dek: heldDEK, isPending: false, context: context)
         }
+        await transaction.committedIsFinal(committed)
         try discardRollback()
         return MigrationOutcome(committed: committed, state: .current, removedWraps: [], appKeyWrapSalt: nil)
     }
@@ -275,6 +277,8 @@ struct KeyLifecycle: Sendable {
         guard let marker = candidate.wraps.last else { throw EnvelopeError.noWraps }
 
         let accounts = opened.accounts
+        let newAppKeySalt = appKey == nil ? nil : candidate.wraps.first?.salt
+        await transaction.prepareRotation(opened: opened, heldDEK: heldDEK)
         let (committed, preCommit) = try await commit(heldDEK: heldDEK, newKey: id, marker: marker, dek: dek,
                                                       fallback: opened.snapshot.bytes) { fresh in
             let freshEnvelope = fresh.snapshot.envelope
@@ -282,7 +286,7 @@ struct KeyLifecycle: Sendable {
             guard Self.hasSameWraps(freshEnvelope, envelope) else { throw MigrationError.wrapsChanged }
             let next = fresh.accounts == accounts ? candidate : try candidate.reseal(accounts: fresh.accounts, dek: dek)
             return VaultCommit(envelope: next, accounts: fresh.accounts, dek: dek, backupPolicy: .copyCurrent,
-                               isRotation: true)
+                               isRotation: true, appKeyWrapSalt: newAppKeySalt)
         }
         try checkpoint.reached(.committed)
 
@@ -296,12 +300,13 @@ struct KeyLifecycle: Sendable {
                 }
             }
         }
+        await transaction.committedIsFinal(committed)
         try await deleteBackup()
         try deleteOldKeys(old.map(\.id))
         try discardRollback()
         let removed = envelope.wraps.indices.filter { !recreated.contains($0) }.map { Self.removedWrap(envelope.wraps[$0]) }
         return MigrationOutcome(committed: committed, state: .current, removedWraps: removed,
-                                appKeyWrapSalt: appKey == nil ? nil : candidate.wraps.first?.salt)
+                                appKeyWrapSalt: newAppKeySalt)
     }
 
     // MARK: - Pending migration
@@ -332,6 +337,7 @@ struct KeyLifecycle: Sendable {
         try await verifyReadBack(committed, preCommit: preCommit, newKey: id) { snapshot in
             try expectCurrent(snapshot, id: id, dek: heldDEK, isPending: true, context: context)
         }
+        await transaction.committedIsFinal(committed)
         try await deleteBackup()
         try discardRollback()
         return MigrationOutcome(committed: committed, state: .rotationPending, removedWraps: [], appKeyWrapSalt: nil)
@@ -396,7 +402,8 @@ struct KeyLifecycle: Sendable {
             }
             guard let accounts = try? snapshot.envelope.open(dek: dek) else { throw error }
             return (CommittedVault(envelope: snapshot.envelope, accounts: accounts, dek: dek, bytes: snapshot.bytes,
-                                   modifiedAt: snapshot.modifiedAt, isRotation: seen.isRotation),
+                                   modifiedAt: snapshot.modifiedAt, isRotation: seen.isRotation,
+                                   appKeyWrapSalt: seen.appKeyWrapSalt),
                     seen.value ?? fallback)
         }
     }
@@ -566,9 +573,16 @@ struct KeyLifecycle: Sendable {
 }
 
 private final class SeenBytes: Sendable {
-    private let state = OSAllocatedUnfairLock<(bytes: Data?, isRotation: Bool)>(initialState: (nil, false))
+    private let state = OSAllocatedUnfairLock<(bytes: Data?, isRotation: Bool, appKeyWrapSalt: String?)>(
+        initialState: (nil, false, nil))
     func set(_ bytes: Data) { state.withLock { $0.bytes = bytes } }
-    func set(_ commit: VaultCommit) { state.withLock { $0.isRotation = commit.isRotation } }
+    func set(_ commit: VaultCommit) {
+        state.withLock {
+            $0.isRotation = commit.isRotation
+            $0.appKeyWrapSalt = commit.appKeyWrapSalt
+        }
+    }
     var value: Data? { state.withLock { $0.bytes } }
     var isRotation: Bool { state.withLock { $0.isRotation } }
+    var appKeyWrapSalt: String? { state.withLock { $0.appKeyWrapSalt } }
 }

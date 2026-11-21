@@ -252,6 +252,7 @@ struct VaultWriter: VaultTransaction {
 
     private static func committed(_ commit: VaultCommit, bytes: Data, at url: URL) -> CommittedVault {
         CommittedVault(envelope: commit.envelope, accounts: commit.accounts, dek: commit.dek,
-                       bytes: bytes, modifiedAt: DurableFile.modificationDate(of: url), isRotation: commit.isRotation)
+                       bytes: bytes, modifiedAt: DurableFile.modificationDate(of: url), isRotation: commit.isRotation,
+                       appKeyWrapSalt: commit.appKeyWrapSalt)
     }
 }
