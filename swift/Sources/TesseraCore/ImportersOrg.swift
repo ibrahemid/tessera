@@ -36,24 +36,80 @@ extension Importers {
         rawElements(doc, node).lazy.compactMap { rawString(doc, $0) }
     }
 
-    static func indexGroups(_ doc: GoJSON, _ node: Int?, idKey: String) -> [[UInt8]: String] {
-        var idx: [[UInt8]: String] = [:]
+    /// Each distinct cleaned group name of one input, held once. Accounts pick
+    /// names by slot, so a name shared by many accounts is cleaned, hashed and
+    /// compared once per input instead of once per account.
+    struct GroupTable {
+        private(set) var names: [String] = []
+        private var slots: [[UInt8]: Int] = [:]
+        private var stamps: [Int] = []
+        private var stamp = 0
+        private var picked: [Int] = []
+
+        /// The slot of a cleaned, non-empty name, added when new.
+        mutating func slot(_ name: String) -> Int {
+            let key = Array(name.utf8)
+            if let s = slots[key] { return s }
+            let s = names.count
+            names.append(name)
+            stamps.append(0)
+            slots[key] = s
+            return s
+        }
+
+        /// Starts the group list of the next account.
+        mutating func begin() {
+            stamp += 1
+            picked.removeAll(keepingCapacity: true)
+        }
+
+        private mutating func pick(_ s: Int) {
+            guard stamps[s] != stamp else { return }
+            stamps[s] = stamp
+            picked.append(s)
+        }
+
+        /// Picks the group whose id is the JSON string at `node`, if `idx` has it.
+        mutating func pickID(_ idx: [[UInt8]: Int], _ doc: GoJSON, _ node: Int?) {
+            guard let id = rawString(doc, node), let s = idx[Array(id.utf8)] else { return }
+            pick(s)
+        }
+
+        /// Picks the groups whose ids are the JSON strings in the array at `node`.
+        mutating func pickIDs(_ idx: [[UInt8]: Int], _ doc: GoJSON, _ node: Int?) {
+            for e in rawElements(doc, node) { pickID(idx, doc, e) }
+        }
+
+        /// Picks a cleaned name given inline rather than by id.
+        mutating func pickName(_ name: String) {
+            if !name.isEmpty { pick(slot(name)) }
+        }
+
+        /// The groups picked since `begin`, in the order first picked, as a
+        /// folder and tags sharing each name with every account in its group.
+        func place() -> (folder: String, tags: [String]) {
+            guard let first = picked.first else { return ("", []) }
+            return (names[first], picked.dropFirst().map { names[$0] })
+        }
+    }
+
+    /// Maps each group id in the array at `node` to the slot of its cleaned
+    /// name. A later row with the same id replaces an earlier one, and a name
+    /// that cleans to empty leaves its id naming no group.
+    static func indexGroups(_ doc: GoJSON, _ node: Int?, idKey: String, into table: inout GroupTable) -> [[UInt8]: Int] {
+        var idx: [[UInt8]: Int] = [:]
         for e in rawElements(doc, node) {
             guard let g = rawObject(doc, e, fields: [idKey, "name"]),
                   let id = rawString(doc, g[0]),
                   let name = rawString(doc, g[1]) else { continue }
-            idx[Array(id.utf8)] = TextClean.text(name)
+            let clean = TextClean.text(name)
+            if clean.isEmpty {
+                idx[Array(id.utf8)] = nil
+            } else {
+                idx[Array(id.utf8)] = table.slot(clean)
+            }
         }
         return idx
-    }
-
-    static func groupName(_ names: inout [String], _ idx: [[UInt8]: String], _ doc: GoJSON, _ node: Int?) {
-        guard let id = rawString(doc, node), let name = idx[Array(id.utf8)] else { return }
-        names.append(name)
-    }
-
-    static func groupNames(_ names: inout [String], _ idx: [[UInt8]: String], _ doc: GoJSON, _ node: Int?) {
-        for e in rawElements(doc, node) { groupName(&names, idx, doc, e) }
     }
 
     static func cleanTags<S: Sequence<String>>(_ tags: S) -> [String] {
@@ -65,17 +121,5 @@ extension Importers {
             out.append(c)
         }
         return out
-    }
-
-    /// Puts cleaned group names in a folder and tags, sharing each name with
-    /// every account in its group.
-    static func placeGroups(_ names: [String]) -> (folder: String, tags: [String]) {
-        var clean: [String] = []
-        var seen = Set<[UInt8]>()
-        for n in names where !n.isEmpty && seen.insert(Array(n.utf8)).inserted {
-            clean.append(n)
-        }
-        guard let first = clean.first else { return ("", []) }
-        return (first, Array(clean.dropFirst()))
     }
 }

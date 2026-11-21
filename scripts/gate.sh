@@ -106,6 +106,7 @@ gate_go() {
   run_check go-vet-gendocs go -C "$ROOT/go" vet -tags gendocs ./cmd/tess
   run_check go-test-gendocs env XDG_DATA_HOME="$LOG_DIR/xdg" TESSERA_VAULT= go -C "$ROOT/go" test -race -tags gendocs ./cmd/tess
   run_check go-test env XDG_DATA_HOME="$LOG_DIR/xdg" TESSERA_VAULT= go -C "$ROOT/go" test -race ./...
+  run_check go-test-time env XDG_DATA_HOME="$LOG_DIR/xdg" TESSERA_VAULT= go -C "$ROOT/go" test -count=1 ./internal/detect ./internal/importers ./internal/timetest
   if command -v govulncheck >/dev/null 2>&1; then
     run_check go-vuln check_govuln
   fi

@@ -10,7 +10,7 @@ final class LimitTests: XCTestCase {
     private static let setupKey = "ZB573K4APD63E6RLD3WAHI3QFZ35RLEP"
     private static let tooManyText = "input has more than 100000 accounts"
 
-    private struct CapFormat {
+    struct CapFormat {
         let name: String
         let prefix: String, sep: String, suffix: String
         let entry: String, bad: String, broken: String
@@ -26,7 +26,7 @@ final class LimitTests: XCTestCase {
         #"{"details":{"sections":[{"fields":[{"value":{"totp":""# + totp + #""}}]}]},"overview":{"title":"A"}}"#
     }
 
-    private static let formats: [CapFormat] = [
+    static let formats: [CapFormat] = [
         CapFormat(name: "2FAS", prefix: #"{"services":["#, sep: ",", suffix: "]}",
                   entry: #"{"name":"A","secret":"\#(secret)","otp":{"tokenType":"TOTP"}}"#,
                   bad: #"{"name":"A","secret":"\#(secret)","otp":{"tokenType":"NOPE"}}"#, broken: #"{"name":1}"#),
@@ -232,7 +232,16 @@ final class LimitTests: XCTestCase {
 
     func testTextSizesItsAccountsByLine() {
         let count = 20000
-        let report = InputDetect.parseTextReport(Array(repeating: Self.setupKey, count: count).joined(separator: "\n"))
+        let input = Array(repeating: Self.setupKey, count: count).joined(separator: "\n")
+        // Holds reservations until the allocator stops handing back larger blocks freed by earlier tests.
+        var held: [[Account]] = []
+        repeat {
+            var reserved: [Account] = []
+            reserved.reserveCapacity(count)
+            held.append(reserved)
+        } while (held.last?.capacity ?? 0) >= count + count / 50 && held.count < 16
+        let report = InputDetect.parseTextReport(input)
+        withExtendedLifetime(held) {}
         XCTAssertEqual(report.accounts.count, count)
         XCTAssertLessThan(report.accounts.capacity, count + count / 50)
     }

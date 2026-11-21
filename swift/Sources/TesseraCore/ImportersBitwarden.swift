@@ -51,8 +51,9 @@ extension Importers {
                 try d.stream(v, &items, type: "[]importers.bitwardenItem", zero: BitwardenItem(), item)
             }
         }
-        let folders = indexGroups(doc, folderList, idKey: "id")
-        let collections = indexGroups(doc, collectionList, idKey: "id")
+        var table = GroupTable()
+        let folders = indexGroups(doc, folderList, idKey: "id", into: &table)
+        let collections = indexGroups(doc, collectionList, idKey: "id", into: &table)
         var out = AccountList(limit: limit, count: items.count)
         try d.each(items, zero: BitwardenItem(), item) { it in
             guard let login = it.login else { return true }
@@ -61,10 +62,10 @@ extension Importers {
             catch { throw entryError("bitwarden item \(GoText.quoteValue(it.name)): ", error) }
             guard var a = parsed else { return true }
             a.note = TextClean.note(it.notes)
-            var names: [String] = []
-            groupName(&names, folders, doc, it.folderID)
-            groupNames(&names, collections, doc, it.collectionIDs)
-            (a.folder, a.tags) = placeGroups(names)
+            table.begin()
+            table.pickID(folders, doc, it.folderID)
+            table.pickIDs(collections, doc, it.collectionIDs)
+            (a.folder, a.tags) = table.place()
             a.pinned = rawIsTrue(doc, it.favorite)
             try out.add(a)
             return true

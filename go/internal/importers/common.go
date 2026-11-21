@@ -57,6 +57,26 @@ func buildAccountRaw(typ, issuer, acct string, secret []byte, algo string, digit
 // /spec/otpauth.md. ok is false when the field is empty, which means the item
 // carries no second factor and is skipped silently rather than failing.
 func parseOTPValue(v, issuerFallback, accountFallback string) (account.Account, bool, error) {
+	return parseItemOTPValue(v, &otpFallback{issuer: issuerFallback, account: accountFallback})
+}
+
+// otpFallback is an item's issuer and account names for OTP values that carry
+// none, cleaned on first use so an item with several OTP values cleans them
+// once.
+type otpFallback struct {
+	issuer, account string
+	cleaned         bool
+}
+
+func (f *otpFallback) names() (issuer, acct string) {
+	if !f.cleaned {
+		f.issuer, f.account, f.cleaned = account.CleanText(f.issuer), account.CleanText(f.account), true
+	}
+	return f.issuer, f.account
+}
+
+// parseItemOTPValue is parseOTPValue for one of an item's OTP values.
+func parseItemOTPValue(v string, fallback *otpFallback) (account.Account, bool, error) {
 	v = strings.TrimSpace(v)
 	if v == "" {
 		return account.Account{}, false, nil
@@ -74,9 +94,9 @@ func parseOTPValue(v, issuerFallback, accountFallback string) (account.Account, 
 		if err != nil {
 			return account.Account{}, false, errors.New("unsupported Steam secret encoding")
 		}
-		acct := account.CleanText(accountFallback)
+		issuer, acct := fallback.names()
 		if acct == "" {
-			acct = account.CleanText(issuerFallback)
+			acct = issuer
 		}
 		return account.Account{
 			Type:      account.Steam,
@@ -92,10 +112,11 @@ func parseOTPValue(v, issuerFallback, accountFallback string) (account.Account, 
 		if err != nil {
 			return account.Account{}, false, fmt.Errorf("decode secret: %w", err)
 		}
+		issuer, acct := fallback.names()
 		return account.Account{
 			Type:      account.TOTP,
-			Issuer:    account.CleanText(issuerFallback),
-			Account:   account.CleanText(accountFallback),
+			Issuer:    issuer,
+			Account:   acct,
 			Secret:    secret,
 			Algorithm: "SHA1",
 			Digits:    6,

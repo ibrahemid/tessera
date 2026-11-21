@@ -38,6 +38,32 @@ extension Importers {
     /// failing.
     static func parseOTPValue(_ value: String, _ issuerFallback: String,
                               _ accountFallback: String) throws -> Account? {
+        var fallback = OTPFallback(issuer: issuerFallback, account: accountFallback)
+        return try parseOTPValue(value, &fallback)
+    }
+
+    /// An item's issuer and account names for OTP values that carry none,
+    /// cleaned on first use so an item with several OTP values cleans them once.
+    struct OTPFallback {
+        private var issuer: String
+        private var account: String
+        private var cleaned = false
+
+        init(issuer: String, account: String) {
+            self.issuer = issuer
+            self.account = account
+        }
+
+        mutating func names() -> (issuer: String, account: String) {
+            if !cleaned {
+                (issuer, account, cleaned) = (TextClean.text(issuer), TextClean.text(account), true)
+            }
+            return (issuer, account)
+        }
+    }
+
+    /// `parseOTPValue` for one of an item's OTP values.
+    static func parseOTPValue(_ value: String, _ fallback: inout OTPFallback) throws -> Account? {
         let v = GoText.trimSpace(value)
         if v.isEmpty { return nil }
         let lower = GoText.toLower(v)
@@ -51,17 +77,18 @@ extension Importers {
             guard let secret = try? Base32.decode(body) else {
                 throw ImporterError.malformed(.invalidSecret, "unsupported Steam secret encoding")
             }
-            var acct = TextClean.text(accountFallback)
-            if acct.isEmpty { acct = TextClean.text(issuerFallback) }
+            let names = fallback.names()
+            let acct = names.account.isEmpty ? names.issuer : names.account
             return Account(id: "", type: .steam, issuer: "Steam", account: acct,
                            secret: secret, algorithm: "SHA1", digits: 5, period: 30)
         }
         let secret: Data
         do { secret = try Base32.decode(v) }
         catch { throw ImporterError.malformed(.invalidSecret, "decode secret: \(message(error))") }
+        let (issuer, acct) = fallback.names()
         return Account(id: "", type: .totp,
-                       issuer: TextClean.text(issuerFallback),
-                       account: TextClean.text(accountFallback),
+                       issuer: issuer,
+                       account: acct,
                        secret: secret, algorithm: "SHA1", digits: 6, period: 30)
     }
 

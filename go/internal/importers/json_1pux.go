@@ -3,6 +3,7 @@ package importers
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 
 	"github.com/ibrahemid/tessera/go/internal/account"
 	"github.com/ibrahemid/tessera/go/internal/otpauth"
@@ -81,6 +82,10 @@ func parse1PUXData(data []byte, limit int) ([]account.Account, error) {
 				if err != nil {
 					return err
 				}
+				fallback := otpFallback{issuer: item.Overview.Title, account: username}
+				var note string
+				var tags []string
+				var pinned, read bool
 				return streamEach(sd, &item.Details.Sections, func(section *onePUXSection) error {
 					return streamEach(sd, &section.Fields, func(field *onePUXField) error {
 						var v struct {
@@ -89,17 +94,23 @@ func parse1PUXData(data []byte, limit int) ([]account.Account, error) {
 						if len(field.Value) == 0 || json.Unmarshal(field.Value, &v) != nil {
 							return nil
 						}
-						a, ok, err := parseOTPValue(v.TOTP, item.Overview.Title, username)
+						a, ok, err := parseItemOTPValue(v.TOTP, &fallback)
 						if err != nil {
 							return fmt.Errorf("1password item %s: %w", otpauth.QuoteValue(item.Overview.Title), err)
 						}
 						if !ok {
 							return nil
 						}
-						a.Note = account.CleanNote(item.Details.NotesPlain)
+						if !read {
+							note = account.CleanNote(item.Details.NotesPlain)
+							tags = slices.Clip(cleanTags(rawStrings(item.Overview.Tags)))
+							pinned = rawIsPositive(item.FavIndex)
+							read = true
+						}
+						a.Note = note
 						a.Folder = folder
-						a.Tags = cleanTags(rawStrings(item.Overview.Tags))
-						a.Pinned = rawIsPositive(item.FavIndex)
+						a.Tags = tags
+						a.Pinned = pinned
 						return out.add(a)
 					})
 				})

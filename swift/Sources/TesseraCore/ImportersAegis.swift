@@ -73,7 +73,8 @@ extension Importers {
                 try d.stream(v, &entries, type: "[]importers.aegisEntry", zero: AegisEntry(), entry)
             }
         }
-        let groups = indexGroups(doc, groupList, idKey: "uuid")
+        var table = GroupTable()
+        let groups = indexGroups(doc, groupList, idKey: "uuid", into: &table)
         var out = AccountList(limit: limit, count: entries.count)
         try d.each(entries, zero: AegisEntry(), entry) { e in
             var a: Account
@@ -85,10 +86,10 @@ extension Importers {
                 throw entryError("aegis entry \(GoText.quoteValue(e.name)): ", error)
             }
             a.note = TextClean.note(e.note)
-            var names: [String] = []
-            groupNames(&names, groups, doc, e.groups)
-            if let legacy = rawString(doc, e.group) { names.append(TextClean.text(legacy)) }
-            (a.folder, a.tags) = placeGroups(names)
+            table.begin()
+            table.pickIDs(groups, doc, e.groups)
+            if let legacy = rawString(doc, e.group) { table.pickName(TextClean.text(legacy)) }
+            (a.folder, a.tags) = table.place()
             a.pinned = rawIsTrue(doc, e.favorite)
             try out.add(a)
             return true

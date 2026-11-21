@@ -51,7 +51,8 @@ func parseAegis(data []byte, limit int) ([]account.Account, error) {
 	if err != nil {
 		return nil, fmt.Errorf("aegis db: %w", err)
 	}
-	groups := indexGroups[uuidGroup](db.Groups)
+	table := newGroupTable()
+	groups := indexGroups[uuidGroup](table, db.Groups)
 	out := newAccountList(limit, streamLen(sd, &db.Entries))
 	err = streamEach(sd, &db.Entries, func(e *aegisEntry) error {
 		a, err := buildAccount(e.Type, e.Issuer, e.Name, e.Info.Secret,
@@ -60,11 +61,12 @@ func parseAegis(data []byte, limit int) ([]account.Account, error) {
 			return fmt.Errorf("aegis entry %s: %w", otpauth.QuoteValue(e.Name), err)
 		}
 		a.Note = account.CleanNote(e.Note)
-		names := groupNames(nil, groups, e.Groups)
+		table.begin()
+		table.pickIDs(groups, e.Groups)
 		if legacy, ok := rawString(e.Group); ok {
-			names = append(names, account.CleanText(legacy))
+			table.pickName(account.CleanText(legacy))
 		}
-		a.Folder, a.Tags = placeGroups(names)
+		a.Folder, a.Tags = table.place()
 		a.Pinned = rawIsTrue(e.Favorite)
 		return out.add(a)
 	})

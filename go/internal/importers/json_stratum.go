@@ -36,7 +36,8 @@ func parseStratum(data []byte, limit int) ([]account.Account, error) {
 	if err != nil {
 		return nil, fmt.Errorf("stratum: %w", err)
 	}
-	categories := indexGroups[idGroup](f.Categories)
+	table := newGroupTable()
+	categories := indexGroups[idGroup](table, f.Categories)
 	memberships := map[string][]json.RawMessage{}
 	var m stratumMembership
 	for raw := range rawElems(f.AuthenticatorCategories) {
@@ -70,11 +71,11 @@ func parseStratum(data []byte, limit int) ([]account.Account, error) {
 		if ids, ok := memberships[e.Secret]; ok {
 			p, done := placed[e.Secret]
 			if !done {
-				var names []string
+				table.begin()
 				for _, id := range ids {
-					names = groupName(names, categories, id)
+					table.pickID(categories, id)
 				}
-				p.folder, p.tags = placeGroups(names)
+				p.folder, p.tags = table.place()
 				placed[e.Secret] = p
 			}
 			a.Folder, a.Tags = p.folder, p.tags

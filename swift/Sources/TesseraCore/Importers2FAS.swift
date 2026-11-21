@@ -53,7 +53,8 @@ extension Importers {
                 try d.stream(v, &services, type: "[]importers.twofasService", zero: TwofasService(), service)
             }
         }
-        let groups = indexGroups(doc, groupList, idKey: "id")
+        var table = GroupTable()
+        let groups = indexGroups(doc, groupList, idKey: "id", into: &table)
         var out = AccountList(limit: limit, count: services.count)
         try d.each(services, zero: TwofasService(), service) { s in
             var issuer = s.otp.issuer
@@ -66,9 +67,9 @@ extension Importers {
             } catch {
                 throw entryError("2fas service \(GoText.quoteValue(s.name)): ", error)
             }
-            var names: [String] = []
-            groupName(&names, groups, doc, s.groupID)
-            (a.folder, a.tags) = placeGroups(names)
+            table.begin()
+            table.pickID(groups, doc, s.groupID)
+            (a.folder, a.tags) = table.place()
             try out.add(a)
             return true
         }

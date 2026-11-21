@@ -150,19 +150,24 @@ extension Importers {
                         username = lf.value
                         return false
                     }
+                    var fallback = OTPFallback(issuer: item.title, account: username)
+                    var shared: (note: String, tags: [String], pinned: Bool)?
                     try d.each(item.sections, zero: OnePUXSection(), { e, x in try decodeOnePUXSection(d, e, &x) }) { section in
                         try d.each(section.fields, zero: OnePUXField(), { e, x in try decodeOnePUXField(d, e, &x) }) { field in
                             guard let node = field.value, let totp = onePUXTOTP(doc, node) else { return true }
                             let parsed: Account?
-                            do { parsed = try parseOTPValue(totp, item.title, username) }
+                            do { parsed = try parseOTPValue(totp, &fallback) }
                             catch {
                                 throw entryError("1password item \(GoText.quoteValue(item.title)): ", error)
                             }
                             guard var a = parsed else { return true }
-                            a.note = TextClean.note(item.notesPlain)
+                            let values = shared ?? (TextClean.note(item.notesPlain), cleanTags(rawStrings(doc, item.tags)),
+                                                    rawIsPositive(doc, item.favIndex))
+                            shared = values
+                            a.note = values.note
                             a.folder = folder
-                            a.tags = cleanTags(rawStrings(doc, item.tags))
-                            a.pinned = rawIsPositive(doc, item.favIndex)
+                            a.tags = values.tags
+                            a.pinned = values.pinned
                             try out.add(a)
                             return true
                         }

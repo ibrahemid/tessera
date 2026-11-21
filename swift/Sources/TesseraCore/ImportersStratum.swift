@@ -41,7 +41,8 @@ extension Importers {
                 try d.stream(v, &entries, type: "[]importers.stratumEntry", zero: StratumEntry(), entry)
             }
         }
-        let categories = indexGroups(doc, categoryList, idKey: "Id")
+        var table = GroupTable()
+        let categories = indexGroups(doc, categoryList, idKey: "Id", into: &table)
         var memberships: [[UInt8]: [Int?]] = [:]
         for raw in rawElements(doc, membershipList) {
             guard let m = rawObject(doc, raw, fields: ["CategoryId", "AuthenticatorSecret"]),
@@ -62,9 +63,9 @@ extension Importers {
                 if let p = placed[secret] {
                     (a.folder, a.tags) = p
                 } else {
-                    var names: [String] = []
-                    for id in ids { groupName(&names, categories, doc, id) }
-                    let p = placeGroups(names)
+                    table.begin()
+                    for id in ids { table.pickID(categories, doc, id) }
+                    let p = table.place()
                     placed[secret] = p
                     (a.folder, a.tags) = p
                 }

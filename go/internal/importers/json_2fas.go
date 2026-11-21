@@ -34,7 +34,8 @@ func parse2FAS(data []byte, limit int) ([]account.Account, error) {
 	if err != nil {
 		return nil, fmt.Errorf("2fas: %w", err)
 	}
-	groups := indexGroups[idGroup](f.Groups)
+	table := newGroupTable()
+	groups := indexGroups[idGroup](table, f.Groups)
 	out := newAccountList(limit, streamLen(sd, &f.Services))
 	err = streamEach(sd, &f.Services, func(s *twofasService) error {
 		issuer := s.OTP.Issuer
@@ -46,7 +47,9 @@ func parse2FAS(data []byte, limit int) ([]account.Account, error) {
 		if err != nil {
 			return fmt.Errorf("2fas service %s: %w", otpauth.QuoteValue(s.Name), err)
 		}
-		a.Folder, a.Tags = placeGroups(groupName(nil, groups, s.GroupID))
+		table.begin()
+		table.pickID(groups, s.GroupID)
+		a.Folder, a.Tags = table.place()
 		return out.add(a)
 	})
 	if err != nil {

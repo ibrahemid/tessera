@@ -79,8 +79,38 @@ type uuidGroup struct {
 
 func (g uuidGroup) idName() (json.RawMessage, json.RawMessage) { return g.UUID, g.Name }
 
-func indexGroups[G groupObject](raw json.RawMessage) map[string]string {
-	idx := map[string]string{}
+// groupTable holds each distinct cleaned group name of one input once.
+// Accounts pick names by slot, so a name shared by many accounts is cleaned,
+// hashed and compared once per input instead of once per account.
+type groupTable struct {
+	names  []string
+	slots  map[string]int
+	stamps []int
+	stamp  int
+	picked []int
+}
+
+func newGroupTable() *groupTable {
+	return &groupTable{slots: map[string]int{}}
+}
+
+// slot returns the slot of a cleaned, non-empty name, adding it when new.
+func (t *groupTable) slot(name string) int {
+	if s, ok := t.slots[name]; ok {
+		return s
+	}
+	s := len(t.names)
+	t.names = append(t.names, name)
+	t.stamps = append(t.stamps, 0)
+	t.slots[name] = s
+	return s
+}
+
+// indexGroups maps each group id in raw to the slot of its cleaned name. A
+// later row with the same id replaces an earlier one, and a name that cleans
+// to empty leaves its id naming no group.
+func indexGroups[G groupObject](t *groupTable, raw json.RawMessage) map[string]int {
+	idx := map[string]int{}
 	var g G
 	for e := range rawElems(raw) {
 		g = *new(G)
@@ -96,27 +126,51 @@ func indexGroups[G groupObject](raw json.RawMessage) map[string]string {
 		if !ok {
 			continue
 		}
-		idx[id] = account.CleanText(name)
+		if name = account.CleanText(name); name == "" {
+			delete(idx, id)
+			continue
+		}
+		idx[id] = t.slot(name)
 	}
 	return idx
 }
 
-func groupName(names []string, idx map[string]string, raw json.RawMessage) []string {
-	id, ok := rawString(raw)
-	if !ok {
-		return names
-	}
-	if name, ok := idx[id]; ok {
-		names = append(names, name)
-	}
-	return names
+// begin starts the group list of the next account.
+func (t *groupTable) begin() {
+	t.stamp++
+	t.picked = t.picked[:0]
 }
 
-func groupNames(names []string, idx map[string]string, raw json.RawMessage) []string {
-	for e := range rawElems(raw) {
-		names = groupName(names, idx, e)
+func (t *groupTable) pick(s int) {
+	if t.stamps[s] != t.stamp {
+		t.stamps[s] = t.stamp
+		t.picked = append(t.picked, s)
 	}
-	return names
+}
+
+// pickID picks the group whose id is the JSON string raw, if idx has it.
+func (t *groupTable) pickID(idx map[string]int, raw json.RawMessage) {
+	id, ok := rawString(raw)
+	if !ok {
+		return
+	}
+	if s, ok := idx[id]; ok {
+		t.pick(s)
+	}
+}
+
+// pickIDs picks the groups whose ids are the JSON strings in the array raw.
+func (t *groupTable) pickIDs(idx map[string]int, raw json.RawMessage) {
+	for e := range rawElems(raw) {
+		t.pickID(idx, e)
+	}
+}
+
+// pickName picks a cleaned name given inline rather than by id.
+func (t *groupTable) pickName(name string) {
+	if name != "" {
+		t.pick(t.slot(name))
+	}
 }
 
 func cleanTags(tags iter.Seq[string]) []string {
@@ -133,24 +187,18 @@ func cleanTags(tags iter.Seq[string]) []string {
 	return out
 }
 
-// placeGroups puts cleaned group names in a folder and tags, sharing each
-// name with every account in its group.
-func placeGroups(names []string) (folder string, tags []string) {
-	var clean []string
-	seen := map[string]bool{}
-	for _, n := range names {
-		if n == "" || seen[n] {
-			continue
-		}
-		seen[n] = true
-		clean = append(clean, n)
-	}
-	switch len(clean) {
+// place puts the groups picked since begin, in the order first picked, in a
+// folder and tags, sharing each name with every account in its group.
+func (t *groupTable) place() (folder string, tags []string) {
+	switch len(t.picked) {
 	case 0:
 		return "", nil
 	case 1:
-		return clean[0], nil
-	default:
-		return clean[0], clean[1:len(clean):len(clean)]
+		return t.names[t.picked[0]], nil
 	}
+	tags = make([]string, len(t.picked)-1)
+	for i, s := range t.picked[1:] {
+		tags[i] = t.names[s]
+	}
+	return t.names[t.picked[0]], tags
 }

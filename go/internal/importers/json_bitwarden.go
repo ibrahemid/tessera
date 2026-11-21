@@ -35,8 +35,9 @@ func parseBitwardenItems(data []byte, limit int) ([]account.Account, error) {
 	if err != nil {
 		return nil, fmt.Errorf("bitwarden: %w", err)
 	}
-	folders := indexGroups[idGroup](f.Folders)
-	collections := indexGroups[idGroup](f.Collections)
+	table := newGroupTable()
+	folders := indexGroups[idGroup](table, f.Folders)
+	collections := indexGroups[idGroup](table, f.Collections)
 	out := newAccountList(limit, streamLen(sd, &f.Items))
 	err = streamEach(sd, &f.Items, func(it *bitwardenItem) error {
 		if it.Login == nil {
@@ -50,8 +51,10 @@ func parseBitwardenItems(data []byte, limit int) ([]account.Account, error) {
 			return nil
 		}
 		a.Note = account.CleanNote(it.Notes)
-		names := groupName(nil, folders, it.FolderID)
-		a.Folder, a.Tags = placeGroups(groupNames(names, collections, it.CollectionIDs))
+		table.begin()
+		table.pickID(folders, it.FolderID)
+		table.pickIDs(collections, it.CollectionIDs)
+		a.Folder, a.Tags = table.place()
 		a.Pinned = rawIsTrue(it.Favorite)
 		return out.add(a)
 	})
