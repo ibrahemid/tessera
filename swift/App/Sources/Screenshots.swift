@@ -39,6 +39,7 @@ enum Screenshots {
         var scrollToBottom = false
         var state: AppModel.DemoState = .populated
         var highContrast = false
+        var environment: [String: String] = [:]
         var setUp: (AppModel) -> Void = { _ in }
         var afterAppear: (AppModel) -> Void = { _ in }
         let view: () -> AnyView
@@ -61,6 +62,9 @@ enum Screenshots {
             Shot(screen: "locked", variant: "touchid", size: mainSize, chrome: .window, state: .locked, view: root),
             Shot(screen: "locked", variant: "plain", size: mainSize, chrome: .window, state: .locked,
                  setUp: { $0.requireBiometrics = false }, view: root),
+            Shot(screen: "locked", variant: "error", size: mainSize, chrome: .window, state: .locked,
+                 setUp: { $0.errorMessage = UserMessage.text(for: KeyItemError.interactionNotAllowed, context: .unlock) },
+                 view: root),
             Shot(screen: "passphrase", variant: "cli", size: mainSize, chrome: .window, state: .locked,
                  setUp: { $0.needsPassphrase = true }, view: root),
             Shot(screen: "passphrase", variant: "error", size: mainSize, chrome: .window, state: .locked,
@@ -74,6 +78,8 @@ enum Screenshots {
                  setUp: { $0.needsRecovery = true }, view: root),
             Shot(screen: "unreachable", variant: "external", size: mainSize, chrome: .window, state: .locked,
                  setUp: { $0.vaultUnreachable = true }, view: root),
+            Shot(screen: "unreachable", variant: "error", size: mainSize, chrome: .window, state: .locked,
+                 setUp: { m in m.vaultUnreachable = true; m.errorMessage = UserMessage.notAVault }, view: root),
             Shot(screen: "vault", variant: "empty", size: mainSize, chrome: .window, state: .empty, view: root),
             Shot(screen: "vault", variant: "window", size: mainSize, chrome: .window, view: root),
             Shot(screen: "vault", variant: "compact", size: compactSize, chrome: .window, compact: true, view: root),
@@ -165,7 +171,9 @@ enum Screenshots {
     }
 
     private static func model(for shot: Shot) -> AppModel {
-        let m = AppModel(demo: shot.state)
+        var dependencies = AppDependencies.demo()
+        dependencies.environment = shot.environment
+        let m = AppModel(demo: shot.state, dependencies: dependencies)
         if shot.state == .populated { m.vaultAccounts = accounts }
         m.ticker.freeze(at: frozenNow)
         shot.setUp(m)

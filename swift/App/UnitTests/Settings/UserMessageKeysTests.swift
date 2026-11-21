@@ -76,32 +76,50 @@ final class UserMessageKeysTests: XCTestCase {
         XCTAssertFalse(UserMessage.isUserCancel(KeyItemError.interactionNotAllowed))
     }
 
-    func testResetLeftoversNameWhatStayedAndWhatWasDeleted() throws {
+    func testResetLeftoversLeadWithTheOutcome() throws {
         XCTAssertNil(UserMessage.resetLeftovers(ResetLeftovers()))
         let kept = try XCTUnwrap(UserMessage.resetLeftovers(ResetLeftovers(keptCopies: [.backup], keptKeys: 1)))
-        XCTAssertEqual(kept, "Tessera started over, but couldn’t remove the old vault’s previous version and a key of "
-                       + "the old vault in this Mac’s Keychain. It tries again each time the vault opens.")
+        XCTAssertEqual(kept, "Tessera started over. Some files and keys of the old vault couldn’t be removed. "
+                       + "Tessera tries again each time the vault opens.")
+        let oneFile = try XCTUnwrap(UserMessage.resetLeftovers(ResetLeftovers(keptCopies: [.rollback])))
+        XCTAssertEqual(oneFile, "Tessera started over. A file of the old vault couldn’t be removed. "
+                       + "Tessera tries again each time the vault opens.")
         let deleted = try XCTUnwrap(UserMessage.resetLeftovers(ResetLeftovers(deletedCopies: [.backup, .rollback])))
-        XCTAssertEqual(deleted, "The old vault’s previous version and the old vault’s copy from before the key change "
-                       + "couldn’t go to the Trash, so Tessera deleted them.")
+        XCTAssertEqual(deleted, "Tessera started over. Some files of the old vault couldn’t go to the Trash, "
+                       + "so Tessera deleted them.")
+        let oneDeleted = try XCTUnwrap(UserMessage.resetLeftovers(ResetLeftovers(deletedCopies: [.backup])))
+        XCTAssertTrue(oneDeleted.hasSuffix("A file of the old vault couldn’t go to the Trash, so Tessera deleted it."))
         let keys = try XCTUnwrap(UserMessage.resetLeftovers(ResetLeftovers(keptKeys: 2)))
-        XCTAssertTrue(keys.contains("2 keys of the old vault"))
-        for text in [kept, deleted, keys] { assertFollowsCopyRules(text, text) }
+        XCTAssertTrue(keys.contains("Some keys of the old vault couldn’t be removed."))
+        let key = try XCTUnwrap(UserMessage.resetLeftovers(ResetLeftovers(keptKeys: 1)))
+        XCTAssertTrue(key.contains("A key of the old vault couldn’t be removed."))
+        for text in [kept, oneFile, deleted, oneDeleted, keys, key] {
+            XCTAssertTrue(text.hasPrefix("Tessera started over."), text)
+            assertFollowsCopyRules(text, text)
+        }
     }
 
     func testRemovedWrapsBecomeOneNotice() throws {
         XCTAssertNil(UserMessage.removedWrapsNotice([]))
 
         let one = try XCTUnwrap(UserMessage.removedWrapsNotice([.secureEnclave]))
-        XCTAssertTrue(one.contains("another Mac’s key"))
-        XCTAssertFalse(one.contains(" and "))
+        XCTAssertEqual(one, "Another Mac’s key no longer opens this vault. "
+                       + "Where it was used, unlock with the recovery passphrase.")
 
         let all = try XCTUnwrap(UserMessage.removedWrapsNotice([.unknown("hardware-key"), .passphrase,
                                                                 .secureEnclave, .unknown("other")]))
-        XCTAssertTrue(all.contains("another Mac’s key, a second passphrase and a method from a newer Tessera"))
+        XCTAssertEqual(all, "Another Mac’s key, another passphrase and an unlock method from a newer Tessera "
+                       + "no longer open this vault. Where they were used, unlock with the recovery passphrase.")
         XCTAssertFalse(all.contains("hardware-key"))
         assertFollowsCopyRules(one, one)
         assertFollowsCopyRules(all, all)
+    }
+
+    func testPendingKeyChangeCopyStatesWhatStillOpensTheVault() {
+        XCTAssertEqual(UserMessage.pendingKeyChangeFinish,
+                       "The old key can still open this vault until you enter the recovery passphrase.")
+        XCTAssertEqual(UserMessage.pendingKeyChangeNeedsPassphrase,
+                       "The old key can still open this vault until you set a recovery passphrase.")
     }
 
     private func assertFollowsCopyRules(_ text: String, _ message: String,

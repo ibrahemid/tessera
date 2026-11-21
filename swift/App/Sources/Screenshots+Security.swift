@@ -59,6 +59,15 @@ extension Screenshots {
                  }, view: root),
             Shot(screen: "notice", variant: "resetleftovers", size: mainSize, chrome: .window,
                  setUp: { $0.present(.failure(leftovers)) }, view: root),
+            Shot(screen: "recovery", variant: "error", size: mainSize, chrome: .window, state: .locked,
+                 setUp: { m in
+                     m.needsRecovery = true
+                     m.errorMessage = UserMessage.notAVault
+                 }, view: root),
+            Shot(screen: "settings", variant: "vault-external",
+                 environment: [VaultStore.environmentKey: damagedInfo(copies: false).vault.path]) {
+                AnyView(SettingsView(tab: .vault))
+            },
         ]
     }
 

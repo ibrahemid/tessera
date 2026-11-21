@@ -19,6 +19,8 @@ extension UserMessage {
     }
 
     static let resetNeedsUpdate = "A newer version of Tessera saved this vault. Update Tessera to open or reset it."
+    static let openAppStore = "Open App Store"
+    static let appStoreURL = URL(string: "macappstore://apps.apple.com/app/id6788814172")!
 
     /// A reset that stopped before changing anything.
     static func vaultNotTrashed(_ error: Error, fileName: String) -> String {
@@ -53,36 +55,27 @@ extension UserMessage {
 
     /// What a reset left of the old vault, nil when it left nothing.
     static func resetLeftovers(_ leftovers: ResetLeftovers) -> String? {
-        var lines: [String] = []
-        var kept = leftovers.keptCopies.map(oldCopyName)
-        if leftovers.keptKeys > 0 {
-            kept.append(leftovers.keptKeys == 1
-                        ? "a key of the old vault in this Mac’s Keychain"
-                        : "\(leftovers.keptKeys) keys of the old vault in this Mac’s Keychain")
+        guard !leftovers.isEmpty else { return nil }
+        var lines = ["Tessera started over."]
+        let files = leftovers.keptCopies.count
+        let keys = leftovers.keptKeys
+        if files > 0 || keys > 0 {
+            let kept: String
+            switch (files, keys) {
+            case (1, 0): kept = "A file of the old vault"
+            case (_, 0): kept = "Some files of the old vault"
+            case (0, 1): kept = "A key of the old vault"
+            case (0, _): kept = "Some keys of the old vault"
+            default: kept = "Some files and keys of the old vault"
+            }
+            lines.append("\(kept) couldn’t be removed. Tessera tries again each time the vault opens.")
         }
-        if !kept.isEmpty {
-            lines.append("Tessera started over, but couldn’t remove \(listed(kept)). It tries again each time the vault opens.")
+        if leftovers.deletedCopies.count == 1 {
+            lines.append("A file of the old vault couldn’t go to the Trash, so Tessera deleted it.")
+        } else if leftovers.deletedCopies.count > 1 {
+            lines.append("Some files of the old vault couldn’t go to the Trash, so Tessera deleted them.")
         }
-        if !leftovers.deletedCopies.isEmpty {
-            let names = listed(leftovers.deletedCopies.map(oldCopyName))
-            let pronoun = leftovers.deletedCopies.count == 1 ? "it" : "them"
-            lines.append(sentenceStart(names) + " couldn’t go to the Trash, so Tessera deleted \(pronoun).")
-        }
-        return lines.isEmpty ? nil : lines.joined(separator: " ")
-    }
-
-    private static func oldCopyName(_ copy: VaultCopy) -> String {
-        copy == .backup ? "the old vault’s previous version" : "the old vault’s copy from before the key change"
-    }
-
-    private static func listed(_ items: [String]) -> String {
-        guard items.count > 1 else { return items.first ?? "" }
-        return items.dropLast().joined(separator: ", ") + " and " + items[items.count - 1]
-    }
-
-    private static func sentenceStart(_ s: String) -> String {
-        guard let first = s.first else { return s }
-        return first.uppercased() + s.dropFirst()
+        return lines.joined(separator: " ")
     }
 
     static func text(for e: VaultWriteError) -> String {

@@ -123,7 +123,7 @@ final class ResetKeysTests: XCTestCase {
         await model.settlePendingCommits()
         XCTAssertFalse(model.isLocked)
         XCTAssertTrue(model.store.isExternal)
-        XCTAssertEqual(model.resetConfirmation.action, "Disconnect vault")
+        XCTAssertEqual(model.resetConfirmation.action, "Disconnect Vault")
         let bytes = try Data(contentsOf: cli)
         let key = try rig.thisMacKey(Envelope.decode(bytes))
 
@@ -215,6 +215,90 @@ final class ResetKeysTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: rig.backupURL), Data("backup".utf8))
         let expected = try XCTUnwrap(UserMessage.resetLeftovers(ResetLeftovers(keptCopies: [.backup])))
         XCTAssertEqual(model.notice, .failure(expected))
+    }
+
+    // MARK: Reset and restore
+
+    func testResetForRestoreLeavesAnOpenEmptyVault() async throws {
+        let rig = try makeModelRig()
+        _ = try await rig.openedModel()
+        try rig.damageItem(try rig.thisMacKey(rig.fileEnvelope()).id)
+        let model = rig.makeModel()
+        await model.open()
+        XCTAssertTrue(model.needsRecovery)
+
+        let opened = await model.resetForRestore()
+        await model.settlePendingCommits()
+
+        XCTAssertTrue(opened)
+        XCTAssertFalse(model.isLocked)
+        XCTAssertFalse(model.needsRecovery)
+        XCTAssertTrue(model.accounts.isEmpty)
+    }
+
+    func testResetForRestoreReportsACancelledOwnerCheck() async throws {
+        let rig = try makeModelRig()
+        let model = try await rig.openedModel()
+        model.lock()
+        rig.authenticator.fail(with: .userCancel)
+
+        let opened = await model.resetForRestore()
+
+        XCTAssertFalse(opened)
+        XCTAssertTrue(model.isLocked)
+        XCTAssertTrue(rig.trash.moved.isEmpty)
+    }
+
+    func testRecoveryLeadsWithResetAndRestoreThenOffersTouchIDAgain() {
+        XCTAssertEqual(RecoveryView.actions, [.resetAndRestore, .retryTouchID, .openAnother, .reset])
+        XCTAssertEqual(RecoveryView.actions.map(\.title),
+                       ["Reset and Restore Backup…", "Try Touch ID Again", "Open Another Vault File…", "Reset Tessera…"])
+        XCTAssertTrue(RecoveryView.detail.hasPrefix("This Mac’s Touch ID key didn’t open the vault"), RecoveryView.detail)
+    }
+
+    func testTheRecoveryPassphraseScreenOffersTouchIDAgain() {
+        XCTAssertEqual(PassphraseUnlockView.actions(isRecovery: true), [.retryTouchID, .reset])
+        XCTAssertEqual(PassphraseUnlockView.actions(isRecovery: false), [.reset])
+        XCTAssertEqual(UserMessage.tryTouchIDAgain, "Try Touch ID Again")
+    }
+
+    // MARK: Touch ID retry
+
+    func testRetryLeavesRecoveryAndOpensWithAKeyThatWorksAgain() async throws {
+        let rig = try makeModelRig()
+        _ = try await rig.openedModel()
+        rig.items.setFaults { $0.readData = Data(repeating: 0, count: 8) }
+        let model = rig.makeModel()
+        await model.open()
+        XCTAssertTrue(model.needsRecovery)
+
+        rig.items.setFaults { $0.readData = nil }
+        model.retryUnlock()
+
+        XCTAssertFalse(model.needsRecovery)
+        await waitUntil { !model.isLocked }
+        XCTAssertFalse(model.needsRecovery)
+        XCTAssertNil(model.damagedVault)
+        XCTAssertNil(model.errorMessage)
+    }
+
+    func testRetryLeavesTheRecoveryPassphraseAndOpensWithAKeyThatWorksAgain() async throws {
+        let rig = try makeModelRig()
+        let first = try await rig.openedModel()
+        try await rig.saveRecovery("recovery-passphrase-1", in: first)
+        rig.items.setFaults { $0.readData = Data(repeating: 0, count: 8) }
+        let model = rig.makeModel()
+        await model.open()
+        XCTAssertTrue(model.needsPassphrase)
+        XCTAssertTrue(model.passphraseIsRecovery)
+
+        rig.items.setFaults { $0.readData = nil }
+        model.retryUnlock()
+
+        XCTAssertFalse(model.needsPassphrase)
+        await waitUntil { !model.isLocked }
+        XCTAssertFalse(model.passphraseIsRecovery)
+        XCTAssertNil(model.errorMessage)
     }
 
     // MARK: Owner check

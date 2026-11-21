@@ -16,7 +16,7 @@ final class VaultLocationViewsTests: XCTestCase {
         let info = makeInfo(in: dir)
 
         XCTAssertEqual(DamagedVaultView.options(for: info).map(\.title),
-                       ["Restore previous version", "Restore copy from before the key change"])
+                       ["Restore Previous Version", "Restore Copy from Before the Key Change"])
         XCTAssertEqual(DamagedVaultView.options(for: info).map(\.copy), [.backup, .rollback])
         XCTAssertEqual(DamagedVaultView.options(for: DamagedVaultInfo(vault: info.vault, backup: nil, rollback: info.rollback))
                         .map(\.copy), [.rollback])
@@ -34,16 +34,17 @@ final class VaultLocationViewsTests: XCTestCase {
         XCTAssertEqual(DamagedVaultView.actions(for: .keyNotHere, info: info), [.openAnother] + restores)
         XCTAssertEqual(DamagedVaultView.actions(for: .damaged, info: bare), [.openAnother])
         XCTAssertEqual(DamagedVaultView.actions(for: .keyNotHere, info: bare), [.openAnother])
-        XCTAssertEqual(DamagedVaultView.Action.openAnother.title, "Open another vault file…")
+        XCTAssertEqual(DamagedVaultView.Action.openAnother.title, "Open Another Vault File…")
     }
 
-    func testAVaultFromANewerTesseraOffersOnlyAnotherFile() throws {
+    func testAVaultFromANewerTesseraLeadsWithTheAppStoreThenAnotherFile() throws {
         let info = makeInfo(in: try makeScratchDirectory())
 
-        XCTAssertEqual(DamagedVaultView.actions(for: .newerFormat, info: info), [.openAnother])
+        XCTAssertEqual(DamagedVaultView.actions(for: .newerFormat, info: info), [.openAppStore, .openAnother])
         XCTAssertEqual(DamagedVaultView.actions(for: .newerFormat, info: DamagedVaultInfo(vault: info.vault, backup: nil,
                                                                                            rollback: nil)),
-                       [.openAnother])
+                       [.openAppStore, .openAnother])
+        XCTAssertEqual(DamagedVaultView.Action.openAppStore.title, "Open App Store")
         XCTAssertFalse(DamagedVaultView.detail(for: .damaged, path: "vault.json").contains("newer"))
         XCTAssertTrue(DamagedVaultView.title(for: .newerFormat).contains("Update Tessera"))
     }
@@ -58,6 +59,42 @@ final class VaultLocationViewsTests: XCTestCase {
         let info = CannotOpenView.info(for: .newerFormat, model: model)
         XCTAssertEqual(info, DamagedVaultInfo(vault: file, backup: nil, rollback: nil))
         XCTAssertEqual(CannotOpenView.info(for: .damaged, model: model), model.damagedVault)
+    }
+
+    func testOpenAppStoreOpensTesseraOnTheMacAppStore() throws {
+        let info = makeInfo(in: try makeScratchDirectory())
+        let opened = OpenedURLs()
+        var view = DamagedVaultView(cause: .newerFormat, info: info, displayPath: { $0.lastPathComponent },
+                                    restore: { _ in nil }, openAnother: { nil })
+        view.appStore = AppStoreOpener(open: { opened.urls.append($0) })
+
+        view.run(.openAppStore)
+
+        XCTAssertEqual(opened.urls, [URL(string: "macappstore://apps.apple.com/app/id6788814172")])
+    }
+
+    func testTheBuiltInVaultIsNamedAndAnotherFileShowsItsPath() throws {
+        let rig = try makeModelRig()
+        let model = rig.makeModel()
+        XCTAssertEqual(model.vaultDisplayName(rig.vaultURL), "Tessera’s vault")
+        XCTAssertEqual(VaultLocationLabel.make(for: model), .builtIn(rig.vaultURL))
+
+        let external = rig.directory.appendingPathComponent("shared.json")
+        try rig.writeBytes(Data("{}".utf8), to: external)
+        XCTAssertTrue(model.store.setExternal(external))
+        let shared = model.store.vaultURL
+        XCTAssertEqual(shared.lastPathComponent, "shared.json")
+        XCTAssertEqual(model.vaultDisplayName(shared), model.homeRelative(shared))
+        XCTAssertNotEqual(model.vaultDisplayName(shared), "Tessera’s vault")
+        XCTAssertEqual(VaultLocationLabel.make(for: model), .path(model.homeRelative(shared)))
+        XCTAssertTrue(model.resetConfirmation.message.contains(model.homeRelative(shared)))
+    }
+
+    func testTheBuiltInVaultIsNamedInTheResetConfirmation() throws {
+        let rig = try makeModelRig()
+        let model = rig.makeModel()
+        XCTAssertTrue(model.resetConfirmation.message.hasPrefix("Moves Tessera’s vault to the Trash"),
+                      model.resetConfirmation.message)
     }
 
     func testTheCannotOpenTextsNameTheVaultAndFollowTheCopyRules() {
@@ -149,4 +186,9 @@ final class VaultLocationViewsTests: XCTestCase {
         add(attachment)
         return rep
     }
+}
+
+@MainActor
+private final class OpenedURLs {
+    var urls: [URL] = []
 }

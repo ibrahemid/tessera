@@ -93,6 +93,14 @@ final class FeaturesGlobalShortcutTests: XCTestCase {
         XCTAssertFalse(RecordedKey(keyCode: UInt16(kVK_ANSI_T), flags: [], characters: "t").cancelsRecording)
     }
 
+    @MainActor
+    func testTheRecorderShowsTheShortcutOrAsksForOne() {
+        let s = GlobalShortcut(keyCode: UInt32(kVK_ANSI_T), modifiers: UInt32(optionKey | cmdKey), key: "t")
+        XCTAssertEqual(QuickAccessSettingsSection.recorderTitle(shortcut: nil, isRecording: false), "Record Shortcut")
+        XCTAssertEqual(QuickAccessSettingsSection.recorderTitle(shortcut: s, isRecording: false), "⌥⌘T")
+        XCTAssertEqual(QuickAccessSettingsSection.recorderTitle(shortcut: s, isRecording: true), "Record Shortcut")
+    }
+
     func testIssueTextNamesTheShortcut() {
         XCTAssertEqual(ShortcutIssue.taken("⌥⌘T").text, "Another app uses ⌥⌘T. Choose another shortcut.")
         XCTAssertEqual(ShortcutIssue.usedByMenu("⌘N", item: "Add Account").text,

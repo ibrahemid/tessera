@@ -40,23 +40,23 @@ struct ResetConfirmation: Equatable {
     let message: String
 
     /// - Parameters:
-    ///   - vaultPath: the vault file as the user sees it.
+    ///   - vaultName: the vault as the user sees it: a name for the built-in vault, a path for any other file.
     ///   - accountCount: accounts in the vault, nil while it can't be opened.
     ///   - lastBackup: when a backup was last exported from this vault, if ever.
     ///   - copies: the copies of the built-in vault on disk, which go with it.
-    init(isExternal: Bool, vaultPath: String, accountCount: Int?, lastBackup: Date?, copies: [VaultCopy]) {
+    init(isExternal: Bool, vaultName: String, accountCount: Int?, lastBackup: Date?, copies: [VaultCopy]) {
         title = "Reset Tessera?"
         if isExternal {
-            action = "Disconnect vault"
-            message = "Tessera stops using \(vaultPath). The file isn’t deleted, and the tess CLI can still open it."
+            action = "Disconnect Vault"
+            message = "Tessera stops using \(vaultName). The file isn’t deleted, and the tess CLI can still open it."
             return
         }
-        action = "Delete vault"
+        action = "Delete Vault"
         var parts: [String] = []
         if let n = accountCount {
-            parts.append("Moves the vault file at \(vaultPath), with its \(n) account\(n == 1 ? "" : "s"), to the Trash and deletes its key in this Mac’s Keychain.")
+            parts.append("Moves \(vaultName), with its \(n) account\(n == 1 ? "" : "s"), to the Trash and deletes its key in this Mac’s Keychain.")
         } else {
-            parts.append("Moves the vault file at \(vaultPath) to the Trash and deletes its key in this Mac’s Keychain.")
+            parts.append("Moves \(vaultName) to the Trash and deletes its key in this Mac’s Keychain.")
         }
         switch (copies.contains(.backup), copies.contains(.rollback)) {
         case (true, true): parts.append("Its previous version and its copy from before the key change go to the Trash too.")
@@ -76,13 +76,20 @@ struct ResetConfirmation: Equatable {
 }
 
 extension AppModel {
+    static let builtInVaultName = "Tessera’s vault"
+
+    func vaultDisplayName(_ url: URL) -> String {
+        url.standardizedFileURL.path == store.containerVaultURL.standardizedFileURL.path
+            ? Self.builtInVaultName : homeRelative(url)
+    }
+
     var backupLedger: BackupLedger { BackupLedger(defaults: dependencies.defaults) }
 
     var lastBackupExport: Date? { backupLedger.lastExport(forVaultAt: store.vaultURL.path) }
 
     var resetConfirmation: ResetConfirmation {
         ResetConfirmation(isExternal: isExternalVault,
-                          vaultPath: vaultPathDisplay,
+                          vaultName: vaultDisplayName(store.vaultURL),
                           accountCount: isLocked ? nil : accounts.count,
                           lastBackup: lastBackupExport,
                           copies: isExternalVault ? [] : damagedVaultInfo().copies)

@@ -24,6 +24,11 @@ private final class FakeLoginItems: LoginItemService {
 private struct RegistrationRefused: Error {}
 
 @MainActor
+private final class OpenCount {
+    var count = 0
+}
+
+@MainActor
 final class SheetsLaunchAtLoginTests: XCTestCase {
     func testReadsSystemStatus() {
         XCTAssertTrue(LaunchAtLogin(service: FakeLoginItems(.enabled)).isEnabled)
@@ -71,5 +76,31 @@ final class SheetsLaunchAtLoginTests: XCTestCase {
         login.setEnabled(true)
         XCTAssertNil(login.errorText)
         XCTAssertTrue(login.isEnabled)
+    }
+
+    func testApprovalAndFailureOfferLoginItemsSettings() {
+        XCTAssertFalse(LaunchAtLogin(service: FakeLoginItems(.enabled)).offersLoginItemsSettings)
+        XCTAssertTrue(LaunchAtLogin(service: FakeLoginItems(.requiresApproval)).offersLoginItemsSettings)
+        let service = FakeLoginItems(.notRegistered)
+        service.failure = RegistrationRefused()
+        let login = LaunchAtLogin(service: service)
+        XCTAssertFalse(login.offersLoginItemsSettings)
+        login.setEnabled(true)
+        XCTAssertTrue(login.offersLoginItemsSettings)
+    }
+
+    func testOpeningLoginItemsSettingsUsesTheGivenOpener() {
+        let opens = OpenCount()
+        let login = LaunchAtLogin(service: FakeLoginItems(.requiresApproval), openSettings: { opens.count += 1 })
+        login.openLoginItemsSettings()
+        XCTAssertEqual(opens.count, 1)
+    }
+
+    func testRendersNeverUseTheSystemLoginItemService() {
+        let login = LaunchAtLogin.forRenders()
+        XCTAssertFalse(login.service is SMAppService)
+        login.setEnabled(true)
+        XCTAssertFalse(login.isEnabled)
+        XCTAssertNil(login.errorText)
     }
 }

@@ -56,7 +56,7 @@ final class SheetsUITests: XCTestCase {
         app.toolbars.buttons["Vault"].click()
 
         app.buttons["Reset Tessera…"].click()
-        let disconnect = app.buttons["Disconnect vault"]
+        let disconnect = app.buttons["Disconnect Vault"]
         XCTAssertTrue(disconnect.waitForExistence(timeout: 5), "reset confirmation did not show")
         XCTAssertTrue(app.buttons["Cancel"].exists)
 

@@ -5,6 +5,7 @@ import SwiftUI
 struct RootView: View {
     @EnvironmentObject var model: AppModel
     @AppStorage(AppModel.compactPrefKey) private var compact = false
+    @State private var restoringAfterReset = false
     var body: some View {
         ZStack {
             Palette.background.ignoresSafeArea()
@@ -12,7 +13,7 @@ struct RootView: View {
                 if model.needsReset {
                     CannotOpenView(cause: .keyNotHere)
                 } else if model.needsRecovery {
-                    RecoveryView()
+                    RecoveryView(onResetForRestore: { restoringAfterReset = true })
                 } else if model.vaultUnreachable {
                     VaultUnreachableView()
                 } else if model.isOpening {
@@ -33,6 +34,9 @@ struct RootView: View {
         .tint(Palette.accentFill)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(WindowConfigurator(compact: compact))
+        .sheet(isPresented: $restoringAfterReset) {
+            RestoreBackupView { line in model.present(.info(line)) }
+        }
         .task { await model.openOnLaunch() }
     }
 }
@@ -49,17 +53,66 @@ struct LaunchView: View {
 /// The one confirm dialog in front of the destructive reset, shared by every
 /// surface that offers it. Its wording comes from the model, because reset means
 /// two different things: it deletes the built-in vault, but only disconnects an
-/// external file the tess CLI owns. Cancel is the default button.
+/// external file the tess CLI owns. Cancel is the default button. `afterReset`
+/// runs once a reset leaves an open vault.
 extension View {
-    func resetTesseraDialog(isPresented: Binding<Bool>, model: AppModel) -> some View {
+    func resetTesseraDialog(isPresented: Binding<Bool>, model: AppModel,
+                            afterReset: (@MainActor () -> Void)? = nil) -> some View {
         let c = model.resetConfirmation
         return confirmationDialog(c.title, isPresented: isPresented, titleVisibility: .visible) {
-            Button(c.action, role: .destructive) { model.resetTessera() }
+            Button(c.action, role: .destructive) {
+                if let afterReset {
+                    Task { if await model.resetForRestore() { afterReset() } }
+                } else {
+                    model.resetTessera()
+                }
+            }
             Button("Cancel", role: .cancel) {}.keyboardShortcut(.defaultAction)
         } message: {
             Text(c.message)
         }
         .dialogSeverity(.critical)
+    }
+}
+
+extension AppModel {
+    func resetForRestore() async -> Bool {
+        pendingSwitchMessage = nil
+        await resetVault()
+        return !isLocked
+    }
+}
+
+private struct CantUnlockLine: View {
+    let reset: () -> Void
+    var body: some View {
+        HStack(spacing: 4) {
+            Text("Can’t unlock?").foregroundStyle(Palette.textSecondary)
+            Button("Reset Tessera…", action: reset)
+                .buttonStyle(.plain).foregroundStyle(Palette.accentInk)
+        }
+        .font(Typo.label(12))
+    }
+}
+
+struct ReservedErrorLine: View {
+    let text: String?
+    var body: some View {
+        ZStack {
+            ErrorLine(" ").hidden().accessibilityHidden(true)
+            if let text { ErrorLine(text) }
+        }
+        .frame(maxWidth: 380)
+    }
+}
+
+private struct UnlockLinkButton: View {
+    let title: String
+    var color = Palette.accentInk
+    let action: () -> Void
+    var body: some View {
+        Button(title, action: action)
+            .buttonStyle(.plain).font(Typo.label(12)).foregroundStyle(color)
     }
 }
 
@@ -71,6 +124,7 @@ struct UnlockView: View {
             Spacer()
             MosaicMark(side: 50)
             Text("Tessera is locked").font(Typo.display(20)).foregroundStyle(Palette.textPrimary)
+            ReservedErrorLine(text: model.errorMessage)
             Button { model.unlock() } label: {
                 Label(model.requireBiometrics ? "Unlock with Touch ID" : "Unlock",
                       systemImage: model.requireBiometrics ? "touchid" : "lock.open")
@@ -80,9 +134,7 @@ struct UnlockView: View {
             }
             .buttonStyle(.plain)
             .keyboardShortcut(.defaultAction)
-            if let e = model.errorMessage { ErrorLine(e) }
-            Button("Can’t unlock? Reset Tessera…") { confirmReset = true }
-                .buttonStyle(.plain).font(Typo.label(12)).foregroundStyle(Palette.textSecondary)
+            CantUnlockLine { confirmReset = true }
             Spacer()
         }
         .padding(32)
@@ -93,6 +145,15 @@ struct UnlockView: View {
 /// Unlock for a vault whose key isn't on this Mac but that carries a passphrase
 /// wrap — typically one created with the tess CLI.
 struct PassphraseUnlockView: View {
+    enum Action: Equatable, Identifiable {
+        case retryTouchID, reset
+        var id: Self { self }
+    }
+
+    static func actions(isRecovery: Bool) -> [Action] {
+        isRecovery ? [.retryTouchID, .reset] : [.reset]
+    }
+
     @EnvironmentObject var model: AppModel
     @State private var passphrase = ""
     @State private var unlocking = false
@@ -109,17 +170,17 @@ struct PassphraseUnlockView: View {
                  : "It was created outside this app, for example with the tess CLI. After it opens once, Tessera unlocks it automatically.")
                 .multilineTextAlignment(.center).font(Typo.label(13)).foregroundStyle(Palette.textSecondary)
                 .frame(maxWidth: 360)
+            ReservedErrorLine(text: model.errorMessage)
             FieldBox { SecureField("Vault passphrase", text: $passphrase).focused($fieldFocused).onSubmit(unlock) }
                 .frame(maxWidth: 260)
             PrimaryButton(unlocking ? "Unlocking…" : "Unlock", enabled: !passphrase.isEmpty && !unlocking) { unlock() }
                 .frame(maxWidth: 260)
-            if let e = model.errorMessage { ErrorLine(e) }
-            if model.passphraseIsRecovery {
-                Button("Try Touch ID again") { model.retryUnlock() }
-                    .buttonStyle(.plain).font(Typo.label(12)).foregroundStyle(Palette.accentInk)
+            ForEach(Self.actions(isRecovery: model.passphraseIsRecovery)) { action in
+                switch action {
+                case .retryTouchID: UnlockLinkButton(title: UserMessage.tryTouchIDAgain) { model.retryUnlock() }
+                case .reset: CantUnlockLine { confirmReset = true }
+                }
             }
-            Button("Can’t unlock? Reset Tessera…") { confirmReset = true }
-                .buttonStyle(.plain).font(Typo.label(12)).foregroundStyle(Palette.textSecondary)
             Spacer()
         }
         .padding(32)
@@ -139,7 +200,7 @@ struct PassphraseUnlockView: View {
 
 /// A vault this Mac can't open, damaged, newer or without a key here:
 /// restore a copy Tessera kept, open another vault file, or reset. A newer
-/// vault offers only another vault file.
+/// vault offers the App Store and another vault file.
 struct CannotOpenView: View {
     @EnvironmentObject var model: AppModel
     let cause: DamagedVaultView.Cause
@@ -147,7 +208,7 @@ struct CannotOpenView: View {
     var body: some View {
         DamagedVaultView(cause: cause,
                          info: Self.info(for: cause, model: model),
-                         displayPath: model.homeRelative,
+                         displayPath: model.vaultDisplayName,
                          problem: model.errorMessage,
                          restore: { await model.restoreDamagedVault($0) },
                          openAnother: { model.openExistingVault() },
@@ -166,34 +227,67 @@ struct CannotOpenView: View {
     }
 }
 
-/// The Secure Enclave key that opened this vault no longer works — almost always
-/// because the Mac's enrolled fingerprints changed, which invalidates a
-/// `.biometryCurrentSet` key. There is no passphrase wrap to fall back to, so
-/// name the cause and the two real options instead of only offering a reset.
+/// This Mac's Secure Enclave key didn't open the vault, most often because the
+/// enrolled fingerprints changed, and there is no passphrase wrap to fall back to.
 struct RecoveryView: View {
+    enum Action: Equatable, Identifiable {
+        case resetAndRestore, retryTouchID, openAnother, reset
+
+        var id: Self { self }
+
+        var title: String {
+            switch self {
+            case .resetAndRestore: return "Reset and Restore Backup…"
+            case .retryTouchID: return UserMessage.tryTouchIDAgain
+            case .openAnother: return "Open Another Vault File…"
+            case .reset: return "Reset Tessera…"
+            }
+        }
+    }
+
+    static let actions: [Action] = [.resetAndRestore, .retryTouchID, .openAnother, .reset]
+    static let detail = "This Mac’s Touch ID key didn’t open the vault, and the vault has no recovery passphrase. The key stops working when this Mac’s fingerprints change."
+
     @EnvironmentObject var model: AppModel
+    var onResetForRestore: @MainActor () -> Void = {}
     @State private var confirmReset = false
+    @State private var restoresAfterReset = false
     var body: some View {
         VStack(spacing: 16) {
             Spacer()
             MosaicMark(side: 50)
             Text("Touch ID can’t open this vault").font(Typo.display(20)).foregroundStyle(Palette.textPrimary)
-            Text("The vault key is tied to the fingerprints that were enrolled when it was set up. Adding or removing a fingerprint invalidates it.")
+            Text(Self.detail)
                 .multilineTextAlignment(.center).font(Typo.label(13)).foregroundStyle(Palette.textSecondary)
                 .frame(maxWidth: 380)
-            Text("This vault has no recovery passphrase, so it opens only with this Mac’s Touch ID key. If you have an encrypted backup, reset Tessera and restore it from Settings > Backup, then set a recovery passphrase in Settings > Security.")
-                .multilineTextAlignment(.center).font(Typo.label(13)).foregroundStyle(Palette.textSecondary)
-                .frame(maxWidth: 380)
-            PrimaryButton("Try Touch ID again") { model.retryUnlock() }.frame(maxWidth: 260)
-            Button("Open another vault file…") { model.errorMessage = model.openExistingVault() }
-                .buttonStyle(.plain).font(Typo.label(12)).foregroundStyle(Palette.accentInk)
-            Button("Reset Tessera…") { confirmReset = true }
-                .buttonStyle(.plain).font(Typo.label(12)).foregroundStyle(Palette.textSecondary)
-            if let e = model.errorMessage { ErrorLine(e) }
+            ReservedErrorLine(text: model.errorMessage)
+            if let first = Self.actions.first {
+                PrimaryButton(first.title) { run(first) }.frame(maxWidth: 260)
+            }
+            ForEach(Self.actions.dropFirst()) { action in
+                UnlockLinkButton(title: action.title,
+                                 color: action == .reset ? Palette.textSecondary : Palette.accentInk) { run(action) }
+            }
             Spacer()
         }
         .padding(32)
-        .resetTesseraDialog(isPresented: $confirmReset, model: model)
+        .resetTesseraDialog(isPresented: $confirmReset, model: model,
+                            afterReset: restoresAfterReset ? onResetForRestore : nil)
+    }
+
+    private func run(_ action: Action) {
+        switch action {
+        case .resetAndRestore:
+            restoresAfterReset = true
+            confirmReset = true
+        case .retryTouchID:
+            model.retryUnlock()
+        case .openAnother:
+            model.errorMessage = model.openExistingVault()
+        case .reset:
+            restoresAfterReset = false
+            confirmReset = true
+        }
     }
 }
 
@@ -209,10 +303,9 @@ struct VaultUnreachableView: View {
             Text("The vault file you opened isn’t available. It may have moved, or the disk isn’t mounted.")
                 .multilineTextAlignment(.center).font(Typo.label(13)).foregroundStyle(Palette.textSecondary)
                 .frame(maxWidth: 360)
-            PrimaryButton("Locate vault…") { model.errorMessage = model.openExistingVault() }.frame(maxWidth: 260)
-            Button("Use built-in vault") { model.useBuiltInVault() }
-                .buttonStyle(.plain).font(Typo.label(12)).foregroundStyle(Palette.textSecondary)
-            if let e = model.errorMessage { ErrorLine(e) }
+            ReservedErrorLine(text: model.errorMessage)
+            PrimaryButton("Locate Vault…") { model.errorMessage = model.openExistingVault() }.frame(maxWidth: 260)
+            UnlockLinkButton(title: "Use Built-in Vault", color: Palette.textSecondary) { model.useBuiltInVault() }
             Spacer()
         }
         .padding(32)

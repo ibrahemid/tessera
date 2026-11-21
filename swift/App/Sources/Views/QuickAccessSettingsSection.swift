@@ -45,7 +45,7 @@ struct QuickAccessSettingsSection: View {
         Button {
             if settings.isRecording { settings.cancelRecording() } else { settings.beginRecording() }
         } label: {
-            Text(recorderTitle)
+            Text(Self.recorderTitle(shortcut: settings.shortcut, isRecording: settings.isRecording))
                 .font(Typo.label(12, settings.shortcut == nil || settings.isRecording ? .regular : .medium))
                 .foregroundStyle(settings.isRecording || settings.shortcut == nil
                                  ? Palette.textSecondary : Palette.textPrimary)
@@ -62,9 +62,8 @@ struct QuickAccessSettingsSection: View {
         .accessibilityHint(settings.isRecording ? "Press the keys to use" : "Records a new shortcut")
     }
 
-    private var recorderTitle: String {
-        if settings.isRecording { return "Type shortcut" }
-        return settings.shortcut?.display ?? "Record Shortcut"
+    static func recorderTitle(shortcut: GlobalShortcut?, isRecording: Bool) -> String {
+        (isRecording ? nil : shortcut?.display) ?? "Record Shortcut"
     }
 
     private var accessibilityValue: String {

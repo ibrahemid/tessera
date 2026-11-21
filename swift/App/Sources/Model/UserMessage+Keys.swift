@@ -11,15 +11,16 @@ extension UserMessage {
     static let recoveryPassphraseUnchanged = "The recovery passphrase is unchanged."
     static let recoveryPassphraseSaved = "Recovery passphrase saved."
     static let keyChangeFinished = "Key change finished."
+    static let tryTouchIDAgain = "Try Touch ID Again"
 
-    static let touchIDRecoveryTitle = "Add a recovery passphrase"
+    static let touchIDRecoveryTitle = "Add a Recovery Passphrase"
     static let touchIDRecoveryExplanation = "With Touch ID on, changing your enrolled fingerprints locks this vault. A recovery passphrase still opens it, on this Mac and with the tess CLI. At least \(PasswordRule.minLength) characters."
-    static let touchIDWithoutRecoveryAction = "Turn on without one…"
+    static let touchIDWithoutRecoveryAction = "Turn On Without One…"
     static let touchIDWithoutRecoveryTitle = "Turn on Touch ID without a recovery passphrase?"
     static let touchIDWithoutRecoveryMessage = "If your enrolled fingerprints change, nothing opens this vault again. Only an encrypted backup brings its accounts back."
 
-    static let pendingKeyChangeFinish = "The vault’s old key is still in it. Enter the recovery passphrase to finish moving to the new key."
-    static let pendingKeyChangeNeedsPassphrase = "The vault’s old key is still in it. Setting a recovery passphrase finishes moving to the new key."
+    static let pendingKeyChangeFinish = "The old key can still open this vault until you enter the recovery passphrase."
+    static let pendingKeyChangeNeedsPassphrase = "The old key can still open this vault until you set a recovery passphrase."
     static let finishKeyChangeExplanation = "Enter the vault’s recovery passphrase. The passphrase stays the same."
 
     /// A finished key change's line, followed by what it removed, if anything.
@@ -91,13 +92,16 @@ extension UserMessage {
     static func removedWrapsNotice(_ removed: [RemovedWrap]) -> String? {
         var names: [String] = []
         if removed.contains(.secureEnclave) { names.append("another Mac’s key") }
-        if removed.contains(.passphrase) { names.append("a second passphrase") }
+        if removed.contains(.passphrase) { names.append("another passphrase") }
         if removed.contains(where: { if case .unknown = $0 { return true } else { return false } }) {
-            names.append("a method from a newer Tessera")
+            names.append("an unlock method from a newer Tessera")
         }
-        guard !names.isEmpty else { return nil }
-        let list = names.count == 1 ? names[0] : names.dropLast().joined(separator: ", ") + " and " + names[names.count - 1]
-        return "The new key no longer opens with \(list). Add \(names.count == 1 ? "it" : "them") again where \(names.count == 1 ? "it was" : "they were") set up."
+        guard let first = names.first else { return nil }
+        let one = names.count == 1
+        let list = one ? first : names.dropLast().joined(separator: ", ") + " and " + names[names.count - 1]
+        let subject = list.prefix(1).uppercased() + list.dropFirst()
+        return "\(subject) no longer \(one ? "opens" : "open") this vault. "
+            + "Where \(one ? "it was" : "they were") used, unlock with the recovery passphrase."
     }
 
     static func isKeychainCancel(_ error: any Error) -> Bool {

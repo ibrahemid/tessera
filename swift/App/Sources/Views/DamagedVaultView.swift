@@ -1,8 +1,17 @@
+import AppKit
 import SwiftUI
+
+struct AppStoreOpener {
+    var open: @MainActor (URL) -> Void = { url in _ = NSWorkspace.shared.open(url) }
+
+    @MainActor
+    func openTesseraPage() { open(UserMessage.appStoreURL) }
+}
 
 /// The screen for a vault Tessera can't open: its file is damaged, a newer
 /// Tessera saved it, or no key on this Mac opens it. It offers the copies
-/// Tessera kept, another vault file and, when given, a reset.
+/// Tessera kept, the App Store for a newer vault, another vault file and,
+/// when given, a reset.
 struct DamagedVaultView: View {
     enum Cause: Equatable {
         /// The file doesn't read, or its accounts don't open.
@@ -21,11 +30,13 @@ struct DamagedVaultView: View {
 
     enum Action: Equatable, Identifiable {
         case restore(Option)
+        case openAppStore
         case openAnother
 
         var id: String {
             switch self {
             case .restore(let option): return "restore-\(option.copy)"
+            case .openAppStore: return "open-app-store"
             case .openAnother: return "open-another"
             }
         }
@@ -33,7 +44,8 @@ struct DamagedVaultView: View {
         var title: String {
             switch self {
             case .restore(let option): return option.title
-            case .openAnother: return "Open another vault file…"
+            case .openAppStore: return UserMessage.openAppStore
+            case .openAnother: return "Open Another Vault File…"
             }
         }
     }
@@ -45,25 +57,26 @@ struct DamagedVaultView: View {
     let restore: @MainActor (VaultCopy) async -> String?
     let openAnother: @MainActor () -> String?
     var reset: (@MainActor () -> Void)?
+    var appStore = AppStoreOpener()
     @State private var isRestoring = false
     @State private var message: String?
 
     static func options(for info: DamagedVaultInfo) -> [Option] {
         info.copies.map { copy in
-            Option(copy: copy, title: copy == .backup ? "Restore previous version"
-                                                      : "Restore copy from before the key change")
+            Option(copy: copy, title: copy == .backup ? "Restore Previous Version"
+                                                      : "Restore Copy from Before the Key Change")
         }
     }
 
     /// The actions in the order shown; the first is the primary one. A
     /// damaged file leads with the copy saved before it, a vault without a
-    /// key here with another vault file.
+    /// key here with another vault file, a newer vault with the App Store.
     static func actions(for cause: Cause, info: DamagedVaultInfo) -> [Action] {
         let restores = options(for: info).map(Action.restore)
         switch cause {
         case .damaged: return restores + [.openAnother]
         case .keyNotHere: return [.openAnother] + restores
-        case .newerFormat: return [.openAnother]
+        case .newerFormat: return [.openAppStore, .openAnother]
         }
     }
 
@@ -95,28 +108,29 @@ struct DamagedVaultView: View {
             Text(Self.detail(for: cause, path: displayPath(info.vault)))
                 .multilineTextAlignment(.center).font(Typo.label(13)).foregroundStyle(Palette.textSecondary)
                 .frame(maxWidth: 380)
+            ReservedErrorLine(text: message ?? problem)
             if let first = actions.first {
                 PrimaryButton(first.title, enabled: !isRestoring) { run(first) }.frame(maxWidth: 260)
             }
             ForEach(actions.dropFirst()) { action in
-                secondaryButton(action.title) { run(action) }
+                secondaryButton(action.title, color: Palette.accentInk) { run(action) }
             }
-            if let reset { secondaryButton("Reset Tessera…", action: reset) }
-            if let shown = message ?? problem { ErrorLine(shown).frame(maxWidth: 520) }
+            if let reset { secondaryButton("Reset Tessera…", color: Palette.textSecondary, action: reset) }
             Spacer()
         }
         .padding(32)
     }
 
-    private func secondaryButton(_ title: String, action: @escaping () -> Void) -> some View {
+    private func secondaryButton(_ title: String, color: Color, action: @escaping () -> Void) -> some View {
         Button(title, action: action)
-            .buttonStyle(.plain).font(Typo.label(12)).foregroundStyle(Palette.textSecondary)
+            .buttonStyle(.plain).font(Typo.label(12)).foregroundStyle(color)
             .disabled(isRestoring)
     }
 
-    private func run(_ action: Action) {
+    func run(_ action: Action) {
         switch action {
         case .restore(let option): start(option.copy)
+        case .openAppStore: appStore.openTesseraPage()
         case .openAnother: message = openAnother()
         }
     }

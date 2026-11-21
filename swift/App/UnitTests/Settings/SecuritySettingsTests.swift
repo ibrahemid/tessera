@@ -43,10 +43,12 @@ final class SecuritySettingsTests: XCTestCase {
 
         let finish = try XCTUnwrap(PendingKeyChangeRow.make(isRotationPending: true, hasRecoveryPassphrase: true))
         XCTAssertEqual(finish.action, .finish)
+        XCTAssertEqual(finish.title, "Finish Key Change…")
         XCTAssertEqual(finish.subtitle, UserMessage.pendingKeyChangeFinish)
 
         let set = try XCTUnwrap(PendingKeyChangeRow.make(isRotationPending: true, hasRecoveryPassphrase: false))
         XCTAssertEqual(set.action, .setRecoveryPassphrase)
+        XCTAssertEqual(set.title, "Set Recovery Passphrase…")
         XCTAssertEqual(set.subtitle, UserMessage.pendingKeyChangeNeedsPassphrase)
     }
 

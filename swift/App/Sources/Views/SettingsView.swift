@@ -88,6 +88,7 @@ struct SettingsView: View {
     @State private var confirmDuplicates = false
     /// Renders one tab without the tab bar, for screenshots of each tab.
     private let singleTab: SettingsTab?
+    private let appStore = AppStoreOpener()
 
     init() {
         _launchAtLogin = StateObject(wrappedValue: LaunchAtLogin())
@@ -99,7 +100,7 @@ struct SettingsView: View {
 
     #if DEBUG
     init(tab: SettingsTab, feedback: [SettingsFeedbackSlot: AppModel.Notice] = [:], linksLeftOut: [ExportSkip] = [],
-         launchAtLogin: LaunchAtLogin = LaunchAtLogin()) {
+         launchAtLogin: LaunchAtLogin = .forRenders()) {
         _launchAtLogin = StateObject(wrappedValue: launchAtLogin)
         _tab = State(initialValue: tab)
         _feedback = State(initialValue: feedback)
@@ -192,14 +193,15 @@ struct SettingsView: View {
                     get: { launchAtLogin.isEnabled },
                     set: { launchAtLogin.setEnabled($0) }
                 ))
-                if launchAtLogin.needsApproval {
-                    HStack(alignment: .firstTextBaseline) {
-                        hint("Waiting for your approval in System Settings > General > Login Items.")
-                        Spacer()
-                        Button("Open Login Items") { launchAtLogin.openLoginItemsSettings() }
+                if launchAtLogin.offersLoginItemsSettings {
+                    VStack(alignment: .leading, spacing: 8) {
+                        if launchAtLogin.needsApproval {
+                            hint("Waiting for your approval in System Settings > General > Login Items.")
+                        }
+                        if let e = launchAtLogin.errorText { ErrorLine(e) }
+                        Button("Open Login Items Settings") { launchAtLogin.openLoginItemsSettings() }
                     }
                 }
-                if let e = launchAtLogin.errorText { ErrorLine(e) }
             }
             QuickAccessSettingsSection(settings: model.quickAccess)
             CodeDisplaySettingsSection()
@@ -214,6 +216,7 @@ struct SettingsView: View {
     private var launchAtLoginLines: CGFloat {
         (launchAtLogin.needsApproval ? SettingsTabHeight.infoLine : 0)
             + (launchAtLogin.errorText == nil ? 0 : SettingsTabHeight.failureLine)
+            + (launchAtLogin.offersLoginItemsSettings ? SettingsTabHeight.infoLine : 0)
     }
 
     private var securityTab: some View {
@@ -240,7 +243,7 @@ struct SettingsView: View {
                     if !model.biometricsAvailable { thisMacOnlyNote }
                     LabeledContent("Status", value: model.hasRecoveryPassphrase ? "Set" : "Not set")
                     if let pending = pendingKeyChange {
-                        VaultActionButton(title: pending.title, subtitle: pending.subtitle) {
+                        actionRow(pending.title, hint: pending.subtitle) {
                             switch pending.action {
                             case .finish: finishingKeyChange = true
                             case .setRecoveryPassphrase: passphraseSheet = .recovery
@@ -248,10 +251,10 @@ struct SettingsView: View {
                         }
                     }
                     if pendingKeyChange?.action != .setRecoveryPassphrase {
-                        VaultActionButton(
-                            title: model.hasRecoveryPassphrase ? "Change recovery passphrase…" : "Set recovery passphrase…",
-                            subtitle: "Opens this vault when Touch ID can’t, and on another Mac with the tess CLI."
-                        ) { passphraseSheet = .recovery }
+                        actionRow(model.hasRecoveryPassphrase ? "Change Recovery Passphrase…" : "Set Recovery Passphrase…",
+                                  hint: "Opens this vault when Touch ID can’t, and on another Mac with the tess CLI.") {
+                            passphraseSheet = .recovery
+                        }
                     }
                     feedbackLine(.passphrase)
                 }
@@ -283,41 +286,60 @@ struct SettingsView: View {
     private var vaultTab: some View {
         Form {
             Section {
-                LabeledContent("Location") {
-                    Text(model.vaultPathDisplay)
-                        .font(Typo.code(11))
-                        .textSelection(.enabled)
-                        .lineLimit(1).truncationMode(.middle)
-                }
-                hint(model.vaultStateLine)
-                VaultActionButton(
-                    title: "Use another vault file…",
-                    subtitle: "Switches the app to that file in place. Use this to share one vault with the tess CLI."
-                ) {
+                vaultLocation
+                actionRow("Use Another Vault File…",
+                          hint: "Switches the app to that file in place. Use this to share one vault with the tess CLI.") {
                     feedback[.vaultFile] = model.openExistingVault(guardSwitch: true).map { .failure($0) }
                 }
                 if model.isExternalVault {
-                    VaultActionButton(
-                        title: "Use built-in vault",
-                        subtitle: "Switch back to the app’s own vault (\(model.builtInVaultPathDisplay))."
-                    ) { model.useBuiltInVault() }
+                    actionRow("Use Built-in Vault", hint: "Switches back to Tessera’s vault. This file stays where it is.") {
+                        model.useBuiltInVault()
+                    }
                 }
                 feedbackLine(.vaultFile)
             }
             Section {
-                Button("Remove duplicates…") { reviewDuplicates() }
+                Button("Remove Duplicates…") { reviewDuplicates() }
                     .disabled(model.isLocked || model.accounts.isEmpty)
                 feedbackLine(.duplicates)
             }
             Section {
                 Button("Reset Tessera…", role: .destructive) { confirmReset = true }
+                    .foregroundStyle(model.canReset ? Palette.warning : Palette.textSecondary)
                     .disabled(!model.canReset)
-                if !model.canReset { hint(UserMessage.resetNeedsUpdate) }
+                if !model.canReset {
+                    VStack(alignment: .leading, spacing: 8) {
+                        hint(UserMessage.resetNeedsUpdate)
+                        Button(UserMessage.openAppStore) { appStore.openTesseraPage() }
+                    }
+                }
             }
         }
         .formStyle(.grouped)
-        .modifier(SettingsTabFit(estimate: tabHeight(380 + (model.canReset ? 0 : SettingsTabHeight.infoLine),
+        .modifier(SettingsTabFit(estimate: tabHeight(380 + (model.canReset ? 0 : 2 * SettingsTabHeight.infoLine),
                                                      [.vaultFile, .duplicates])))
+    }
+
+    @ViewBuilder
+    private var vaultLocation: some View {
+        switch VaultLocationLabel.make(for: model) {
+        case .builtIn(let url):
+            LabeledContent("Location") {
+                HStack(spacing: 8) {
+                    Text(VaultLocationLabel.builtInTitle)
+                    Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([url]) }
+                }
+            }
+            .help(model.homeRelative(url))
+        case .path(let path):
+            LabeledContent("Location") {
+                Text(path)
+                    .font(Typo.code(11))
+                    .textSelection(.enabled)
+                    .lineLimit(1).truncationMode(.middle)
+            }
+            hint(model.vaultStateLine)
+        }
     }
 
     private var backupTab: some View {
@@ -384,6 +406,13 @@ struct SettingsView: View {
             .fixedSize(horizontal: false, vertical: true)
     }
 
+    private func actionRow(_ title: String, hint text: String, action: @escaping () -> Void) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Button(title, action: action)
+            hint(text)
+        }
+    }
+
     private func tabHeight(_ base: CGFloat, _ slots: [SettingsFeedbackSlot]) -> CGFloat {
         SettingsTabHeight.height(base: base, showing: slots.compactMap { feedback[$0] })
     }
@@ -412,6 +441,18 @@ struct SettingsView: View {
             feedback[.duplicates] = UserMessage.textUnlessCancelled(for: error, context: .save).map { .failure($0) }
         }
         pendingDuplicates = []
+    }
+}
+
+enum VaultLocationLabel: Equatable {
+    case builtIn(URL)
+    case path(String)
+
+    static let builtInTitle = "Built-in vault"
+
+    @MainActor
+    static func make(for model: AppModel) -> VaultLocationLabel {
+        model.isExternalVault ? .path(model.vaultPathDisplay) : .builtIn(model.store.vaultURL)
     }
 }
 
@@ -487,7 +528,7 @@ struct RecoveryPassphraseView: View {
 
     private var title: String {
         if purpose == .touchID { return UserMessage.touchIDRecoveryTitle }
-        return model.hasRecoveryPassphrase ? "Change recovery passphrase" : "Set recovery passphrase"
+        return model.hasRecoveryPassphrase ? "Change Recovery Passphrase" : "Set Recovery Passphrase"
     }
 
     private var explanation: String {
@@ -624,7 +665,7 @@ struct ExportBackupView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text("Export encrypted backup").font(Typo.display(18)).foregroundStyle(Palette.textPrimary)
+            Text("Export Encrypted Backup").font(Typo.display(18)).foregroundStyle(Palette.textPrimary)
             if let blocked {
                 ErrorLine(blocked)
             } else {
@@ -694,7 +735,7 @@ struct RestoreBackupView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text("Restore from backup").font(Typo.display(18)).foregroundStyle(Palette.textPrimary)
+            Text("Restore from Backup").font(Typo.display(18)).foregroundStyle(Palette.textPrimary)
             Text("Adds the accounts from a Tessera backup to this vault. Accounts already here are skipped, and the backup file isn’t changed.")
                 .font(Typo.label(12)).foregroundStyle(Palette.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -705,7 +746,7 @@ struct RestoreBackupView: View {
                     Text(file.lastPathComponent).font(Typo.code(12)).foregroundStyle(Palette.textPrimary)
                         .lineLimit(1).truncationMode(.middle)
                     Spacer()
-                    Button("Choose another…") { choose() }
+                    Button("Choose Another File…") { choose() }
                         .buttonStyle(.plain).font(Typo.label(12)).foregroundStyle(Palette.accentInk)
                 }
                 FieldBox { SecureField("Backup password", text: $password).focused($passwordFocused).onSubmit(primary) }

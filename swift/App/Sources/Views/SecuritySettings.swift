@@ -41,10 +41,10 @@ struct PendingKeyChangeRow: Equatable {
     static func make(isRotationPending: Bool, hasRecoveryPassphrase: Bool) -> PendingKeyChangeRow? {
         guard isRotationPending else { return nil }
         guard hasRecoveryPassphrase else {
-            return PendingKeyChangeRow(action: .setRecoveryPassphrase, title: "Set recovery passphrase…",
+            return PendingKeyChangeRow(action: .setRecoveryPassphrase, title: "Set Recovery Passphrase…",
                                        subtitle: UserMessage.pendingKeyChangeNeedsPassphrase)
         }
-        return PendingKeyChangeRow(action: .finish, title: "Finish key change…",
+        return PendingKeyChangeRow(action: .finish, title: "Finish Key Change…",
                                    subtitle: UserMessage.pendingKeyChangeFinish)
     }
 }
@@ -74,7 +74,7 @@ struct FinishKeyChangeView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text("Finish key change").font(Typo.display(18)).foregroundStyle(Palette.textPrimary)
+            Text("Finish Key Change").font(Typo.display(18)).foregroundStyle(Palette.textPrimary)
             Text(UserMessage.finishKeyChangeExplanation)
                 .font(Typo.label(12)).foregroundStyle(Palette.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)
