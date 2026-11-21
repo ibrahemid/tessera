@@ -181,6 +181,47 @@ extension AppModel {
 
     var allTags: [String] { VaultList.tags(in: accounts) }
 
+    @discardableResult
+    func renameTag(_ old: String, to raw: String, undoManager: UndoManager? = nil) -> String? {
+        guard let new = VaultEdit.normalizedTag(raw), new != old else { return nil }
+        let text = allTags.contains(new) ? UserMessage.mergedTag(old, into: new) : UserMessage.renamedTag(old, to: new)
+        let renamed = editTagEverywhere(old, notice: text, actionName: UserMessage.renameTagUndoName,
+                                        undoManager: undoManager) {
+            VaultEdit.renameTag(old, to: new, in: &$0, at: $1)
+        }
+        return renamed ? new : nil
+    }
+
+    func removeTagEverywhere(_ tag: String, undoManager: UndoManager? = nil) {
+        editTagEverywhere(tag, notice: UserMessage.removedTag(tag), actionName: UserMessage.removeTagUndoName,
+                          undoManager: undoManager) {
+            VaultEdit.removeTagEverywhere(tag, in: &$0, at: $1)
+        }
+    }
+
+    @discardableResult
+    private func editTagEverywhere(_ tag: String, notice text: String, actionName: String, undoManager: UndoManager?,
+                                   _ change: @escaping @Sendable (inout [Account], Int64) -> Int) -> Bool {
+        let stamp = Int64(Date().timeIntervalSince1970)
+        var probe = vaultAccounts
+        guard change(&probe, stamp) > 0 else { return false }
+        let edits = VaultEdit.tagEdits(from: vaultAccounts, to: probe)
+        guard admitsAccountChange(), mutate({ _ = change(&$0, stamp) }) else { return false }
+        offerUndo(text, actionName: actionName, undoManager: undoManager) { [weak self] in
+            self?.undoTagEdit(tag, edits: edits, changedAt: stamp)
+        }
+        return true
+    }
+
+    private func undoTagEdit(_ tag: String, edits: [String: VaultEdit.TagEdit], changedAt: Int64) {
+        let stamp = Int64(Date().timeIntervalSince1970)
+        stageReporting({ accounts in
+            if VaultEdit.restoreTags(edits, changedAt: changedAt, in: &accounts, at: stamp) == 0 {
+                throw TrashError.undoTagStale(tag)
+            }
+        }, done: UserMessage.restoredTag(tag))
+    }
+
     private func bulkEdit(_ change: @escaping @Sendable (inout [Account], Int64) -> Int,
                           notice text: (Int) -> String) {
         let stamp = Int64(Date().timeIntervalSince1970)
@@ -259,7 +300,6 @@ extension AppModel {
 
     func announce(_ text: String) {
         present(.info(text))
-        AccessibilityNotification.Announcement(text).post()
     }
 
     /// The account's current code. Memoized per period slot: a 1 Hz tick

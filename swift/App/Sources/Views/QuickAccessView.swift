@@ -7,6 +7,7 @@ struct QuickAccessView: View {
     var onClose: () -> Void
     var onOpenApp: () -> Void
     @State private var list: QuickAccessList
+    @State private var copied: CopiedRow?
     @AppStorage(AppModel.hideCodesPrefKey) private var hideCodes = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @FocusState private var searchFocused: Bool
@@ -18,6 +19,12 @@ struct QuickAccessView: View {
 
     static let width: CGFloat = 400
     static let listHeight: CGFloat = 340
+    static let openShortcut = KeyboardShortcut("o", modifiers: .command)
+
+    struct CopiedRow: Equatable {
+        let id: String
+        let next: Bool
+    }
 
     init(clock: QuickAccessClock, onClose: @escaping () -> Void, onOpenApp: @escaping () -> Void) {
         self.clock = clock
@@ -29,7 +36,7 @@ struct QuickAccessView: View {
 
     #if DEBUG
     init(clock: QuickAccessClock, query: String = "", cursor: String? = nil, hideCodes: Bool? = nil,
-         onListChange: (@MainActor (QuickAccessList) -> Void)? = nil) {
+         copied: CopiedRow? = nil, onListChange: (@MainActor (QuickAccessList) -> Void)? = nil) {
         var preset = QuickAccessList()
         preset.query = query
         if let cursor { preset.point(at: cursor) }
@@ -37,6 +44,7 @@ struct QuickAccessView: View {
         onClose = {}
         onOpenApp = {}
         _list = State(initialValue: preset)
+        _copied = State(initialValue: copied)
         hideCodesOverride = hideCodes
         self.onListChange = onListChange
     }
@@ -142,7 +150,8 @@ struct QuickAccessView: View {
                                        code: model.code(for: account, at: now),
                                        nextCode: CodeTiming.showsNext(account, at: now, selected: highlighted)
                                            ? model.nextCode(for: account, at: now) : nil,
-                                       copied: false,
+                                       copied: copied?.id == account.id,
+                                       copiedNext: copied?.id == account.id && copied?.next == true,
                                        selected: highlighted,
                                        hideCodes: hidesCodes,
                                        compact: true,
@@ -176,11 +185,19 @@ struct QuickAccessView: View {
 
     private var footer: some View {
         HStack {
-            Button("Open Tessera") { onOpenApp() }
-                .buttonStyle(.plain).font(Typo.label(12)).foregroundStyle(Palette.textSecondary)
+            Button { onOpenApp() } label: {
+                HStack(spacing: 8) {
+                    Text("Open Tessera").foregroundStyle(Palette.textPrimary)
+                    Text("⌘O").foregroundStyle(Palette.textFaint).accessibilityHidden(true)
+                }
+                .font(Typo.label(12))
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            .keyboardShortcut(Self.openShortcut)
             Spacer()
         }
-        .padding(.horizontal, 14).padding(.vertical, 9)
+        .padding(.horizontal, 12).padding(.vertical, 8)
     }
 
     static func copyTarget(_ id: String?, in accounts: [Account]) -> Account? {
@@ -189,13 +206,23 @@ struct QuickAccessView: View {
     }
 
     private func copy(_ id: String?, from accounts: [Account]) {
-        guard let account = Self.copyTarget(id, in: accounts) else { return }
+        guard copied == nil, let account = Self.copyTarget(id, in: accounts) else { return }
         let now = clock.refresh()
         if account.type == .hotp {
             Task { @MainActor in
-                if await model.copyConfirmed(account, at: now) { onClose() }
+                if await model.copyConfirmed(account, at: now) { close(after: CopiedRow(id: account.id, next: false)) }
             }
-        } else if model.copyFromQuickAccess(account, at: now) {
+        } else {
+            let row = CopiedRow(id: account.id, next: CodeTiming.shouldCopyNext(account, at: now))
+            if model.copyFromQuickAccess(account, at: now) { close(after: row) }
+        }
+    }
+
+    private func close(after row: CopiedRow) {
+        guard let hold = QuickAccessList.copiedFlagHold(reduceMotion: reduceMotion) else { return onClose() }
+        copied = row
+        Task { @MainActor in
+            try? await Task.sleep(for: hold)
             onClose()
         }
     }

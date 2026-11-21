@@ -15,6 +15,9 @@ extension Screenshots {
             Shot(screen: "quick", variant: "search", view: quick(query: "g")),
             Shot(screen: "quick", variant: "cursor", view: quick(cursor: "3")),
             Shot(screen: "quick", variant: "nextcode", view: quick(cursor: "3", at: lastSeconds)),
+            Shot(screen: "quick", variant: "copied", view: quick(cursor: "3", copied: .init(id: "3", next: false))),
+            Shot(screen: "quick", variant: "copiednext",
+                 view: quick(cursor: "3", at: lastSeconds, copied: .init(id: "3", next: true))),
             Shot(screen: "quick", variant: "nomatch", view: quick(query: "zzz")),
             Shot(screen: "quick", variant: "empty", state: .empty, view: quick()),
             Shot(screen: "quick", variant: "hidden", view: quick(hideCodes: true)),
@@ -80,11 +83,12 @@ extension Screenshots {
     }
 
     private static func quick(query: String = "", cursor: String? = nil, hideCodes: Bool = false,
-                              at time: Date = frozenNow) -> () -> AnyView {
+                              at time: Date = frozenNow, copied: QuickAccessView.CopiedRow? = nil) -> () -> AnyView {
         {
             let clock = QuickAccessClock()
             clock.freeze(at: time)
-            return AnyView(QuickAccessView(clock: clock, query: query, cursor: cursor, hideCodes: hideCodes))
+            return AnyView(QuickAccessView(clock: clock, query: query, cursor: cursor, hideCodes: hideCodes,
+                                           copied: copied))
         }
     }
 

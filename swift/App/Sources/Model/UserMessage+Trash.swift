@@ -4,6 +4,7 @@ enum TrashError: Error, Equatable, LocalizedError {
     case purgeChanged(Int)
     case undoStale([String])
     case undoFolderStale(String)
+    case undoTagStale(String)
     case undoOrderStale
 
     var errorDescription: String? { UserMessage.text(for: self) }
@@ -11,8 +12,11 @@ enum TrashError: Error, Equatable, LocalizedError {
 
 extension UserMessage {
     static let undoButton = "Undo"
-    static let moveToTrashUndoName = "Move to Trash"
+    static let moveToTrash = "Move to Trash"
+    static let moveToTrashUndoName = moveToTrash
     static let removeFolderUndoName = "Remove Folder"
+    static let renameTagUndoName = "Rename Tag"
+    static let removeTagUndoName = "Remove Tag"
     static let sortAutomaticallyUndoName = "Sort Automatically"
     static let emptiedTrash = "Emptied the Trash"
     static let clearedManualOrder = "Sorted by name"
@@ -36,6 +40,14 @@ extension UserMessage {
 
     static func restoredFolder(_ name: String) -> String { "Restored the \(name) folder" }
 
+    static func renamedTag(_ old: String, to new: String) -> String { "Renamed #\(old) to #\(new)" }
+
+    static func mergedTag(_ old: String, into new: String) -> String { "Merged #\(old) into #\(new)" }
+
+    static func removedTag(_ name: String) -> String { "Removed #\(name) from every account" }
+
+    static func restoredTag(_ name: String) -> String { "Restored #\(name)" }
+
     static func text(for e: TrashError) -> String {
         switch e {
         case .purgeChanged(let count):
@@ -44,10 +56,12 @@ extension UserMessage {
                 : "Nothing was deleted: \(count) accounts changed after you confirmed."
         case .undoStale(let names):
             return names.count == 1
-                ? "Couldn’t restore \(names[0]): it changed after the delete."
-                : "Couldn’t restore \(names.count) accounts: they changed after the delete."
+                ? "Couldn’t restore \(names[0]): it changed after it moved to the Trash."
+                : "Couldn’t restore \(names.count) accounts: they changed after they moved to the Trash."
         case .undoFolderStale(let name):
             return "Couldn’t restore the \(name) folder: its accounts changed after the removal."
+        case .undoTagStale(let name):
+            return "Couldn’t restore #\(name): its accounts changed since."
         case .undoOrderStale:
             return "Couldn’t restore your order: the list changed after sorting."
         }

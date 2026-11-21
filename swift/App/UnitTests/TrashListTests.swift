@@ -55,7 +55,7 @@ final class TrashListTests: XCTestCase {
         XCTAssertTrue(state.offers(.restore))
         XCTAssertTrue(state.offers(.deletePermanently))
         let liveActions: [VaultAction] = [.copy, .advance, .edit, .togglePin, .showQR, .copySetupLink, .copySetupKey,
-                                          .delete, .moveToFolder("Work"), .newFolder, .removeFromFolder,
+                                          .moveToTrash, .moveToFolder("Work"), .newFolder, .removeFromFolder,
                                           .addTag("dev"), .newTag, .removeTag("dev")]
         for action in liveActions { XCTAssertFalse(state.offers(action), "\(action)") }
         XCTAssertTrue(state.offers(.emptyTrash))
@@ -66,7 +66,7 @@ final class TrashListTests: XCTestCase {
         let state = AccountMenuState(targets: Account.live(vault()))
         XCTAssertFalse(state.offers(.restore))
         XCTAssertFalse(state.offers(.deletePermanently))
-        XCTAssertTrue(state.offers(.delete))
+        XCTAssertTrue(state.offers(.moveToTrash))
         XCTAssertTrue(state.offers(.togglePin))
     }
 

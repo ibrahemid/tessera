@@ -20,6 +20,7 @@ enum RowCode: Equatable {
 struct RowSpeech: Equatable {
     static let unavailable = "Unknown code type"
     static let unavailableHelp = "Update Tessera to see its codes."
+    static let copied = "Copied"
 
     let kind: RowCode
     var code = ""
@@ -52,6 +53,16 @@ struct RowSpeech: Equatable {
             guard let next, !next.isEmpty else { return base }
             return "\(base), next code \(Self.spelled(next))"
         }
+    }
+
+    static func label(for account: Account) -> String {
+        let name = account.issuer.isEmpty || account.account.isEmpty
+            ? account.displayName : "\(account.issuer), \(account.account)"
+        var parts = [name]
+        if !account.handle.isEmpty { parts.append("alias \(account.handle)") }
+        if account.pinned { parts.append("pinned") }
+        if !account.tags.isEmpty { parts.append("tags \(account.tags.joined(separator: ", "))") }
+        return parts.joined(separator: ", ")
     }
 
     static func noteLine(_ note: String) -> String? {

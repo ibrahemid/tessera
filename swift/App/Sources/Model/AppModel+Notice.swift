@@ -1,3 +1,4 @@
+import Accessibility
 import Foundation
 
 struct NoticeAction: Equatable {
@@ -36,6 +37,28 @@ extension AppModel.Notice {
         if case .failure = self { return true }
         return false
     }
+
+    var announcement: NoticeAnnouncement {
+        switch self {
+        case .info(let text): return NoticeAnnouncement(text: text, isUrgent: false)
+        case .failure(let text): return NoticeAnnouncement(text: text, isUrgent: true)
+        case .undoable(let text, let action):
+            let sentence = text.hasSuffix(".") ? String(text.dropLast()) : text
+            return NoticeAnnouncement(text: "\(sentence). \(action.title) available.", isUrgent: false)
+        }
+    }
+}
+
+struct NoticeAnnouncement: Equatable, Sendable {
+    let text: String
+    let isUrgent: Bool
+
+    @MainActor
+    static func post(_ announcement: NoticeAnnouncement) {
+        var spoken = AttributedString(announcement.text)
+        spoken.accessibilitySpeechAnnouncementPriority = announcement.isUrgent ? .high : .default
+        AccessibilityNotification.Announcement(spoken).post()
+    }
 }
 
 /// One undo offered twice, by the notice and by the window's undo manager;
@@ -72,12 +95,15 @@ extension AppModel {
         return ticket
     }
 
+    static var announceNotice: @MainActor (NoticeAnnouncement) -> Void = NoticeAnnouncement.post
+
     func present(_ notice: Notice, source: NoticeSource = .action) {
         if source == .background, case .undoable = self.notice {
             pendingNotice = notice
             return
         }
         self.notice = notice
+        Self.announceNotice(notice.announcement)
     }
 
     func clearNotice() {
@@ -97,6 +123,7 @@ extension AppModel {
         pendingNotice = nil
         guard !isLocked else { return }
         notice = next
+        Self.announceNotice(next.announcement)
     }
 
     /// Shows `text` once the main window is key with this vault open: an

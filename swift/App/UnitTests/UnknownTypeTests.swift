@@ -1,4 +1,5 @@
 import LocalAuthentication
+import SwiftUI
 import XCTest
 import TesseraCore
 @testable import Tessera
@@ -43,7 +44,8 @@ final class UnknownTypeGuardTests: XCTestCase {
     }
 
     func testTrashErrorsReadAsTheirOwnText() {
-        for error in [TrashError.purgeChanged(2), .undoStale(["GitHub"]), .undoFolderStale("Work"), .undoOrderStale] {
+        for error in [TrashError.purgeChanged(2), .undoStale(["GitHub"]), .undoFolderStale("Work"), .undoTagStale("work"),
+                      .undoOrderStale] {
             XCTAssertEqual(UserMessage.text(for: error, context: .save), UserMessage.text(for: error))
         }
     }
@@ -104,6 +106,8 @@ final class UnknownTypeModelTests: XCTestCase {
             ("untag", { model.removeTag("dev", ids: ["a"]) }),
             ("rename folder", { model.renameFolder("Work", to: "Office") }),
             ("remove folder", { model.removeFolder("Work") }),
+            ("rename tag", { model.renameTag("dev", to: "ops") }),
+            ("remove tag", { model.removeTagEverywhere("dev") }),
             ("trash", { model.trash(["a"]) }),
             ("restore", { model.restore(["t"]) }),
             ("move", { model.move(["b"], by: -1) }),
@@ -188,6 +192,77 @@ final class UnknownTypeMenuTests: XCTestCase {
             XCTAssertTrue(AccountMenuState(targets: [], inTrash: true).offers(action))
             XCTAssertTrue(AccountMenuState(targets: [UnknownTypeFixture.github]).offers(action))
         }
+    }
+
+    func testEditReadsShowDetailsWhileTheVaultIsReadOnly() {
+        let editable = AccountMenuState(targets: [UnknownTypeFixture.github])
+        XCTAssertEqual(editable.editTitle, "Edit…")
+        let readOnly = AccountMenuState(targets: [UnknownTypeFixture.github], readOnly: true)
+        XCTAssertEqual(readOnly.editTitle, "Show Details…")
+        XCTAssertEqual(RowAction.live(pinned: false, reorderable: false, readOnly: true).map(\.title),
+                       ["Pin", "Show Details", "Show QR Code", "Move to Trash"])
+    }
+
+    func testSetupSecretItemsAreOffForAnUnknownType() {
+        let unknown = AccountMenuState(targets: [UnknownTypeFixture.unknown])
+        XCTAssertFalse(unknown.offersSetupSecret)
+        for action in [VaultAction.showQR, .copySetupLink, .copySetupKey] {
+            XCTAssertFalse(unknown.offers(action), "\(action)")
+            XCTAssertTrue(AccountMenuState(targets: [UnknownTypeFixture.github]).offers(action), "\(action)")
+        }
+        XCTAssertTrue(AccountMenuState(targets: [UnknownTypeFixture.github]).offersSetupSecret)
+        XCTAssertFalse(AccountMenuState(targets: []).offersSetupSecret)
+        XCTAssertEqual(RowAction.live(pinned: false, reorderable: false, hasCode: false).map(\.action),
+                       [.togglePin, .edit, .moveToTrash])
+    }
+}
+
+final class UnknownTypeBannerTests: XCTestCase {
+    private let duo = VaultFixture.account("d", issuer: "Duo", account: "admin", type: .unrecognized("push"))
+
+    func testNoBannerWithoutAnUnknownType() {
+        XCTAssertNil(UnknownTypeBanner([UnknownTypeFixture.github]))
+        XCTAssertNil(UnknownTypeBanner([]))
+    }
+
+    func testOneAccountIsNamed() throws {
+        let banner = try XCTUnwrap(UnknownTypeBanner([UnknownTypeFixture.github, UnknownTypeFixture.unknown]))
+        XCTAssertEqual(banner.message,
+                       "Okta uses an account type this version can’t edit. Update Tessera to make changes.")
+    }
+
+    func testSeveralAccountsNameTheFirstInListOrderAndCountTheRest() throws {
+        let trashed = TrashFixture.trashed(VaultFixture.account("t", issuer: "Acme", type: .unrecognized("push")),
+                                           at: TrashFixture.acmeTrashedAt)
+        let two = try XCTUnwrap(UnknownTypeBanner([UnknownTypeFixture.unknown, UnknownTypeFixture.github, duo]))
+        XCTAssertEqual(two.message, "Duo and 1 more account use account types this version can’t edit. "
+                       + "Update Tessera to make changes.")
+        let three = try XCTUnwrap(UnknownTypeBanner([trashed, UnknownTypeFixture.unknown, duo]))
+        XCTAssertEqual(three.name, "Duo")
+        XCTAssertEqual(three.message, "Duo and 2 more accounts use account types this version can’t edit. "
+                       + "Update Tessera to make changes.")
+    }
+
+    func testATrashedAccountIsNamedWhenNoLiveOneIs() throws {
+        let trashed = TrashFixture.trashed(UnknownTypeFixture.unknown, at: TrashFixture.acmeTrashedAt)
+        XCTAssertEqual(try XCTUnwrap(UnknownTypeBanner([UnknownTypeFixture.github, trashed])).name, "Okta")
+    }
+}
+
+@MainActor
+private final class OpenedURLs {
+    var urls: [URL] = []
+}
+
+@MainActor
+final class UnknownTypeOpenerTests: XCTestCase {
+    func testOpenAppStoreGoesThroughTheInjectedOpener() throws {
+        let opened = OpenedURLs()
+        UnknownTypeBanner.openAppStore(using: OpenURLAction { url in
+            opened.urls.append(url)
+            return .handled
+        })
+        XCTAssertEqual(opened.urls, [try XCTUnwrap(URL(string: "macappstore://apps.apple.com/app/id6788814172"))])
     }
 }
 

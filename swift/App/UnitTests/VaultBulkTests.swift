@@ -89,6 +89,56 @@ final class VaultBulkTests: XCTestCase {
         XCTAssertEqual(byID(accounts)["b"]?.folder, "Work")
     }
 
+    private func tagged() -> [Account] {
+        [VaultFixture.account("a", tags: ["dev", "ops"], updatedAt: 1),
+         VaultFixture.account("b", tags: ["ops", "dev", "home"], updatedAt: 1),
+         VaultFixture.account("c", tags: ["home"], updatedAt: 1)]
+    }
+
+    func testRenameTagReplacesItInPlaceOnEveryAccount() {
+        var accounts = tagged()
+        XCTAssertEqual(VaultEdit.renameTag("dev", to: " #build ", in: &accounts, at: stamp), 2)
+        XCTAssertEqual(byID(accounts)["a"]?.tags, ["build", "ops"])
+        XCTAssertEqual(byID(accounts)["b"]?.tags, ["ops", "build", "home"])
+        XCTAssertEqual(byID(accounts)["b"]?.updatedAt, stamp)
+        XCTAssertEqual(byID(accounts)["c"]?.updatedAt, 1)
+    }
+
+    func testRenameTagOntoAnExistingTagMergesThem() {
+        var accounts = tagged()
+        XCTAssertEqual(VaultEdit.renameTag("dev", to: "ops", in: &accounts, at: stamp), 2)
+        XCTAssertEqual(byID(accounts)["a"]?.tags, ["ops"])
+        XCTAssertEqual(byID(accounts)["b"]?.tags, ["ops", "home"])
+    }
+
+    func testRenameTagIgnoresAnEmptyOrUnchangedName() {
+        var accounts = tagged()
+        XCTAssertEqual(VaultEdit.renameTag("dev", to: "#dev", in: &accounts, at: stamp), 0)
+        XCTAssertEqual(VaultEdit.renameTag("dev", to: " # ", in: &accounts, at: stamp), 0)
+        XCTAssertEqual(VaultEdit.renameTag("", to: "x", in: &accounts, at: stamp), 0)
+        XCTAssertEqual(accounts, tagged())
+    }
+
+    func testRemoveTagEverywhereLeavesOtherTags() {
+        var accounts = tagged()
+        XCTAssertEqual(VaultEdit.removeTagEverywhere("ops", in: &accounts, at: stamp), 2)
+        XCTAssertEqual(accounts.map(\.tags), [["dev"], ["dev", "home"], ["home"]])
+        XCTAssertEqual(VaultEdit.removeTagEverywhere("ops", in: &accounts, at: stamp), 0)
+    }
+
+    func testRestoreTagsPutsBackOnlyUnchangedAccounts() {
+        let before = tagged()
+        var accounts = before
+        VaultEdit.renameTag("dev", to: "ops", in: &accounts, at: stamp)
+        let edits = VaultEdit.tagEdits(from: before, to: accounts)
+        XCTAssertEqual(Set(edits.keys), ["a", "b"])
+        VaultEdit.setPinned(true, ids: ["b"], in: &accounts, at: stamp + 3)
+        XCTAssertEqual(VaultEdit.restoreTags(edits, changedAt: stamp, in: &accounts, at: stamp + 9), 1)
+        XCTAssertEqual(byID(accounts)["a"]?.tags, ["dev", "ops"])
+        XCTAssertEqual(byID(accounts)["a"]?.updatedAt, stamp + 9)
+        XCTAssertEqual(byID(accounts)["b"]?.tags, ["ops", "home"])
+    }
+
     func testNormalizedTag() {
         XCTAssertEqual(VaultEdit.normalizedTag("##work "), "work")
         XCTAssertEqual(VaultEdit.normalizedTag("two words"), "two words")
@@ -127,17 +177,17 @@ final class VaultBulkTests: XCTestCase {
         XCTAssertFalse(state.canDelete)
     }
 
-    func testDeleteActsOnEveryTarget() {
+    func testMoveToTrashActsOnEveryTarget() {
         let state = AccountMenuState(targets: sample())
-        XCTAssertTrue(state.offers(.delete))
+        XCTAssertTrue(state.offers(.moveToTrash))
         XCTAssertTrue(state.canDelete)
         XCTAssertEqual(state.ids, ["a", "b", "c"])
     }
 
-    func testDeleteIsDisabledWhileSearchHasFocus() {
+    func testMoveToTrashIsDisabledWhileSearchHasFocus() {
         let state = AccountMenuState(targets: sample(), searchFocused: true)
         XCTAssertFalse(state.canDelete)
-        XCTAssertTrue(state.offers(.delete))
+        XCTAssertTrue(state.offers(.moveToTrash))
     }
 }
 

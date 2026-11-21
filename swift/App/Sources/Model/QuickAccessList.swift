@@ -32,6 +32,10 @@ struct QuickAccessList: Equatable {
 
     mutating func point(at id: String) { cursor = id }
 
+    static func copiedFlagHold(reduceMotion: Bool) -> Duration? {
+        reduceMotion ? nil : .milliseconds(300)
+    }
+
     static func moveDelta(key: KeyEquivalent, modifiers: EventModifiers) -> Int? {
         guard modifiers.isDisjoint(with: [.command, .control, .option, .shift]) else { return nil }
         switch key {

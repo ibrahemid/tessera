@@ -8,12 +8,14 @@ private enum TextPrompt: Identifiable, Equatable {
     case newFolder(Set<String>)
     case renameFolder(String)
     case newTag(Set<String>)
+    case renameTag(String)
 
     var id: String {
         switch self {
         case .newFolder: return "newFolder"
         case .renameFolder(let f): return "renameFolder:\(f)"
         case .newTag: return "newTag"
+        case .renameTag(let t): return "renameTag:\(t)"
         }
     }
 
@@ -22,18 +24,21 @@ private enum TextPrompt: Identifiable, Equatable {
         case .newFolder: return "New Folder"
         case .renameFolder: return "Rename Folder"
         case .newTag: return "New Tag"
+        case .renameTag: return UserMessage.renameTagUndoName
         }
     }
 
     var field: String {
-        if case .newTag = self { return "Tag" }
-        return "Folder name"
+        switch self {
+        case .newTag, .renameTag: return "Tag"
+        case .newFolder, .renameFolder: return "Folder name"
+        }
     }
 
     var confirm: String {
         switch self {
         case .newFolder: return "Create"
-        case .renameFolder: return "Rename"
+        case .renameFolder, .renameTag: return "Rename"
         case .newTag: return "Add"
         }
     }
@@ -75,6 +80,7 @@ struct VaultView: View {
     @State private var scanning = false
     @State private var linkPrefill: LinkPrefill?
     @State private var folderRemoval: FolderRemoval?
+    @State private var tagRemoval: TagRemoval?
     @State private var purge: TrashPurge?
     @State private var noticeHeight: CGFloat = 0
     @State private var hoveringNotice = false
@@ -84,7 +90,6 @@ struct VaultView: View {
     @AppStorage(AppModel.compactPrefKey) private var compact = false
     @AppStorage(AppModel.hideCodesPrefKey) private var hideCodes = false
     @State private var columnVisibility: NavigationSplitViewVisibility = .all
-    @State private var hidesSidebarToggle = false
     @FocusState private var searchFocused: Bool
     @FocusState private var listFocused: Bool
     @State private var didFocusSearch = false
@@ -117,7 +122,7 @@ struct VaultView: View {
     private var visible: [Account] { sections.flatMap(\.accounts) }
     private var visibleIDs: [String] { visible.map(\.id) }
     private var reorderable: Bool { VaultList.isReorderable(scope: currentScope, query: query) }
-    private var showsFilterBar: Bool { compact || columnVisibility == .detailOnly }
+    private var showsFilterBar: Bool { compact }
     private var inTrash: Bool { currentScope == .trash }
     private var scopeHasAccounts: Bool { inTrash ? !model.trashedAccounts.isEmpty : !model.accounts.isEmpty }
 
@@ -128,7 +133,8 @@ struct VaultView: View {
 
     private var isPresenting: Bool {
         showingAdd || qrAccount != nil || editAccount != nil || exportingBackup || restoringBackup || prompt != nil
-            || linkPrefill != nil || folderRemoval != nil || purge != nil || exportingAccounts || mergingVault
+            || linkPrefill != nil || folderRemoval != nil || tagRemoval != nil || purge != nil || exportingAccounts
+            || mergingVault
     }
 
     private var menuContext: VaultMenuContext {
@@ -153,41 +159,51 @@ struct VaultView: View {
                 .navigationTitle("")
                 .toolbar { detailToolbar }
         }
-        // Sidebar is fixed open in window mode; folded entirely in compact. No
-        // collapse toggle — the density button is the only control.
         .toolbar(removing: .sidebarToggle)
+        .modifier(ToolbarTitleRemoval())
+    }
+
+    @ViewBuilder private func layoutSegment(_ title: String, symbol: String) -> some View {
+        if compact {
+            Image(systemName: symbol).accessibilityLabel(title)
+        } else {
+            Label(title, systemImage: symbol).labelStyle(.titleAndIcon)
+        }
     }
 
     @ToolbarContentBuilder private var detailToolbar: some ToolbarContent {
-        ToolbarItem(placement: .primaryAction) {
+        ToolbarItem(placement: .navigation) {
+            Picker("Layout", selection: Binding(get: { compact }, set: { setCompact($0) })) {
+                layoutSegment("Window", symbol: "sidebar.left").tag(false)
+                layoutSegment("Compact", symbol: "rectangle.portrait").tag(true)
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .fixedSize()
+            .help("Window or compact layout")
+            .accessibilityIdentifier("LayoutPicker")
+        }
+        ToolbarItemGroup(placement: .automatic) {
             Button { perform(.add, targets: []) } label: { Image(systemName: "plus") }
-                .help("Add account")
-                .accessibilityLabel("Add account")
-        }
-        ToolbarItem(placement: .automatic) {
-            Button { setCompact(!compact) } label: { Image(systemName: densityToggleSymbol) }
-                .help(densityToggleTitle)
-                .accessibilityLabel(densityToggleTitle)
-        }
-        ToolbarItem(placement: .automatic) {
+                .help("Add an account")
+                .accessibilityLabel("Add Account")
             Button { openSettings() } label: { Image(systemName: "gearshape") }
                 .help("Settings")
                 .accessibilityLabel("Settings")
-        }
-        ToolbarItem(placement: .automatic) {
             Button { model.lock() } label: { Image(systemName: "lock") }
-                .help("Lock")
-                .accessibilityLabel("Lock")
+                .help("Lock the vault")
+                .accessibilityLabel("Lock Vault")
         }
     }
 
     private var layoutObservers: some View {
         navigation
-            .onAppear {
-                columnVisibility = compact ? .detailOnly : .all
-                hidesSidebarToggle = compact
-            }
+            .onAppear { columnVisibility = VaultColumns.visibility(compact: compact) }
             .onChange(of: compact) { (_: Bool, isCompact: Bool) in updateColumns(compact: isCompact) }
+            .onChange(of: columnVisibility) { (_: NavigationSplitViewVisibility, shown: NavigationSplitViewVisibility) in
+                let wanted = VaultColumns.visibility(compact: compact)
+                if shown != wanted { columnVisibility = wanted }
+            }
     }
 
     private var dataObservers: some View {
@@ -224,6 +240,9 @@ struct VaultView: View {
             .confirmationDialog(folderRemoval?.title ?? "", isPresented: folderRemovalPresented,
                                 titleVisibility: .visible, presenting: folderRemoval,
                                 actions: folderRemovalActions, message: folderRemovalMessage)
+            .confirmationDialog(tagRemoval?.title ?? "", isPresented: tagRemovalPresented,
+                                titleVisibility: .visible, presenting: tagRemoval,
+                                actions: tagRemovalActions, message: tagRemovalMessage)
             .confirmationDialog(purge?.confirmation.title ?? "", isPresented: purgePresented,
                                 titleVisibility: .visible, presenting: purge,
                                 actions: purgeActions, message: purgeMessage)
@@ -245,7 +264,8 @@ struct VaultView: View {
 
     private var acceptsDroppedFiles: Bool {
         !showingAdd && qrAccount == nil && editAccount == nil && prompt == nil
-            && linkPrefill == nil && folderRemoval == nil && purge == nil && !exportingAccounts && !mergingVault
+            && linkPrefill == nil && folderRemoval == nil && tagRemoval == nil && purge == nil && !exportingAccounts
+            && !mergingVault
     }
 
     private var promptPresented: Binding<Bool> {
@@ -273,6 +293,21 @@ struct VaultView: View {
         Text(removal.message)
     }
 
+    private var tagRemovalPresented: Binding<Bool> {
+        Binding(get: { tagRemoval != nil }, set: { if !$0 { tagRemoval = nil } })
+    }
+
+    @ViewBuilder private func tagRemovalActions(_ removal: TagRemoval) -> some View {
+        Button(TagRemoval.action, role: .destructive) {
+            model.removeTagEverywhere(removal.tag, undoManager: undoManager)
+        }
+        Button("Cancel", role: .cancel) {}
+    }
+
+    private func tagRemovalMessage(_ removal: TagRemoval) -> Text {
+        Text(removal.message)
+    }
+
     private var purgePresented: Binding<Bool> {
         Binding(get: { purge != nil }, set: { if !$0 { purge = nil } })
     }
@@ -297,15 +332,8 @@ struct VaultView: View {
     }
 
     private func updateColumns(compact isCompact: Bool) {
-        hidesSidebarToggle = isCompact
-        if isCompact {
-            withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.25)) { columnVisibility = .detailOnly }
-        } else {
-            // The toggle has to be back before the sidebar opens, or a sidebar opened soon after launch covers the detail.
-            DispatchQueue.main.async {
-                guard !hidesSidebarToggle else { return }
-                withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.25)) { columnVisibility = .all }
-            }
+        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.25)) {
+            columnVisibility = VaultColumns.visibility(compact: isCompact)
         }
     }
 
@@ -350,7 +378,7 @@ struct VaultView: View {
             perform(delta < 0 ? .moveUp : .moveDown, targets: selectedAccounts)
         case .delete:
             guard !selection.isEmpty else { return false }
-            perform(inTrash ? .deletePermanently : .delete, targets: selectedAccounts)
+            perform(inTrash ? .deletePermanently : .moveToTrash, targets: selectedAccounts)
         case .activate:
             activateCursor()
         case .escape:
@@ -393,6 +421,10 @@ struct VaultView: View {
                         Label(t, systemImage: "tag")
                             .badge(counts.tags[t] ?? 0)
                             .tag(VaultScope.tag(t))
+                            .contextMenu {
+                                Button("Rename Tag…") { promptText = t; prompt = .renameTag(t) }
+                                Button("Remove Tag…") { tagRemoval = TagRemoval(tag: t, accounts: model.accounts) }
+                            }
                     }
                 }
             }
@@ -408,7 +440,7 @@ struct VaultView: View {
         }
         .listItemTint(.fixed(Palette.accentInk))
         // Stays inside the column width: outside it, the removal drops the width preference.
-        .toolbar(removing: hidesSidebarToggle ? .sidebarToggle : nil)
+        .toolbar(removing: .sidebarToggle)
         .navigationSplitViewColumnWidth(min: 180, ideal: 210, max: 280)
         .safeAreaInset(edge: .bottom) {
             HStack {
@@ -416,12 +448,6 @@ struct VaultView: View {
                 Spacer()
             }.padding(10)
         }
-    }
-
-    private var densityToggleTitle: String { compact ? "Expand to full window" : "Shrink to compact window" }
-
-    private var densityToggleSymbol: String {
-        compact ? "arrow.up.left.and.arrow.down.right" : "arrow.down.right.and.arrow.up.left"
     }
 
     private var noticeInset: CGFloat {
@@ -470,7 +496,9 @@ struct VaultView: View {
     @ViewBuilder private var detailScaffold: some View {
         VStack(spacing: 0) {
             if scopeHasAccounts { searchHeader }
-            if model.hasUnrecognizedAccount { unknownTypeLine }
+            if model.hasUnrecognizedAccount, let banner = UnknownTypeBanner(model.vaultAccounts) {
+                UnknownTypeLine(banner: banner, compact: compact)
+            }
             if showsFilterBar && !model.vaultAccounts.isEmpty { compactFilterBar }
             if inTrash && scopeHasAccounts { trashHeader }
             detailContent
@@ -531,15 +559,6 @@ struct VaultView: View {
         .padding(.horizontal, 14).padding(.top, 12).padding(.bottom, 4)
     }
 
-    private var unknownTypeLine: some View {
-        HStack {
-            ErrorLine(UserMessage.unknownTypeBlocksChanges)
-            Spacer(minLength: 0)
-        }
-        .padding(.horizontal, compact ? 16 : 22).padding(.top, 6).padding(.bottom, 2)
-        .accessibilityIdentifier("UnknownTypeLine")
-    }
-
     private var trashHeader: some View {
         HStack {
             Spacer()
@@ -566,7 +585,7 @@ struct VaultView: View {
         switch currentScope {
         case .pinned: return "No pinned accounts"
         case .folder(let f): return "No accounts in \(f)"
-        case .tag(let t): return "No accounts tagged \(t)"
+        case .tag(let t): return "No accounts tagged #\(t)"
         case .all: return "No accounts"
         case .trash: return "The Trash is empty"
         }
@@ -585,15 +604,14 @@ struct VaultView: View {
             ScrollViewReader { proxy in
                 List {
                     ForEach(sections) { section in
-                        if section.kind == .single {
-                            sectionRows(section, template: template)
-                        } else {
+                        if let title = sectionTitle(section) {
                             Section {
                                 sectionRows(section, template: template)
                             } header: {
-                                SectionLabel(section.kind == .pinned ? "Pinned" : "Accounts")
-                                    .padding(.horizontal, compact ? 6 : 8)
+                                sectionHeader(title, customOrder: section.kind != .pinned && showsCustomOrder)
                             }
+                        } else {
+                            sectionRows(section, template: template)
                         }
                     }
                 }
@@ -603,12 +621,52 @@ struct VaultView: View {
                 .safeAreaPadding(.bottom, noticeInset)
                 .frame(maxWidth: .infinity)   // fills the centered column from detailScaffold
                 .focused($listFocused)
+                .onCopyCommand(perform: copyCommand)
                 .onChange(of: selection.cursor) { _, cursor in
                     guard let cursor else { return }
                     withAnimation(reduceMotion ? nil : .easeOut(duration: 0.15)) { proxy.scrollTo(cursor) }
                 }
             }
         }
+    }
+
+    private var showsCustomOrder: Bool { reorderable && model.hasManualOrder }
+
+    private var copyCommand: (() -> [NSItemProvider])? {
+        let state = AccountMenuState(targets: selectedAccounts, inTrash: inTrash, searchFocused: searchFocused)
+        guard let account = state.copyTarget(listFocused: listFocused) else { return nil }
+        return {
+            // The code goes through the app's pasteboard after SwiftUI writes the empty provider list.
+            DispatchQueue.main.async { copy(account) }
+            return []
+        }
+    }
+
+    private func sectionTitle(_ section: VaultSection) -> String? {
+        switch section.kind {
+        case .pinned: return "Pinned"
+        case .others: return "All accounts"
+        case .single: return showsCustomOrder ? "All accounts" : nil
+        }
+    }
+
+    private func sectionHeader(_ title: String, customOrder: Bool) -> some View {
+        HStack(spacing: 10) {
+            SectionLabel(title)
+            if customOrder {
+                Text("Custom order")
+                    .font(Typo.label(11))
+                    .foregroundStyle(Palette.textSecondary)
+                    .fixedSize()
+                Button(UserMessage.sortAutomaticallyUndoName) { perform(.sortAutomatically, targets: []) }
+                    .buttonStyle(.plain)
+                    .font(Typo.label(11, .medium))
+                    .foregroundStyle(Palette.accentInk)
+                    .fixedSize()
+                    .padding(.top, 2)
+            }
+        }
+        .padding(.horizontal, compact ? 6 : 8)
     }
 
     private func sectionRows(_ section: VaultSection, template: String) -> some View {
@@ -632,11 +690,14 @@ struct VaultView: View {
     /// pill plus a Folders menu: everything the sidebar offers, in one row.
     @ViewBuilder private var compactFilterBar: some View {
         let sel = currentScope
+        let trashCount = model.trashedAccounts.count
         HStack(spacing: 8) {
             HStack(spacing: 2) {
                 FilterPill(title: "All", selected: sel == .all) { scope = .all }
                 FilterPill(title: "Pinned", selected: sel == .pinned) { scope = .pinned }
-                FilterPill(title: "Trash", selected: sel == .trash) { scope = .trash }
+                FilterPill(title: trashCount > 0 ? "Trash \(trashCount)" : "Trash", selected: sel == .trash) {
+                    scope = .trash
+                }
             }
             .padding(2)
             .background(Palette.surfaceHi, in: RoundedRectangle(cornerRadius: 9))
@@ -650,7 +711,7 @@ struct VaultView: View {
                 } label: {
                     HStack(spacing: 6) {
                         Text(folderLabel(sel)).font(Typo.label(12.5, .medium))
-                        Image(systemName: "chevron.down").font(Typo.label(9, .semibold))
+                        Image(systemName: "chevron.down").font(Typo.label(11, .semibold))
                     }
                     .foregroundStyle(isFolder(sel) ? Palette.accentInk : Palette.textSecondary)
                     .padding(.horizontal, 11).padding(.vertical, 6)
@@ -662,14 +723,14 @@ struct VaultView: View {
             if !model.allTags.isEmpty {
                 Menu {
                     ForEach(model.allTags, id: \.self) { t in
-                        Button(t) { scope = .tag(t) }
+                        Button("#\(t)") { scope = .tag(t) }
                     }
                 } label: {
                     HStack(spacing: 6) {
                         Text(tagLabel(sel)).font(Typo.label(12.5, .medium))
-                        Image(systemName: "chevron.down").font(Typo.label(9, .semibold))
+                        Image(systemName: "chevron.down").font(Typo.label(11, .semibold))
                     }
-                    .foregroundStyle(tagLabel(sel) != "Tags" ? Palette.accentInk : Palette.textSecondary)
+                    .foregroundStyle(isTag(sel) ? Palette.accentInk : Palette.textSecondary)
                     .padding(.horizontal, 11).padding(.vertical, 6)
                     .background(Palette.surfaceHi, in: RoundedRectangle(cornerRadius: 9))
                     .overlay(RoundedRectangle(cornerRadius: 9).stroke(Palette.border, lineWidth: 1))
@@ -680,8 +741,9 @@ struct VaultView: View {
         .padding(.horizontal, 14).padding(.top, 10).padding(.bottom, 2)
     }
 
+    private func isTag(_ s: VaultScope) -> Bool { if case .tag = s { return true }; return false }
     private func tagLabel(_ s: VaultScope) -> String {
-        if case .tag(let t) = s { return t }
+        if case .tag(let t) = s { return "#\(t)" }
         return "Tags"
     }
 
@@ -736,12 +798,18 @@ struct VaultView: View {
         .buttonStyle(.plain)
         .help("Restore")
         .accessibilityLabel("Restore")
+        destructiveDivider
         Button { perform(.deletePermanently, targets: targets) } label: {
             Label("Delete Permanently…", systemImage: "xmark.bin")
         }
         .buttonStyle(.plain)
-        .help("Delete Permanently…")
+        .foregroundStyle(Palette.warning)
+        .help("Delete permanently")
         .accessibilityLabel("Delete Permanently")
+    }
+
+    private var destructiveDivider: some View {
+        Divider().frame(height: 16).accessibilityHidden(true)
     }
 
     @ViewBuilder private func liveBulkActions(_ targets: [Account]) -> some View {
@@ -769,36 +837,38 @@ struct VaultView: View {
             Label("Move to Folder", systemImage: "folder")
         }
         .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
-        .help("Move to Folder")
+        .help("Move to a folder")
         .accessibilityLabel("Move to Folder")
         Menu {
-            ForEach(tags, id: \.self) { t in
-                Button { perform(.addTag(t), targets: targets) } label: {
-                    if state.hasTagOnAll(t) { Label("#\(t)", systemImage: "checkmark") } else { Text("#\(t)") }
-                }
-            }
-            if !tags.isEmpty { Divider() }
-            Button("New Tag…") { perform(.newTag, targets: targets) }
-            if !state.removableTags.isEmpty {
-                Divider()
-                Menu("Remove Tag") {
-                    ForEach(state.removableTags, id: \.self) { t in
-                        Button("#\(t)") { perform(.removeTag(t), targets: targets) }
+            Menu("Add Tag") {
+                ForEach(tags, id: \.self) { t in
+                    Button { perform(.addTag(t), targets: targets) } label: {
+                        if state.hasTagOnAll(t) { Label("#\(t)", systemImage: "checkmark") } else { Text("#\(t)") }
                     }
                 }
+                if !tags.isEmpty { Divider() }
+                Button("New Tag…") { perform(.newTag, targets: targets) }
             }
+            Menu("Remove Tag") {
+                ForEach(state.removableTags, id: \.self) { t in
+                    Button("#\(t)") { perform(.removeTag(t), targets: targets) }
+                }
+            }
+            .disabled(state.removableTags.isEmpty)
         } label: {
-            Label("Tags", systemImage: "tag")
+            Label("Tag", systemImage: "tag")
         }
         .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
-        .help("Tags")
-        .accessibilityLabel("Tags")
-        Button { perform(.delete, targets: targets) } label: {
-            Label("Delete", systemImage: "trash")
+        .help("Add or remove tags")
+        .accessibilityLabel("Tag")
+        destructiveDivider
+        Button { perform(.moveToTrash, targets: targets) } label: {
+            Label(UserMessage.moveToTrash, systemImage: "trash")
         }
         .buttonStyle(.plain)
-        .help("Delete")
-        .accessibilityLabel("Delete")
+        .foregroundStyle(Palette.warning)
+        .help("Move to the Trash")
+        .accessibilityLabel(UserMessage.moveToTrash)
     }
 
     @ViewBuilder private func row(_ account: Account, template: String) -> some View {
@@ -815,7 +885,7 @@ struct VaultView: View {
                        nextTemplate: template,
                        onClick: { click(account, $0) })
             .contextMenu {
-                AccountActionsMenu(state: AccountMenuState(targets: menuTargets),
+                AccountActionsMenu(state: AccountMenuState(targets: menuTargets, readOnly: model.hasUnrecognizedAccount),
                                    folders: folders, tags: model.allTags) { perform($0, targets: menuTargets) }
             }
             .itemProvider {
@@ -829,21 +899,24 @@ struct VaultView: View {
                 }.tint(Palette.accentFill)
             }
             .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                Button(role: .destructive) { perform(.delete, targets: menuTargets) } label: {
-                    Label("Delete", systemImage: "trash")
+                Button(role: .destructive) { perform(.moveToTrash, targets: menuTargets) } label: {
+                    Label(UserMessage.moveToTrash, systemImage: "trash")
                 }
-                Button { qrAccount = account } label: { Label("QR", systemImage: "qrcode") }.tint(.gray)
+                if RowCode(account).hasCode {
+                    Button { qrAccount = account } label: { Label("Show QR Code", systemImage: "qrcode") }.tint(.gray)
+                }
             }
-            .accessibilityAction(named: account.pinned ? "Unpin" : "Pin") { model.togglePin(account) }
-            .accessibilityAction(named: "Edit") { editAccount = account }
-            .accessibilityAction(named: "Show QR Code") { qrAccount = account }
-            .accessibilityAction(named: "Delete") { perform(.delete, targets: menuTargets) }
             .accessibilityActions {
-                if reorderable {
-                    Button("Move Up") { perform(.moveUp, targets: menuTargets) }
-                    Button("Move Down") { perform(.moveDown, targets: menuTargets) }
-                }
+                rowActions(RowAction.live(pinned: account.pinned, reorderable: reorderable,
+                                          readOnly: model.hasUnrecognizedAccount, hasCode: RowCode(account).hasCode),
+                           account: account, selection: menuTargets)
             }
+    }
+
+    @ViewBuilder private func rowActions(_ actions: [RowAction], account: Account, selection: [Account]) -> some View {
+        ForEach(actions) { item in
+            Button(item.title) { perform(item.action, targets: item.followsSelection ? selection : [account]) }
+        }
     }
 
     @ViewBuilder private func trashRow(_ account: Account) -> some View {
@@ -868,8 +941,9 @@ struct VaultView: View {
                     Label("Delete Permanently", systemImage: "xmark.bin")
                 }
             }
-            .accessibilityAction(named: "Restore") { perform(.restore, targets: menuTargets) }
-            .accessibilityAction(named: "Delete Permanently") { perform(.deletePermanently, targets: menuTargets) }
+            .accessibilityActions {
+                rowActions(RowAction.trash, account: account, selection: menuTargets)
+            }
     }
 
     private func targets(for account: Account) -> [Account] {
@@ -944,7 +1018,7 @@ struct VaultView: View {
         case .showQR: if let a = single { qrAccount = a }
         case .copySetupLink: if let a = single { model.copySetupLink(a) }
         case .copySetupKey: if let a = single { model.copySecretKey(a) }
-        case .delete: model.trash(ids, undoManager: undoManager)
+        case .moveToTrash: model.trash(ids, undoManager: undoManager)
         case .moveToFolder(let f): model.setFolder(ids: ids, to: f)
         case .newFolder: promptText = ""; prompt = .newFolder(ids)
         case .removeFromFolder: model.setFolder(ids: ids, to: "")
@@ -971,6 +1045,10 @@ struct VaultView: View {
             model.renameFolder(old, to: text)
             if currentScope == .folder(old), model.folders.contains(text) { scope = .folder(text) }
         case .newTag(let ids): model.addTag(text, ids: ids)
+        case .renameTag(let old):
+            if let renamed = model.renameTag(old, to: text, undoManager: undoManager), currentScope == .tag(old) {
+                scope = .tag(renamed)
+            }
         }
     }
 
@@ -1017,6 +1095,37 @@ struct VaultView: View {
             }
         }
     }
+}
+
+struct UnknownTypeLine: View {
+    let banner: UnknownTypeBanner
+    var compact = false
+    @Environment(\.openURL) private var openURL
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 12) {
+            ErrorLine(banner.message).lineLimit(3)
+            Spacer(minLength: 0)
+            Button(UnknownTypeBanner.action) { UnknownTypeBanner.openAppStore(using: openURL) }
+                .buttonStyle(.plain)
+                .font(Typo.label(12, .medium))
+                .foregroundStyle(Palette.accentInk)
+                .fixedSize()
+                .accessibilityIdentifier("OpenAppStore")
+        }
+        .padding(.horizontal, compact ? 16 : 22).padding(.top, 6).padding(.bottom, 2)
+        .accessibilityIdentifier("UnknownTypeLine")
+    }
+}
+
+private struct ToolbarTitleRemoval: ViewModifier {
+    func body(content: Content) -> some View {
+        if #available(macOS 15, *) { content.toolbar(removing: .title) } else { content }
+    }
+}
+
+enum VaultColumns {
+    static func visibility(compact: Bool) -> NavigationSplitViewVisibility { compact ? .detailOnly : .all }
 }
 
 private struct NoticeCountdown: Equatable {

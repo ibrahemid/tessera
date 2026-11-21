@@ -54,6 +54,31 @@ extension Screenshots {
                  view: vault(VaultPreset(selected: ["3"]))),
             Shot(screen: "vault", variant: "manualorder", size: mainSize, chrome: .window,
                  setUp: applyManualOrder, view: vault(VaultPreset(selected: ["5"]))),
+            Shot(screen: "vault", variant: "manualordercompact", size: compactSize, chrome: .window, compact: true,
+                 setUp: applyManualOrder, view: vault(VaultPreset())),
+            Shot(screen: "vault", variant: "copied", size: mainSize, chrome: .window,
+                 view: vault(VaultPreset(selected: ["3"], copiedID: "3"))),
+            Shot(screen: "vault", variant: "copiedcompact", size: compactSize, chrome: .window, compact: true,
+                 view: vault(VaultPreset(selected: ["3"], copiedID: "3"))),
+            Shot(screen: "vault", variant: "copiednextcompact", size: compactSize, chrome: .window, compact: true,
+                 setUp: { $0.ticker.freeze(at: lastSeconds) },
+                 view: vault(VaultPreset(copiedID: "3", copiedNext: true))),
+            Shot(screen: "vault", variant: "longnames", size: tightSize, chrome: .window,
+                 setUp: addNotesAndTags, view: vault(VaultPreset(selected: ["7"]))),
+            Shot(screen: "vault", variant: "longnamescompact", size: compactSize, chrome: .window, compact: true,
+                 setUp: addNotesAndTags, view: vault(VaultPreset(selected: ["7"]))),
+            Shot(screen: "vault", variant: "longnamesnarrow", size: narrowSize, chrome: .window, compact: true,
+                 setUp: addNotesAndTags, view: vault(VaultPreset(selected: ["7"]))),
+            Shot(screen: "vault", variant: "tagscope", size: mainSize, chrome: .window,
+                 setUp: addTags, view: vault(VaultPreset(scope: .tag("dev")))),
+            Shot(screen: "vault", variant: "tagscopeempty", size: mainSize, chrome: .window,
+                 setUp: addTags, view: vault(VaultPreset(scope: .tag("dev"), query: "zzz"))),
+            Shot(screen: "vault", variant: "tagscopecompact", size: compactSize, chrome: .window, compact: true,
+                 setUp: addTags, view: vault(VaultPreset(scope: .tag("dev")))),
+            Shot(screen: "vault", variant: "unknownseveral", size: mainSize, chrome: .window,
+                 setUp: addUnknownTypes, view: vault(VaultPreset())),
+            Shot(screen: "vault", variant: "unknownseveralnarrow", size: narrowSize, chrome: .window, compact: true,
+                 setUp: addUnknownTypes, view: vault(VaultPreset())),
             Shot(screen: "notice", variant: "longscrolled", size: mainSize, chrome: .window,
                  setUp: { m in
                      addAccounts(m)
@@ -98,10 +123,26 @@ extension Screenshots {
         }
     }
 
+    private static func addUnknownTypes(_ model: AppModel) {
+        let unknown = [("u1", "Okta", "you@example.com"), ("u2", "Duo", "admin"), ("u3", "Yubico", "key")]
+        model.vaultAccounts += unknown.map { id, issuer, name in
+            Account(id: id, type: .unrecognized("push"), issuer: issuer, account: name,
+                    secret: Data("unknownsecret0000000".utf8))
+        }
+    }
+
     private static func addTags(_ model: AppModel) {
         let tags: [String: [String]] = ["1": ["dev", "oss"], "2": ["dns"], "3": ["personal"], "7": ["bank", "family"]]
         for i in model.vaultAccounts.indices {
             if let t = tags[model.vaultAccounts[i].id] { model.vaultAccounts[i].tags = t }
+        }
+    }
+
+    private static func addNotesAndTags(_ model: AppModel) {
+        addTags(model)
+        let notes = ["7": "Card ending 4410", "3": "Recovery codes in the safe", "1": "Work laptop only"]
+        for i in model.vaultAccounts.indices {
+            if let note = notes[model.vaultAccounts[i].id] { model.vaultAccounts[i].note = note }
         }
     }
 

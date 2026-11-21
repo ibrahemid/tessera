@@ -128,33 +128,84 @@ final class InterfaceRowLayoutTests: XCTestCase {
 
     @MainActor
     func testMinimumWidthCoversTheRenderedRowWithItsNextColumn() async {
-        for compact in [false, true] {
-            for digits in [6, 8] {
-                let (window, view) = hostRow(compact: compact, digits: digits, width: 900)
-                defer { window.close() }
-                let rendered = await settledFittingWidth(of: view)
-                let minimum = RowLayout.minimumWidth(compact: compact, template: RowLayout.nextTemplate(for: [account("A", digits: digits)]))
-                XCTAssertLessThanOrEqual(rendered, minimum, "compact \(compact), \(digits) digits")
-                XCTAssertGreaterThan(rendered, minimum - 6, "compact \(compact), \(digits) digits")
-            }
+        for digits in [6, 8] {
+            let (window, view) = hostRow(compact: false, digits: digits, width: 900)
+            defer { window.close() }
+            let rendered = await settledFittingWidth(of: view)
+            let minimum = RowLayout.minimumWidth(compact: false, template: RowLayout.nextTemplate(for: [account("A", digits: digits)]))
+            XCTAssertLessThanOrEqual(rendered, minimum, "\(digits) digits")
+            XCTAssertGreaterThan(rendered, minimum - 6, "\(digits) digits")
         }
     }
 
     @MainActor
     func testNextColumnFollowsTheOfferedWidthNotTheContentWidth() async {
-        for compact in [false, true] {
-            let template = RowLayout.nextTemplate(for: [account("A")])
-            let minimum = RowLayout.minimumWidth(compact: compact, template: template)
-            let (window, view) = hostRow(compact: compact, digits: 6, width: minimum - 20)
-            defer { window.close() }
-            let narrow = await settledFittingWidth(of: view)
-            XCTAssertLessThan(narrow, minimum - 40, "compact \(compact)")
+        let template = RowLayout.nextTemplate(for: [account("A")])
+        let minimum = RowLayout.minimumWidth(compact: false, template: template)
+        let (window, view) = hostRow(compact: false, digits: 6, width: minimum - 20)
+        defer { window.close() }
+        let narrow = await settledFittingWidth(of: view)
+        XCTAssertLessThan(narrow, minimum - 40)
 
-            window.setContentSize(NSSize(width: minimum, height: 120))
-            view.layoutSubtreeIfNeeded()
-            let wide = await settledFittingWidth(of: view)
-            XCTAssertGreaterThan(wide, minimum - 6, "compact \(compact)")
+        window.setContentSize(NSSize(width: minimum, height: 120))
+        view.layoutSubtreeIfNeeded()
+        let wide = await settledFittingWidth(of: view)
+        XCTAssertGreaterThan(wide, minimum - 6)
+    }
+
+    @MainActor
+    func testCompactRowsReserveNoNextColumnBesideTheCode() async {
+        for digits in [6, 8] {
+            let (window, view) = hostRow(compact: true, digits: digits, width: 900)
+            defer { window.close() }
+            let rendered = await settledFittingWidth(of: view)
+            let template = RowLayout.nextTemplate(for: [account("A", digits: digits)])
+            let minimum = RowLayout.minimumWidth(compact: true, template: template)
+            let nextColumn = CGFloat(template.count) * RowLayout.nextAdvance * RowLayout.compact.nextSize
+            XCTAssertLessThan(rendered, minimum - nextColumn + 1, "\(digits) digits")
         }
+    }
+
+    func testCompactRowsPutTheNextCodeUnderTheCodeAtEveryWidth() {
+        for width in [CGFloat(300), 391, 900] {
+            XCTAssertEqual(RowLayout.arrangement(width: width, compact: true, template: sixDigits).next, .below)
+        }
+    }
+
+    func testWindowRowsMoveTheNextCodeUnderTheCodeBelowTheirMinimumWidth() {
+        let minimum = RowLayout.minimumWidth(compact: false, template: sixDigits)
+        XCTAssertEqual(RowLayout.arrangement(width: minimum, compact: false, template: sixDigits).next, .beside)
+        XCTAssertEqual(RowLayout.arrangement(width: minimum - 0.5, compact: false, template: sixDigits).next, .below)
+    }
+
+    func testNarrowRowsMoveTheAliasAndDropTheNoteGlyphBeforeTheNameTruncates() {
+        let threshold = RowLayout.minimumWidth(compact: true, template: sixDigits)
+        for compact in [false, true] {
+            let roomy = RowLayout.arrangement(width: threshold, compact: compact, template: sixDigits)
+            XCTAssertTrue(roomy.aliasInline, "compact \(compact)")
+            XCTAssertTrue(roomy.showsNoteGlyph, "compact \(compact)")
+            let narrow = RowLayout.arrangement(width: threshold - 0.5, compact: compact, template: sixDigits)
+            XCTAssertFalse(narrow.aliasInline, "compact \(compact)")
+            XCTAssertFalse(narrow.showsNoteGlyph, "compact \(compact)")
+        }
+    }
+
+    func testLargerTextMovesTheAliasAtAWiderRow() {
+        let threshold = RowLayout.minimumWidth(compact: true, template: sixDigits)
+        XCTAssertTrue(RowLayout.arrangement(width: threshold, compact: true, template: sixDigits).aliasInline)
+        XCTAssertFalse(RowLayout.arrangement(width: threshold, compact: true, template: sixDigits, scale: 1.3).aliasInline)
+    }
+
+    func testUnmeasuredWidthsUseTheNarrowArrangement() {
+        for width in [CGFloat.nan, .infinity, 0, -1] {
+            let arrangement = RowLayout.arrangement(width: width, compact: false, template: sixDigits)
+            XCTAssertEqual(arrangement, RowLayout.Arrangement(next: .below, aliasInline: false, showsNoteGlyph: false))
+        }
+    }
+
+    func testFullArrangementMatchesEachLayoutsNextPlacement() {
+        XCTAssertEqual(RowLayout.Arrangement.full(compact: false).next, .beside)
+        XCTAssertEqual(RowLayout.Arrangement.full(compact: true).next, .below)
     }
 
     func testTemplateFitsTheLongestCodeInTheVault() {

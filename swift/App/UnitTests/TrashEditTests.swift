@@ -260,7 +260,7 @@ final class TrashModelTests: XCTestCase {
         undoAction(model)?.perform()
         await model.settlePendingCommits()
         await HostedKeys.waitUntil("the stale undo to be reported") {
-            model.notice == .failure("Couldn’t restore GitHub: it changed after the delete.")
+            model.notice == .failure("Couldn’t restore GitHub: it changed after it moved to the Trash.")
         }
         XCTAssertEqual(TrashFixture.byID(model.vaultAccounts)["a"]?.deletedAt, 42)
     }
@@ -361,6 +361,95 @@ final class TrashModelTests: XCTestCase {
             model.notice == .failure("Couldn’t restore the Work folder: its accounts changed after the removal.")
         }
         XCTAssertTrue(model.folders.isEmpty)
+    }
+
+    private func taggedVault() -> [Account] {
+        var accounts = TrashFixture.vault() + [figma()]
+        accounts[0].tags = ["dev"]
+        accounts[1].tags = ["dev"]
+        accounts[3].tags = ["dev", "ops"]
+        return accounts
+    }
+
+    private func tagsByID(_ model: AppModel) -> [String: [String]] {
+        Dictionary(uniqueKeysWithValues: model.vaultAccounts.map { ($0.id, $0.tags) })
+    }
+
+    func testRenameTagIsOneUndoableWrite() async throws {
+        let rig = try makeModelRig()
+        let model = try await seeded(rig, taggedVault())
+        let undo = manualUndo()
+        var renamed: String?
+        grouped(undo) { renamed = model.renameTag("dev", to: "#build", undoManager: undo) }
+        await model.settlePendingCommits()
+        XCTAssertEqual(renamed, "build")
+        XCTAssertEqual(tagsByID(model), ["a": ["build"], "b": ["build"], "c": [], "d": ["build", "ops"]])
+        XCTAssertEqual(model.notice.map(text), "Renamed #dev to #build")
+        XCTAssertEqual(undo.undoActionName, "Rename Tag")
+        let reopened = try await rig.openedModel()
+        XCTAssertEqual(tagsByID(reopened)["d"], ["build", "ops"])
+        undo.undo()
+        await model.settlePendingCommits()
+        XCTAssertEqual(tagsByID(model), ["a": ["dev"], "b": ["dev"], "c": [], "d": ["dev", "ops"]])
+        XCTAssertEqual(model.notice, .info("Restored #dev"))
+    }
+
+    func testRenameTagOntoAnExistingTagMergesAndUndoSplitsThemAgain() async throws {
+        let rig = try makeModelRig()
+        let model = try await seeded(rig, taggedVault())
+        XCTAssertEqual(model.renameTag("dev", to: "ops"), "ops")
+        await model.settlePendingCommits()
+        XCTAssertEqual(tagsByID(model)["d"], ["ops"])
+        XCTAssertEqual(tagsByID(model)["a"], ["ops"])
+        XCTAssertEqual(model.notice.map(text), "Merged #dev into #ops")
+        undoAction(model)?.perform()
+        await model.settlePendingCommits()
+        XCTAssertEqual(tagsByID(model)["d"], ["dev", "ops"])
+        XCTAssertEqual(tagsByID(model)["a"], ["dev"])
+    }
+
+    func testRenameTagToItsOwnNameWritesNothing() async throws {
+        let rig = try makeModelRig()
+        let model = try await seeded(rig, taggedVault())
+        let before = model.vaultAccounts
+        XCTAssertNil(model.renameTag("dev", to: " #dev"))
+        XCTAssertNil(model.renameTag("dev", to: "#"))
+        XCTAssertEqual(model.vaultAccounts, before)
+        XCTAssertNil(model.notice)
+    }
+
+    func testRemoveTagEverywhereIsOneUndoableWrite() async throws {
+        let rig = try makeModelRig()
+        let model = try await seeded(rig, taggedVault())
+        let undo = manualUndo()
+        grouped(undo) { model.removeTagEverywhere("dev", undoManager: undo) }
+        await model.settlePendingCommits()
+        XCTAssertEqual(tagsByID(model), ["a": [], "b": [], "c": [], "d": ["ops"]])
+        XCTAssertEqual(model.allTags, ["ops"])
+        XCTAssertEqual(model.notice.map(text), "Removed #dev from every account")
+        XCTAssertEqual(undo.undoActionName, "Remove Tag")
+        undoAction(model)?.perform()
+        await model.settlePendingCommits()
+        XCTAssertEqual(tagsByID(model), ["a": ["dev"], "b": ["dev"], "c": [], "d": ["dev", "ops"]])
+        XCTAssertFalse(undo.canUndo)
+        let reopened = try await rig.openedModel()
+        XCTAssertEqual(tagsByID(reopened)["d"], ["dev", "ops"])
+    }
+
+    func testTagUndoReportsAccountsChangedElsewhere() async throws {
+        let rig = try makeModelRig()
+        let model = try await seeded(rig, taggedVault())
+        model.removeTagEverywhere("dev")
+        await model.settlePendingCommits()
+        let other = try await rig.openedModel()
+        try other.stage { VaultEdit.setPinned(true, ids: ["a", "b", "d"], in: &$0, at: 9) }
+        await other.settlePendingCommits()
+        undoAction(model)?.perform()
+        await model.settlePendingCommits()
+        await HostedKeys.waitUntil("the stale tag undo to be reported") {
+            model.notice == .failure("Couldn’t restore #dev: its accounts changed since.")
+        }
+        XCTAssertTrue(model.allTags.allSatisfy { $0 != "dev" })
     }
 
     private func text(_ notice: AppModel.Notice) -> String {

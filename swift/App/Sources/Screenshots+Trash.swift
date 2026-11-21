@@ -17,6 +17,8 @@ extension Screenshots {
                  setUp: fillTrash, view: vault(VaultPreset(scope: .trash, selected: ["4"]))),
             Shot(screen: "trash", variant: "narrow", size: narrowSize, chrome: .window, compact: true,
                  setUp: fillTrash, view: vault(VaultPreset(scope: .trash))),
+            Shot(screen: "trash", variant: "pillcount", size: compactSize, chrome: .window, compact: true,
+                 setUp: fillTrash, view: vault(VaultPreset())),
             Shot(screen: "trash", variant: "sidebar", size: mainSize, chrome: .window,
                  setUp: fillTrash, view: vault(VaultPreset())),
             Shot(screen: "trash", variant: "undo", size: mainSize, chrome: .window,

@@ -56,6 +56,15 @@ final class RowSpeechTests: XCTestCase {
         XCTAssertEqual(unknown.value, "Unknown code type, update Tessera to see its codes, note: from work")
     }
 
+    func testTheSpokenNameCarriesTheAliasAfterTheName() {
+        let github = VaultFixture.account("g", issuer: "GitHub", account: "me@example.com", handle: "gh",
+                                          tags: ["dev", "ops"], pinned: true)
+        XCTAssertEqual(RowSpeech.label(for: github), "GitHub, me@example.com, alias gh, pinned, tags dev, ops")
+        let plain = VaultFixture.account("p", issuer: "GitHub", handle: "gh")
+        XCTAssertEqual(RowSpeech.label(for: plain), "GitHub, alias gh")
+        XCTAssertEqual(RowSpeech.label(for: VaultFixture.account("n", issuer: "GitHub")), "GitHub")
+    }
+
     func testTheNoteLineSkipsBlankLinesAndIsCleaned() {
         XCTAssertNil(RowSpeech.noteLine(""))
         XCTAssertNil(RowSpeech.noteLine(" \n\t\r\n\u{202E}"))

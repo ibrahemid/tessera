@@ -80,6 +80,14 @@ final class FeaturesQuickAccessListTests: XCTestCase {
         list.query = "git"
         XCTAssertEqual(VaultFixture.ids(list.visible(accounts)), ["1"])
     }
+
+    func testTheCopiedRowHoldsBeforeThePanelCloses() {
+        XCTAssertEqual(QuickAccessList.copiedFlagHold(reduceMotion: false), .milliseconds(300))
+    }
+
+    func testReduceMotionClosesThePanelWithoutTheCopiedFlag() {
+        XCTAssertNil(QuickAccessList.copiedFlagHold(reduceMotion: true))
+    }
 }
 
 @MainActor

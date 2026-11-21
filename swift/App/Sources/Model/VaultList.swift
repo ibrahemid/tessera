@@ -45,6 +45,27 @@ struct FolderRemoval: Equatable, Identifiable {
     }
 }
 
+struct TagRemoval: Equatable, Identifiable {
+    static let action = UserMessage.removeTagUndoName
+
+    let tag: String
+    let count: Int
+    var id: String { tag }
+
+    init(tag: String, accounts: [Account]) {
+        self.tag = tag
+        count = accounts.filter { $0.tags.contains(tag) }.count
+    }
+
+    var title: String { "Remove #\(tag) from every account?" }
+
+    var message: String {
+        count == 1
+            ? "1 account loses the tag and stays in your vault."
+            : "\(count) accounts lose the tag and stay in your vault."
+    }
+}
+
 /// A confirmed purge works on this snapshot: accounts that change after it
 /// was taken are left alone.
 struct TrashPurge: Equatable, Identifiable {
@@ -74,6 +95,35 @@ struct TrashPurge: Equatable, Identifiable {
         return kind == .selected
             ? UserMessage.deletePermanentlyConfirmation(names)
             : UserMessage.emptyTrashConfirmation(names)
+    }
+}
+
+struct UnknownTypeBanner: Equatable {
+    static let action = "Open App Store"
+    static let appStoreURL = URL(string: "macappstore://apps.apple.com/app/id6788814172")!
+
+    let name: String
+    let others: Int
+
+    init?(_ accounts: [Account]) {
+        let ordered = VaultList.visible(accounts, scope: .all, query: "") + TrashOrder.newestFirst(accounts)
+        let unknown = ordered.filter { !RowCode($0).hasCode }
+        guard let first = unknown.first else { return nil }
+        name = first.displayName
+        others = unknown.count - 1
+    }
+
+    var message: String {
+        let ask = "Update Tessera to make changes."
+        switch others {
+        case 0: return "\(name) uses an account type this version can’t edit. \(ask)"
+        case 1: return "\(name) and 1 more account use account types this version can’t edit. \(ask)"
+        default: return "\(name) and \(others) more accounts use account types this version can’t edit. \(ask)"
+        }
+    }
+
+    @MainActor static func openAppStore(using open: OpenURLAction) {
+        open(appStoreURL)
     }
 }
 
@@ -417,6 +467,51 @@ enum VaultEdit {
         return apply(to: &accounts, at: stamp) { a in
             guard ids.contains(a.id), a.folder.isEmpty, a.updatedAt == removedAt else { return false }
             a.folder = name
+            return true
+        }
+    }
+
+    @discardableResult
+    static func renameTag(_ old: String, to raw: String, in accounts: inout [Account], at stamp: Int64) -> Int {
+        guard !old.isEmpty, let new = normalizedTag(raw), new != old else { return 0 }
+        return apply(to: &accounts, at: stamp) { a in
+            guard let i = a.tags.firstIndex(of: old) else { return false }
+            if !a.tags.contains(new) { a.tags[i] = new }
+            a.tags.removeAll { $0 == old }
+            return true
+        }
+    }
+
+    @discardableResult
+    static func removeTagEverywhere(_ tag: String, in accounts: inout [Account], at stamp: Int64) -> Int {
+        apply(to: &accounts, at: stamp) { a in
+            guard a.tags.contains(tag) else { return false }
+            a.tags.removeAll { $0 == tag }
+            return true
+        }
+    }
+
+    struct TagEdit: Equatable, Sendable {
+        let before: [String]
+        let after: [String]
+    }
+
+    static func tagEdits(from old: [Account], to new: [Account]) -> [String: TagEdit] {
+        let before = Dictionary(old.map { ($0.id, $0.tags) }, uniquingKeysWith: { a, _ in a })
+        var edits: [String: TagEdit] = [:]
+        for a in new {
+            guard let tags = before[a.id], tags != a.tags else { continue }
+            edits[a.id] = TagEdit(before: tags, after: a.tags)
+        }
+        return edits
+    }
+
+    @discardableResult
+    static func restoreTags(_ edits: [String: TagEdit], changedAt: Int64,
+                            in accounts: inout [Account], at stamp: Int64) -> Int {
+        apply(to: &accounts, at: stamp) { a in
+            guard let edit = edits[a.id], a.updatedAt == changedAt, a.tags == edit.after else { return false }
+            a.tags = edit.before
             return true
         }
     }

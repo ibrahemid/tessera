@@ -110,6 +110,49 @@ final class NoticeTests: XCTestCase {
         XCTAssertFalse(undo.canUndo)
     }
 
+    private func recordingAnnouncements() -> () -> [NoticeAnnouncement] {
+        var heard: [NoticeAnnouncement] = []
+        AppModel.announceNotice = { heard.append($0) }
+        addTeardownBlock { @MainActor in AppModel.announceNotice = NoticeAnnouncement.post }
+        return { heard }
+    }
+
+    func testEveryNoticeKindIsAnnouncedWhenItAppears() {
+        let heard = recordingAnnouncements()
+        let model = AppModel(demo: .populated)
+        model.present(.info("Copied GitHub"))
+        model.present(.failure("Couldn’t save the vault."))
+        model.present(undoable)
+        XCTAssertEqual(heard(), [
+            NoticeAnnouncement(text: "Copied GitHub", isUrgent: false),
+            NoticeAnnouncement(text: "Couldn’t save the vault.", isUrgent: true),
+            NoticeAnnouncement(text: "Moved GitHub to the Trash. Undo available.", isUrgent: false),
+        ])
+    }
+
+    func testAWaitingNoticeIsAnnouncedWhenItShows() {
+        let heard = recordingAnnouncements()
+        let model = AppModel(demo: .populated)
+        model.present(undoable)
+        model.present(.failure("Backup failed"), source: .background)
+        XCTAssertEqual(heard().count, 1)
+        model.dismissNotice(undoable)
+        XCTAssertEqual(heard().last, NoticeAnnouncement(text: "Backup failed", isUrgent: true))
+        XCTAssertEqual(heard().count, 2)
+    }
+
+    func testAnUndoableTextEndingInAFullStopIsSpokenOnce() {
+        let notice = AppModel.Notice.undoable("Sorted by name.", NoticeAction(title: "Undo") {})
+        XCTAssertEqual(notice.announcement.text, "Sorted by name. Undo available.")
+    }
+
+    func testACopyIsAnnouncedOnce() {
+        let heard = recordingAnnouncements()
+        let model = AppModel(demo: .populated)
+        model.announce("Copied GitHub")
+        XCTAssertEqual(heard(), [NoticeAnnouncement(text: "Copied GitHub", isUrgent: false)])
+    }
+
     func testOfferUndoWithoutAnUndoManagerStillOffersTheNotice() {
         let model = AppModel(demo: .populated)
         var runs = 0

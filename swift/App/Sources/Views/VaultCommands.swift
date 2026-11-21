@@ -4,7 +4,7 @@ import TesseraCore
 
 enum VaultAction: Equatable {
     case add, scan, importFiles, exportBackup, restoreBackup, exportAccounts, mergeVault, find
-    case copy, advance, edit, togglePin, showQR, copySetupLink, copySetupKey, delete
+    case copy, advance, edit, togglePin, showQR, copySetupLink, copySetupKey, moveToTrash
     case moveToFolder(String), newFolder, removeFromFolder
     case addTag(String), newTag, removeTag(String)
     case restore, deletePermanently, emptyTrash
@@ -49,10 +49,11 @@ struct AccountMenuState: Equatable {
     var inTrash = false
     var searchFocused = false
     var canReorder = false
+    var readOnly = false
 
     var single: Account? { targets.count == 1 ? targets.first : nil }
     var isEmpty: Bool { targets.isEmpty }
-    /// Delete and Delete Permanently… leave Command-Delete to the search field while it has focus.
+    /// Move to Trash and Delete Permanently… leave Command-Delete to the search field while it has focus.
     var canDelete: Bool { !isEmpty && !searchFocused }
     var canMove: Bool { canReorder && !isEmpty && !inTrash }
 
@@ -61,14 +62,18 @@ struct AccountMenuState: Equatable {
         guard action.targetsAccounts else { return true }
         switch action {
         case .restore, .deletePermanently: return inTrash
+        case .showQR, .copySetupLink, .copySetupKey: return !inTrash && offersSetupSecret
         default: return !inTrash
         }
     }
     var pins: Bool { targets.isEmpty || targets.contains { !$0.pinned } }
     var pinTitle: String { pins ? "Pin" : "Unpin" }
     var pinSymbol: String { pins ? "star" : "star.slash" }
+    var editTitle: String { readOnly ? "Show Details…" : "Edit…" }
+    var editSymbol: String { readOnly ? "info.circle" : "pencil" }
     var canAdvance: Bool { single?.type == .hotp }
     var offersCopy: Bool { single.map { RowCode($0).hasCode } ?? true }
+    var offersSetupSecret: Bool { single.map { RowCode($0).hasCode } ?? false }
     var ids: Set<String> { Set(targets.map(\.id)) }
     var exportIDs: Set<String> { targets.count > 1 && !inTrash ? ids : [] }
 
@@ -89,6 +94,40 @@ struct AccountMenuState: Equatable {
     func hasTagOnAll(_ tag: String) -> Bool {
         !targets.isEmpty && targets.allSatisfy { $0.tags.contains(tag) }
     }
+
+    func copyTarget(listFocused: Bool) -> Account? {
+        guard listFocused, !searchFocused, !inTrash, let account = single, RowCode(account).hasCode else { return nil }
+        return account
+    }
+}
+
+struct RowAction: Equatable, Identifiable {
+    let title: String
+    let action: VaultAction
+    let followsSelection: Bool
+
+    var id: String { title }
+
+    static func live(pinned: Bool, reorderable: Bool, readOnly: Bool = false, hasCode: Bool = true) -> [RowAction] {
+        var actions = [
+            RowAction(title: pinned ? "Unpin" : "Pin", action: .togglePin, followsSelection: false),
+            RowAction(title: readOnly ? "Show Details" : "Edit", action: .edit, followsSelection: false),
+        ]
+        if hasCode { actions.append(RowAction(title: "Show QR Code", action: .showQR, followsSelection: false)) }
+        actions += [
+            RowAction(title: UserMessage.moveToTrash, action: .moveToTrash, followsSelection: true),
+        ]
+        if reorderable {
+            actions += [RowAction(title: "Move Up", action: .moveUp, followsSelection: true),
+                        RowAction(title: "Move Down", action: .moveDown, followsSelection: true)]
+        }
+        return actions
+    }
+
+    static let trash = [
+        RowAction(title: "Restore", action: .restore, followsSelection: true),
+        RowAction(title: "Delete Permanently", action: .deletePermanently, followsSelection: true),
+    ]
 }
 
 struct AccountActionsMenu: View {
@@ -117,14 +156,13 @@ struct AccountActionsMenu: View {
     @ViewBuilder private var liveItems: some View {
         if state.offersCopy {
             Button("Copy Code", systemImage: "doc.on.doc") { perform(.copy) }
-                .keyboardShortcut(inMenuBar ? KeyboardShortcut("c") : nil)
                 .disabled(state.single == nil)
         }
         if inMenuBar || state.canAdvance {
             Button("Advance Counter", systemImage: "forward") { perform(.advance) }
                 .disabled(!state.canAdvance)
         }
-        Button("Edit…", systemImage: "pencil") { perform(.edit) }
+        Button(state.editTitle, systemImage: state.editSymbol) { perform(.edit) }
             .keyboardShortcut(inMenuBar ? KeyboardShortcut("e") : nil)
             .disabled(state.single == nil)
         Button(state.pinTitle, systemImage: state.pinSymbol) { perform(.togglePin) }
@@ -137,7 +175,7 @@ struct AccountActionsMenu: View {
         } label: {
             Label("Setup Secret", systemImage: "qrcode.viewfinder")
         }
-        .disabled(state.single == nil)
+        .disabled(!state.offersSetupSecret)
         Divider()
         Menu {
             ForEach(folders, id: \.self) { f in
@@ -185,7 +223,7 @@ struct AccountActionsMenu: View {
                 .disabled(!state.canMove)
         }
         Divider()
-        Button("Delete", systemImage: "trash", role: .destructive) { perform(.delete) }
+        Button(UserMessage.moveToTrash, systemImage: "trash", role: .destructive) { perform(.moveToTrash) }
             .keyboardShortcut(deleteShortcut)
             .disabled(!state.canDelete)
     }
@@ -247,7 +285,8 @@ struct VaultCommands: Commands {
             AccountActionsMenu(state: AccountMenuState(targets: menu?.selected ?? [],
                                                        inTrash: menu?.scope == .trash,
                                                        searchFocused: menu?.searchFocused ?? false,
-                                                       canReorder: menu?.reorderable ?? false),
+                                                       canReorder: menu?.reorderable ?? false,
+                                                       readOnly: model.hasUnrecognizedAccount),
                                folders: menu?.folders ?? [],
                                tags: menu?.tags ?? [],
                                inMenuBar: true) { menu?.perform($0) }

@@ -241,26 +241,20 @@ final class VaultIntegrationHostedTests: XCTestCase {
         XCTAssertEqual(NSPasteboard.general.changeCount, pasteboard)
     }
 
-    func testSetupSecretsOfAnAccountWithoutACodeStillAskTheOwner() async throws {
+    func testSetupSecretsOfAnAccountWithoutACodeAreOff() async throws {
         let (rig, model) = try await openedRig([UnknownTypeFixture.unknown])
         rig.authenticator.fail(with: .authenticationFailed)
         let h = try await host(model)
         defer { h.close() }
         try await clickFirstAccount(h)
         let pasteboard = NSPasteboard.general.changeCount
-
-        for (action, release) in [(VaultAction.copySetupKey, SecretRelease.copySetupKey), (.copySetupLink, .copySetupLink)] {
-            let before = rig.authenticator.reasons.count
-            h.probe.menu?.perform(action)
-            await HostedKeys.waitUntil("the owner check for \(action)") { self.asked(rig, since: before) == [release.reason] }
-        }
-        XCTAssertEqual(NSPasteboard.general.changeCount, pasteboard)
-
         let before = rig.authenticator.reasons.count
-        h.probe.menu?.perform(.showQR)
-        await HostedKeys.waitUntil("the QR sheet") { h.window.attachedSheet != nil }
-        await HostedKeys.waitUntil("the owner check for the QR code") {
-            self.asked(rig, since: before) == [SecretRelease.setupKey.reason]
+
+        for action in [VaultAction.copySetupKey, .copySetupLink, .showQR] {
+            h.probe.menu?.perform(action)
+            await assertHolds("no owner check or sheet for \(action)") {
+                self.asked(rig, since: before).isEmpty && h.window.attachedSheet == nil
+            }
         }
         XCTAssertEqual(NSPasteboard.general.changeCount, pasteboard)
     }

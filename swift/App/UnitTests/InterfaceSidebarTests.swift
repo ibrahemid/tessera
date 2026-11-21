@@ -85,16 +85,22 @@ final class InterfaceSidebarTests: XCTestCase {
         window.toolbar?.items.contains { $0.itemIdentifier.rawValue.contains(toggleIdentifier) } ?? false
     }
 
-    func testWindowLayoutShowsTheSidebarAtItsIdealWidthWithItsToggle() async throws {
+    func testColumnsFollowTheLayout() {
+        XCTAssertEqual(VaultColumns.visibility(compact: false), .all)
+        XCTAssertEqual(VaultColumns.visibility(compact: true), .detailOnly)
+    }
+
+    func testWindowLayoutShowsTheSidebarAtItsIdealWidthWithoutAToggle() async throws {
         let (window, _, suite) = try hostVault(compact: false)
         defer {
             window.close()
             UserDefaults().removePersistentDomain(forName: suite)
         }
+        await waitUntil("toolbar items") { (window.toolbar?.items.count ?? 0) > 0 }
         await waitUntilSteady("sidebar at its ideal width", observed: { self.columnFrames(window) }) {
             showsSidebarAtItsIdealWidth(window)
         }
-        XCTAssertTrue(hasSidebarToggle(window))
+        XCTAssertFalse(hasSidebarToggle(window))
     }
 
     func testCompactLayoutHasNoSidebarToggle() async throws {
@@ -108,7 +114,7 @@ final class InterfaceSidebarTests: XCTestCase {
         XCTAssertFalse(hasSidebarToggle(window))
     }
 
-    func testLeavingCompactRightAfterLaunchShowsTheSidebarAtItsIdealWidthWithItsToggle() async throws {
+    func testLeavingCompactRightAfterLaunchShowsTheSidebarAtItsIdealWidthWithoutAToggle() async throws {
         let (window, defaults, suite) = try hostVault(compact: true)
         defer {
             window.close()
@@ -121,10 +127,10 @@ final class InterfaceSidebarTests: XCTestCase {
         await waitUntilSteady("sidebar at its ideal width beside the detail", observed: { self.columnFrames(window) }) {
             showsSidebarAtItsIdealWidth(window)
         }
-        await waitUntil("sidebar toggle back in the toolbar") { hasSidebarToggle(window) }
+        XCTAssertFalse(hasSidebarToggle(window))
     }
 
-    func testCompactRoundTripRestoresTheSidebarAndItsToggle() async throws {
+    func testCompactRoundTripRestoresTheSidebarWithoutAToggle() async throws {
         let (window, defaults, suite) = try hostVault(compact: false)
         defer {
             window.close()
@@ -136,12 +142,12 @@ final class InterfaceSidebarTests: XCTestCase {
 
         defaults.set(true, forKey: AppModel.compactPrefKey)
         await waitUntilSteady("detail column across the window") { showsDetailAcrossTheWindow(window) }
-        await waitUntil("sidebar toggle removed") { !hasSidebarToggle(window) }
+        XCTAssertFalse(hasSidebarToggle(window))
 
         defaults.set(false, forKey: AppModel.compactPrefKey)
         await waitUntilSteady("sidebar at its ideal width beside the detail", observed: { self.columnFrames(window) }) {
             showsSidebarAtItsIdealWidth(window)
         }
-        await waitUntil("sidebar toggle back in the toolbar") { hasSidebarToggle(window) }
+        XCTAssertFalse(hasSidebarToggle(window))
     }
 }
