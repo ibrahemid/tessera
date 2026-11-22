@@ -47,8 +47,21 @@ struct AppDependencies {
 
     #if DEBUG
     static let uiTestArgument = "-uitest"
-    static let uiTestSuiteName = "com.ibrahemid.tessera.uitest"
-    static let demoSuiteName = "com.ibrahemid.tessera.demo"
+    static let slotDirectory = FileManager.default.temporaryDirectory.appendingPathComponent("tessera-slots", isDirectory: true)
+    static let slotCount = 16
+
+    /// The slot that names this process's suites and rollback folders: every Debug process shares one container.
+    private static let processSlot: ProcessSlot = {
+        do {
+            return try ProcessSlot.claim(in: slotDirectory, count: slotCount)
+        } catch {
+            fatalError("\(error)")
+        }
+    }()
+
+    static var processSlotNumber: Int { processSlot.number }
+    static var uiTestSuiteName: String { "com.ibrahemid.tessera.uitest.\(processSlotNumber)" }
+    static var demoSuiteName: String { "com.ibrahemid.tessera.demo.\(processSlotNumber)" }
 
     /// In-memory key stores and a software enclave over a defaults suite of
     /// their own, cleared first. Reset removes files instead of
@@ -73,12 +86,12 @@ struct AppDependencies {
     }
 
     static func uiTest() -> AppDependencies {
-        inMemory(suiteName: uiTestSuiteName, rollbackFolder: "tessera-uitest-rollback")
+        inMemory(suiteName: uiTestSuiteName, rollbackFolder: "tessera-uitest-rollback-\(processSlotNumber)")
     }
 
     /// For demo models, previews and the render harness: nothing they do reaches the Keychain or the app's defaults.
     static func demo() -> AppDependencies {
-        var deps = inMemory(suiteName: demoSuiteName, rollbackFolder: "tessera-demo-rollback")
+        var deps = inMemory(suiteName: demoSuiteName, rollbackFolder: "tessera-demo-rollback-\(processSlotNumber)")
         deps.environment = [:]
         return deps
     }

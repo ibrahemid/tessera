@@ -3,7 +3,7 @@ import XCTest
 @testable import Tessera
 
 final class KeychainStatusMappingTests: XCTestCase {
-    private let keychain = DataProtectionKeychain(service: "tessera.tests.mapping")
+    private let keychain = DataProtectionKeychain(service: "tessera.test-keychain.mapping")
     private let account = "se-key.00112233445566778899aabbccddeeff"
 
     func testStatusMapsToItsError() {
@@ -35,7 +35,7 @@ final class KeychainStatusMappingTests: XCTestCase {
             kSecAttrAccessible as String, kSecAttrSynchronizable as String, kSecUseDataProtectionKeychain as String,
         ])
         XCTAssertEqual(plain[kSecClass as String] as? String, kSecClassGenericPassword as String)
-        XCTAssertEqual(plain[kSecAttrService as String] as? String, "tessera.tests.mapping")
+        XCTAssertEqual(plain[kSecAttrService as String] as? String, "tessera.test-keychain.mapping")
         XCTAssertEqual(plain[kSecAttrAccount as String] as? String, account)
         XCTAssertEqual(plain[kSecValueData as String] as? Data, data)
         XCTAssertEqual(plain[kSecAttrAccessible as String] as? String, kSecAttrAccessibleWhenUnlockedThisDeviceOnly as String)

@@ -45,17 +45,14 @@ final class VaultIntegrationHostedTests: XCTestCase {
     private struct Hosted {
         let window: KeyRecordingWindow
         let probe: MenuProbe
-        let suite: String
 
         func close() {
             window.close()
-            UserDefaults().removePersistentDomain(forName: suite)
         }
     }
 
     private func host(_ model: AppModel, focusesSearch: Bool = true) async throws -> Hosted {
-        let suite = "tessera.tests.\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let defaults = try makeThrowawayDefaults()
         let probe = MenuProbe()
         let window = KeyRecordingWindow(contentRect: NSRect(x: 0, y: 0, width: 920, height: 620),
                                         styleMask: [.titled, .resizable], backing: .buffered, defer: false)
@@ -70,7 +67,7 @@ final class VaultIntegrationHostedTests: XCTestCase {
             await HostedKeys.waitUntilSteady("search field focus") { window.firstResponder is NSTextView }
         }
         await HostedKeys.waitUntil("the menu context") { probe.menu != nil }
-        return Hosted(window: window, probe: probe, suite: suite)
+        return Hosted(window: window, probe: probe)
     }
 
     private func assertHolds(_ what: String, for duration: Duration = .milliseconds(800),

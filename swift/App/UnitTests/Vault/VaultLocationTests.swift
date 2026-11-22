@@ -3,13 +3,6 @@ import XCTest
 @testable import Tessera
 
 final class VaultLocationTests: XCTestCase {
-    private func makeDefaults() throws -> UserDefaults {
-        let suite = "tessera.tests.\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        addTeardownBlock { UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite) }
-        return defaults
-    }
-
     private func makeStore(defaults: UserDefaults, environment: [String: String] = [:],
                            in dir: URL) -> VaultStore {
         VaultStore(defaults: defaults, environment: environment,
@@ -32,7 +25,7 @@ final class VaultLocationTests: XCTestCase {
 
     func testTheContainerIsTheDefault() throws {
         let dir = try makeScratchDirectory()
-        let store = makeStore(defaults: try makeDefaults(), in: dir)
+        let store = makeStore(defaults: try makeThrowawayDefaults(), in: dir)
 
         assertOnContainer(store, dir: dir)
         XCTAssertFalse(store.hasBookmark)
@@ -44,7 +37,7 @@ final class VaultLocationTests: XCTestCase {
     func testTheDebugEnvironmentPointsAtAFolder() throws {
         let dir = try makeScratchDirectory()
         let vault = dir.appendingPathComponent("cli/vault.json")
-        let store = makeStore(defaults: try makeDefaults(), environment: [VaultStore.environmentKey: vault.path], in: dir)
+        let store = makeStore(defaults: try makeThrowawayDefaults(), environment: [VaultStore.environmentKey: vault.path], in: dir)
 
         XCTAssertEqual(store.location, VaultLocation(fileURL: vault, access: .folder))
         XCTAssertTrue(store.isExternal)
@@ -53,7 +46,7 @@ final class VaultLocationTests: XCTestCase {
 
     func testAnEmptyEnvironmentValueIsIgnored() throws {
         let dir = try makeScratchDirectory()
-        let store = makeStore(defaults: try makeDefaults(), environment: [VaultStore.environmentKey: ""], in: dir)
+        let store = makeStore(defaults: try makeThrowawayDefaults(), environment: [VaultStore.environmentKey: ""], in: dir)
 
         assertOnContainer(store, dir: dir)
     }
@@ -61,7 +54,7 @@ final class VaultLocationTests: XCTestCase {
 
     func testAFolderGrantPointsAtTheFileInsideIt() throws {
         let dir = try makeScratchDirectory()
-        let defaults = try makeDefaults()
+        let defaults = try makeThrowawayDefaults()
         let file = try makeFile(in: dir)
         let store = makeStore(defaults: defaults, in: dir)
         XCTAssertTrue(store.setExternal(file))
@@ -83,7 +76,7 @@ final class VaultLocationTests: XCTestCase {
 
     func testAFileGrantIsFileOnly() throws {
         let dir = try makeScratchDirectory()
-        let defaults = try makeDefaults()
+        let defaults = try makeThrowawayDefaults()
         let file = try makeFile(in: dir)
         let store = makeStore(defaults: defaults, in: dir)
         XCTAssertTrue(store.setFolder(file.deletingLastPathComponent(), fileName: file.lastPathComponent))
@@ -101,7 +94,7 @@ final class VaultLocationTests: XCTestCase {
 
     func testAnInvalidFileNameIsRefused() throws {
         let dir = try makeScratchDirectory()
-        let defaults = try makeDefaults()
+        let defaults = try makeThrowawayDefaults()
         let store = makeStore(defaults: defaults, in: dir)
 
         for name in ["", ".", "..", "../vault.json", "a/vault.json", "vault\0.json"] {
@@ -115,7 +108,7 @@ final class VaultLocationTests: XCTestCase {
     func testAnUnresolvableBookmarkFallsBackToTheContainer() throws {
         for key in [VaultStore.folderBookmarkKey, VaultStore.bookmarkKey] {
             let dir = try makeScratchDirectory()
-            let defaults = try makeDefaults()
+            let defaults = try makeThrowawayDefaults()
             defaults.set(Data("not a bookmark".utf8), forKey: key)
             defaults.set("vault.json", forKey: VaultStore.fileNameKey)
 
@@ -128,7 +121,7 @@ final class VaultLocationTests: XCTestCase {
 
     func testAStoredFolderWithABadNameFallsBackToTheContainer() throws {
         let dir = try makeScratchDirectory()
-        let defaults = try makeDefaults()
+        let defaults = try makeThrowawayDefaults()
         let file = try makeFile(in: dir)
         makeStore(defaults: defaults, in: dir).setFolder(file.deletingLastPathComponent(), fileName: "vault.json")
         defaults.set("../vault.json", forKey: VaultStore.fileNameKey)
@@ -141,7 +134,7 @@ final class VaultLocationTests: XCTestCase {
 
     func testClearExternalReturnsToTheContainer() throws {
         let dir = try makeScratchDirectory()
-        let defaults = try makeDefaults()
+        let defaults = try makeThrowawayDefaults()
         let file = try makeFile(in: dir)
         let store = makeStore(defaults: defaults, in: dir)
         XCTAssertTrue(store.setFolder(file.deletingLastPathComponent(), fileName: file.lastPathComponent))
@@ -157,7 +150,7 @@ final class VaultLocationTests: XCTestCase {
 
     func testCreateMakesThePrivateContainerFolder() async throws {
         let dir = try makeScratchDirectory()
-        let store = makeStore(defaults: try makeDefaults(), in: dir)
+        let store = makeStore(defaults: try makeThrowawayDefaults(), in: dir)
         let (envelope, dek) = try VaultFiles.makeEnvelope()
 
         _ = try await VaultTransactions.live(store.location)

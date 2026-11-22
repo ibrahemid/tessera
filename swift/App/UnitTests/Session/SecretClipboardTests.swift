@@ -63,7 +63,7 @@ final class SecretClipboardTests: XCTestCase {
     }
 
     private func makeRealPasteboard() -> NSPasteboard {
-        let pasteboard = NSPasteboard(name: NSPasteboard.Name("tessera.tests.\(UUID().uuidString)"))
+        let pasteboard = NSPasteboard(name: NSPasteboard.Name("tessera.test-pasteboard.\(UUID().uuidString)"))
         addTeardownBlock { @MainActor in pasteboard.releaseGlobally() }
         return pasteboard
     }

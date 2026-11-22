@@ -209,7 +209,7 @@ debug_only_violations() {
 # The source is the proof: an optimized build keeps a string of 15 bytes or fewer in registers, where strings(1)
 # cannot see it, and a type with no stored state leaves no name behind.
 check_app_debug_only() {
-  types="InMemoryKeyItemStore SoftwareEnclaveKey UITestOwnerAuthenticator SelfTestSE MarketingShot Screenshots"
+  types="InMemoryKeyItemStore SoftwareEnclaveKey UITestOwnerAuthenticator SelfTestSE MarketingShot Screenshots ProcessSlot ProcessSlotError"
   rc=0
   found="$(debug_only_violations '"(--[a-z][a-z-]*|-uitest[a-z-]*|TESSERA_[A-Z_]+)"' '"--selftest"' | head -n 20)"
   [ -z "$found" ] || { printf 'launch switches or environment names outside #if DEBUG:\n%s\n' "$found"; rc=1; }
@@ -221,6 +221,17 @@ check_app_debug_only() {
     [ -z "$found" ] || { printf 'declared outside #if DEBUG:\n%s\n' "$found"; rc=1; }
   done
   return "$rc"
+}
+
+# Unit tests take defaults suites from one pool, which reuses a fixed set of names, so a run leaves no new preference files.
+check_app_test_defaults() {
+  pool="swift/App/UnitTests/Support/TestDefaultsPool.swift"
+  grep -qF 'UserDefaults(suiteName:' "$ROOT/$pool" ||
+    { printf '%s builds no suite: update the path in this check\n' "$pool"; return 1; }
+  found="$(grep -rnE --include='*.swift' '(UserDefaults|\.init)[[:space:]]*\(suiteName:|tessera\.tests[."]' "$ROOT/swift/App/UnitTests" |
+    grep -vF "$ROOT/$pool:" | sed "s#^$ROOT/##" | head -n 20)"
+  [ -z "$found" ] ||
+    { printf 'defaults suites outside %s, use makeThrowawayDefaults() or makeSuiteName():\n%s\n' "$pool" "$found"; return 1; }
 }
 
 # Names strings(1) can see in a Release build: types with stored state and literals over 15 bytes.
@@ -298,6 +309,7 @@ gate_app() {
   run_check app-entitlements check_entitlements
   run_check app-ellipsis check_app_ellipsis
   run_check app-debug-only check_app_debug_only
+  run_check app-test-defaults check_app_test_defaults
   run_check app-build check_app_build
   run_check app-unit check_app_unit
   report_app_skips

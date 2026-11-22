@@ -150,12 +150,6 @@ final class FeaturesQuickAccessSettingsTests: XCTestCase {
     private let optionT = GlobalShortcut(keyCode: UInt32(kVK_ANSI_T), modifiers: UInt32(optionKey | cmdKey), key: "t")
     private let controlK = GlobalShortcut(keyCode: UInt32(kVK_ANSI_K), modifiers: UInt32(controlKey | cmdKey), key: "k")
 
-    private func makeDefaults() throws -> UserDefaults {
-        let name = "tessera.tests.\(UUID().uuidString)"
-        addTeardownBlock { UserDefaults.standard.removePersistentDomain(forName: name) }
-        return try XCTUnwrap(UserDefaults(suiteName: name))
-    }
-
     private func makeSettings(_ defaults: UserDefaults, _ registrar: FeaturesHotKeyRegistrar,
                               conflicts: FeaturesConflicts = FeaturesConflicts()) -> QuickAccessSettings {
         QuickAccessSettings(defaults: defaults, registrar: registrar, conflicts: conflicts)
@@ -166,7 +160,7 @@ final class FeaturesQuickAccessSettingsTests: XCTestCase {
     }
 
     func testMenuBarItemIsOnAtFirstRunAndRemembered() throws {
-        let defaults = try makeDefaults()
+        let defaults = try makeThrowawayDefaults()
         let settings = makeSettings(defaults, FeaturesHotKeyRegistrar())
         XCTAssertTrue(settings.showsInMenuBar)
         XCTAssertNil(settings.shortcut)
@@ -175,7 +169,7 @@ final class FeaturesQuickAccessSettingsTests: XCTestCase {
     }
 
     func testRecordedShortcutIsSavedRegisteredAndOpensTheList() throws {
-        let defaults = try makeDefaults()
+        let defaults = try makeThrowawayDefaults()
         let registrar = FeaturesHotKeyRegistrar()
         let settings = makeSettings(defaults, registrar)
         let opened = FeaturesCounter()
@@ -193,7 +187,7 @@ final class FeaturesQuickAccessSettingsTests: XCTestCase {
     }
 
     func testKeyWithoutCommandOptionOrControlAsksForOne() throws {
-        let settings = makeSettings(try makeDefaults(), FeaturesHotKeyRegistrar())
+        let settings = makeSettings(try makeThrowawayDefaults(), FeaturesHotKeyRegistrar())
         settings.beginRecording()
         XCTAssertTrue(settings.handle(key(kVK_ANSI_T, [.shift], "t")))
         XCTAssertEqual(settings.issue, .needsModifier)
@@ -202,14 +196,14 @@ final class FeaturesQuickAccessSettingsTests: XCTestCase {
     }
 
     func testKeysAreIgnoredWhenNotRecording() throws {
-        let settings = makeSettings(try makeDefaults(), FeaturesHotKeyRegistrar())
+        let settings = makeSettings(try makeThrowawayDefaults(), FeaturesHotKeyRegistrar())
         XCTAssertFalse(settings.handle(key(kVK_ANSI_T, [.option, .command], "t")))
         XCTAssertNil(settings.shortcut)
     }
 
     func testRecordingReleasesTheShortcutAndEscapeRestoresIt() throws {
         let registrar = FeaturesHotKeyRegistrar()
-        let settings = makeSettings(try makeDefaults(), registrar)
+        let settings = makeSettings(try makeThrowawayDefaults(), registrar)
         settings.activate {}
         settings.record(optionT)
         settings.beginRecording()
@@ -224,7 +218,7 @@ final class FeaturesQuickAccessSettingsTests: XCTestCase {
         let commandN = GlobalShortcut(keyCode: UInt32(kVK_ANSI_N), modifiers: UInt32(cmdKey), key: "n")
         let conflicts = FeaturesConflicts(issues: [commandN.display: .usedByMenu(commandN.display, item: "Add Account")])
         let registrar = FeaturesHotKeyRegistrar()
-        let settings = makeSettings(try makeDefaults(), registrar, conflicts: conflicts)
+        let settings = makeSettings(try makeThrowawayDefaults(), registrar, conflicts: conflicts)
         settings.activate {}
         settings.record(commandN)
         XCTAssertEqual(settings.issue, .usedByMenu("⌘N", item: "Add Account"))
@@ -233,7 +227,7 @@ final class FeaturesQuickAccessSettingsTests: XCTestCase {
     }
 
     func testTakenShortcutKeepsThePreviousOne() throws {
-        let defaults = try makeDefaults()
+        let defaults = try makeThrowawayDefaults()
         let registrar = FeaturesHotKeyRegistrar()
         registrar.taken = [controlK.display]
         let settings = makeSettings(defaults, registrar)
@@ -249,7 +243,7 @@ final class FeaturesQuickAccessSettingsTests: XCTestCase {
     func testOtherRegistrationFailureIsReported() throws {
         let registrar = FeaturesHotKeyRegistrar()
         registrar.failure = OSStatus(paramErr)
-        let settings = makeSettings(try makeDefaults(), registrar)
+        let settings = makeSettings(try makeThrowawayDefaults(), registrar)
         settings.activate {}
         settings.record(optionT)
         XCTAssertEqual(settings.issue, .failed("⌥⌘T"))
@@ -257,7 +251,7 @@ final class FeaturesQuickAccessSettingsTests: XCTestCase {
     }
 
     func testSavedShortcutTakenAtLaunchIsReported() throws {
-        let defaults = try makeDefaults()
+        let defaults = try makeThrowawayDefaults()
         makeSettings(defaults, FeaturesHotKeyRegistrar()).record(optionT)
         let registrar = FeaturesHotKeyRegistrar()
         registrar.taken = [optionT.display]
@@ -269,7 +263,7 @@ final class FeaturesQuickAccessSettingsTests: XCTestCase {
     }
 
     func testClearingRemovesTheShortcut() throws {
-        let defaults = try makeDefaults()
+        let defaults = try makeThrowawayDefaults()
         let registrar = FeaturesHotKeyRegistrar()
         let settings = makeSettings(defaults, registrar)
         settings.activate {}
@@ -283,7 +277,7 @@ final class FeaturesQuickAccessSettingsTests: XCTestCase {
 
     func testDeactivateReleasesTheShortcut() throws {
         let registrar = FeaturesHotKeyRegistrar()
-        let settings = makeSettings(try makeDefaults(), registrar)
+        let settings = makeSettings(try makeThrowawayDefaults(), registrar)
         settings.activate {}
         settings.record(optionT)
         settings.deactivate()
@@ -292,7 +286,7 @@ final class FeaturesQuickAccessSettingsTests: XCTestCase {
     }
 
     func testUnusableSavedShortcutIsIgnored() throws {
-        let defaults = try makeDefaults()
+        let defaults = try makeThrowawayDefaults()
         let shiftOnly = GlobalShortcut(keyCode: UInt32(kVK_ANSI_T), modifiers: UInt32(shiftKey), key: "t")
         defaults.set(try JSONEncoder().encode(shiftOnly), forKey: QuickAccessSettings.shortcutKey)
         XCTAssertNil(makeSettings(defaults, FeaturesHotKeyRegistrar()).shortcut)

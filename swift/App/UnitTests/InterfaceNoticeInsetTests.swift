@@ -22,8 +22,7 @@ final class InterfaceNoticeInsetTests: XCTestCase {
     }
 
     func testAccountListScrollsClearOfTheNoticeWhileItShows() async throws {
-        let suite = "tessera.tests.\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let defaults = try makeThrowawayDefaults()
         let model = AppModel(demo: .populated)
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 920, height: 620),
                               styleMask: [.titled, .resizable], backing: .buffered, defer: false)
@@ -32,10 +31,7 @@ final class InterfaceNoticeInsetTests: XCTestCase {
             .environmentObject(model)
             .defaultAppStorage(defaults))
         window.orderFrontRegardless()
-        defer {
-            window.close()
-            UserDefaults().removePersistentDomain(forName: suite)
-        }
+        defer { window.close() }
 
         var list: NSScrollView?
         await waitUntil("account list") {

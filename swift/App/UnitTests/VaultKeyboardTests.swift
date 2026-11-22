@@ -25,7 +25,6 @@ final class VaultKeyboardTests: XCTestCase {
     @MainActor private struct Harness {
         let window: KeyRecordingWindow
         let probe: SelectionProbe
-        let suite: String
         let model: AppModel
 
         var searchText: String? { (window.firstResponder as? NSTextView)?.string }
@@ -34,13 +33,11 @@ final class VaultKeyboardTests: XCTestCase {
 
         func close() {
             window.close()
-            UserDefaults().removePersistentDomain(forName: suite)
         }
     }
 
     private func makeHarness(model: AppModel = AppModel(demo: .populated)) async throws -> Harness {
-        let suite = "tessera.tests.\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let defaults = try makeThrowawayDefaults()
         let probe = SelectionProbe()
         let window = KeyRecordingWindow(contentRect: NSRect(x: 0, y: 0, width: 920, height: 620),
                                         styleMask: [.titled, .resizable], backing: .buffered, defer: false)
@@ -51,7 +48,7 @@ final class VaultKeyboardTests: XCTestCase {
             .defaultAppStorage(defaults))
         window.orderFrontRegardless()
         window.makeKey()
-        let harness = Harness(window: window, probe: probe, suite: suite, model: model)
+        let harness = Harness(window: window, probe: probe, model: model)
         await HostedKeys.waitUntilSteady("search field focus") { harness.window.firstResponder is NSTextView }
         return harness
     }

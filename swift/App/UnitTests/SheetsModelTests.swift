@@ -117,18 +117,11 @@ final class SheetsResetConfirmationTests: XCTestCase {
 }
 
 final class SheetsBackupLedgerTests: XCTestCase {
-    private var suite = ""
     private var defaults: UserDefaults!
 
-    override func setUp() {
-        super.setUp()
-        suite = "tessera.tests.\(UUID().uuidString)"
-        defaults = UserDefaults(suiteName: suite)
-    }
-
-    override func tearDown() {
-        defaults.removePersistentDomain(forName: suite)
-        super.tearDown()
+    override func setUpWithError() throws {
+        try super.setUpWithError()
+        defaults = try makeThrowawayDefaults()
     }
 
     func testRecordsAndForgetsPerVaultPath() {

@@ -155,14 +155,6 @@ enum KeyFixture {
 }
 
 extension XCTestCase {
-    /// A UserDefaults suite of its own, removed when the test ends.
-    func makeThrowawayDefaults() throws -> UserDefaults {
-        let name = "tessera.tests.\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
-        addTeardownBlock { UserDefaults(suiteName: name)?.removePersistentDomain(forName: name) }
-        return defaults
-    }
-
     /// A new directory under the temporary directory, removed when the test ends.
     func makeTemporaryDirectory(_ prefix: String) throws -> URL {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("\(prefix)-\(UUID().uuidString)")

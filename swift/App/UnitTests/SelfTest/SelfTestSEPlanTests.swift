@@ -54,13 +54,10 @@ final class SelfTestSEPlanTests: XCTestCase {
 
     private func dependencies(items: any KeyItemStore, sweep: any SelfTestKeySweep, enclaveAvailable: Bool = true,
                               biometrics: FakeSelfTestBiometrics) -> SelfTestSERunner.Dependencies {
-        let suiteName = "tessera.tests.selftest.\(UUID().uuidString)"
+        let suiteName = makeSuiteName()
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent("tessera-selftest-tests-\(UUID().uuidString)", isDirectory: true)
-        addTeardownBlock {
-            UserDefaults(suiteName: suiteName)?.removePersistentDomain(forName: suiteName)
-            try? FileManager.default.removeItem(at: directory)
-        }
+        addTeardownBlock { try? FileManager.default.removeItem(at: directory) }
         return .init(items: items, sweep: sweep, enclave: SoftwareEnclaveKeyFactory(isAvailable: enclaveAvailable),
                      biometrics: biometrics, argon2: TestArgon2(), suiteName: suiteName, directory: directory,
                      makeTransaction: VaultTransactions.live)
@@ -208,14 +205,14 @@ final class SelfTestSEPlanTests: XCTestCase {
         try items.add(KeyItem(data: Data([1]), isRotationPending: false, requiresBiometrics: false), account: "a")
         let deps = dependencies(items: items, sweep: FakeSelfTestKeySweep(items: items),
                                 biometrics: FakeSelfTestBiometrics(isAvailable: true))
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: deps.suiteName))
+        let defaults = try TestDefaultsPool.shared.defaults(named: deps.suiteName)
         defaults.set(true, forKey: "registered")
         try FileManager.default.createDirectory(at: deps.directory, withIntermediateDirectories: true)
         try Data([1]).write(to: deps.directory.appendingPathComponent("vault.json"))
 
         XCTAssertEqual(SelfTestSERunner(dependencies: deps).removeLeftovers(), .pass(nil))
         XCTAssertEqual(items.accounts, [])
-        XCTAssertNil(UserDefaults(suiteName: deps.suiteName)?.object(forKey: "registered"))
+        XCTAssertNil(try TestDefaultsPool.shared.defaults(named: deps.suiteName).object(forKey: "registered"))
         XCTAssertFalse(FileManager.default.fileExists(atPath: deps.directory.path))
     }
 

@@ -43,9 +43,8 @@ final class InterfaceSidebarTests: XCTestCase {
         }
     }
 
-    private func hostVault(compact: Bool) throws -> (NSWindow, UserDefaults, String) {
-        let suite = "tessera.tests.\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+    private func hostVault(compact: Bool) throws -> (NSWindow, UserDefaults) {
+        let defaults = try makeThrowawayDefaults()
         defaults.set(compact, forKey: AppModel.compactPrefKey)
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 920, height: 620),
                               styleMask: [.titled, .closable, .resizable, .fullSizeContentView],
@@ -55,7 +54,7 @@ final class InterfaceSidebarTests: XCTestCase {
             .environmentObject(AppModel(demo: .populated))
             .defaultAppStorage(defaults))
         window.orderFrontRegardless()
-        return (window, defaults, suite)
+        return (window, defaults)
     }
 
     private func columns(in window: NSWindow) -> (sidebar: CGRect, detail: CGRect)? {
@@ -91,11 +90,8 @@ final class InterfaceSidebarTests: XCTestCase {
     }
 
     func testWindowLayoutShowsTheSidebarAtItsIdealWidthWithoutAToggle() async throws {
-        let (window, _, suite) = try hostVault(compact: false)
-        defer {
-            window.close()
-            UserDefaults().removePersistentDomain(forName: suite)
-        }
+        let (window, _) = try hostVault(compact: false)
+        defer { window.close() }
         await waitUntil("toolbar items") { (window.toolbar?.items.count ?? 0) > 0 }
         await waitUntilSteady("sidebar at its ideal width", observed: { self.columnFrames(window) }) {
             showsSidebarAtItsIdealWidth(window)
@@ -104,22 +100,16 @@ final class InterfaceSidebarTests: XCTestCase {
     }
 
     func testCompactLayoutHasNoSidebarToggle() async throws {
-        let (window, _, suite) = try hostVault(compact: true)
-        defer {
-            window.close()
-            UserDefaults().removePersistentDomain(forName: suite)
-        }
+        let (window, _) = try hostVault(compact: true)
+        defer { window.close() }
         await waitUntil("toolbar items") { (window.toolbar?.items.count ?? 0) > 0 }
         await waitUntil("detail column across the window") { showsDetailAcrossTheWindow(window) }
         XCTAssertFalse(hasSidebarToggle(window))
     }
 
     func testLeavingCompactRightAfterLaunchShowsTheSidebarAtItsIdealWidthWithoutAToggle() async throws {
-        let (window, defaults, suite) = try hostVault(compact: true)
-        defer {
-            window.close()
-            UserDefaults().removePersistentDomain(forName: suite)
-        }
+        let (window, defaults) = try hostVault(compact: true)
+        defer { window.close() }
         await waitUntil("toolbar items") { (window.toolbar?.items.count ?? 0) > 0 }
         await waitUntil("detail column across the window") { showsDetailAcrossTheWindow(window) }
 
@@ -131,11 +121,8 @@ final class InterfaceSidebarTests: XCTestCase {
     }
 
     func testCompactRoundTripRestoresTheSidebarWithoutAToggle() async throws {
-        let (window, defaults, suite) = try hostVault(compact: false)
-        defer {
-            window.close()
-            UserDefaults().removePersistentDomain(forName: suite)
-        }
+        let (window, defaults) = try hostVault(compact: false)
+        defer { window.close() }
         await waitUntilSteady("sidebar at its ideal width", observed: { self.columnFrames(window) }) {
             showsSidebarAtItsIdealWidth(window)
         }

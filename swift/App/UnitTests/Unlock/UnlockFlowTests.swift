@@ -531,8 +531,7 @@ final class UnlockFlowTests: XCTestCase {
 
     func testUITestArgumentSelectsTheInMemoryStores() {
         addTeardownBlock {
-            UserDefaults(suiteName: AppDependencies.uiTestSuiteName)?
-                .removePersistentDomain(forName: AppDependencies.uiTestSuiteName)
+            UserDefaults().removePersistentDomain(forName: AppDependencies.uiTestSuiteName)
         }
         let fake = AppDependencies.select(arguments: ["Tessera", AppDependencies.uiTestArgument])
         XCTAssertTrue(fake.keyItems is InMemoryKeyItemStore)

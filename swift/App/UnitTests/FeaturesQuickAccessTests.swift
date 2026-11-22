@@ -116,7 +116,7 @@ final class FeaturesQuickAccessModelTests: XCTestCase {
     private let time = Date(timeIntervalSince1970: 1_800_000_012)
 
     private func pasteboard() -> NSPasteboard {
-        let board = NSPasteboard(name: NSPasteboard.Name("tessera.tests.\(UUID().uuidString)"))
+        let board = NSPasteboard(name: NSPasteboard.Name("tessera.test-pasteboard.\(UUID().uuidString)"))
         addTeardownBlock { @MainActor in board.releaseGlobally() }
         return board
     }
