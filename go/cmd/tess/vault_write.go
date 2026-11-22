@@ -298,9 +298,12 @@ func backupWarning(dir string, err error) string {
 	var dayErr *store.BackupDayFileError
 	var notDurable *store.BackupNotDurableError
 	var stateErr *store.BackupStateError
+	var tooLarge *store.WriteTooLargeError
 	switch {
 	case errors.As(err, &dirErr):
 		return "no backup written: " + backupDirEnvProblem(dirErr)
+	case errors.As(err, &tooLarge):
+		return fmt.Sprintf("no backup written to %s: %s would be %d bytes, larger than the %d bytes Tessera can open", dir, tooLarge.Path, tooLarge.Size, tooLarge.Limit)
 	case errors.Is(err, store.ErrBackupNeedsPassphrase):
 		return fmt.Sprintf("no backup written to %s: the vault has no passphrase unlock", dir)
 	case errors.As(err, &writeErr):

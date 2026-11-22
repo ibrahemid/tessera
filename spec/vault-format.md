@@ -221,14 +221,35 @@ The first stage that yields exactly one account resolves. If a stage yields more
 
 Canonical shared path: `$XDG_DATA_HOME/tessera/vault.json` (default `~/.local/share/tessera/vault.json`; on Windows `%LOCALAPPDATA%\Tessera\vault.json`), overridable by `--vault` / `$TESSERA_VAULT`. The Mac app keeps its own vault in its sandbox container until the user points it at a shared one. For a shared vault the app obtains a user-granted **security-scoped bookmark** to the folder that holds the vault (for the default path, `~/.local/share/tessera/`) and persists it; it does not relocate the vault. Folder access is what lets the app use the lock and backup files below. A bookmark to the vault file alone (granted by app versions before 1.2.0) still opens the vault, without the lock. A vault path that is a symbolic link is resolved once, when the path is resolved, and the target is used for the lock sidecar, the temporary file, `<vault>.bak` and the rename; a link whose target does not exist is an error that names the link and its target.
 
+## Size limit
+
+A vault file is at most 64 MiB (67108864 bytes). The limit covers every file in this format: the vault, `<vault>.bak`, the other vault of a merge, an encrypted export and an automatic backup.
+
+- **Reading.** A reader checks the size before it reads the file and refuses a larger one. A file that grows past the limit while it is read is refused the same way.
+- **Writing.** A writer encodes the file first and refuses the write when the encoded bytes are larger than the limit. A refused write changes nothing: no temporary file is created, and the vault, `<vault>.bak`, the backup folder, the wrap record and every other file the command writes stay as they were. A two-way merge checks both vaults before it writes either. An import, merge, restore or edit that would cross the limit adds or changes nothing and reports that one error.
+- **Backups.** A day file that would cross the limit is not written. The vault write it follows stands, and the surface reports that no backup was written.
+
+The CLI error, with the encoded size in bytes:
+
+```
+error: <path> would be <size> bytes, larger than the 67108864 bytes Tessera can open; nothing was changed. Import fewer accounts, or empty the Trash with `tess trash empty`.
+```
+
+For a day file the CLI warns instead:
+
+```
+warning: no backup written to <folder>: <path> would be <size> bytes, larger than the 67108864 bytes Tessera can open
+```
+
 ## Writing the vault
 
 Every writer, on every write:
 
 1. Hold the lock (below) from before the read that the write is based on until the rename completes.
 2. Read the current file and base the change on it. A writer MUST NOT write wraps or accounts it loaded earlier and kept in memory: it re-reads under the lock, opens the fresh payload with the DEK it holds, applies its change to the fresh account list, and reseals the fresh envelope. If the held DEK no longer opens the payload (the DEK was rotated elsewhere), the writer stops and asks for an unlock.
-3. Copy the current file to `<vault>.bak` (mode 0600), replacing the previous backup.
-4. Write the new envelope to a temporary file in the same directory (mode 0600, created exclusively), flush it to stable storage (`F_FULLFSYNC` on macOS, `fsync` elsewhere), rename it over the vault, then flush the directory.
+3. Encode the new envelope and stop when it is over the size limit (see *Size limit*).
+4. Copy the current file to `<vault>.bak` (mode 0600), replacing the previous backup.
+5. Write the new envelope to a temporary file in the same directory (mode 0600, created exclusively), flush it to stable storage (`F_FULLFSYNC` on macOS, `fsync` elsewhere), rename it over the vault, then flush the directory.
 
 **Lock.** An exclusive advisory lock on the sidecar `<vault>.lock` (`flock(LOCK_EX)` on Unix, `LockFileEx` on Windows). The sidecar is created 0600, is never deleted, and is opened without following a symlink. A waiter gives up after a bounded wait with an error that names the lock.
 
@@ -285,7 +306,7 @@ A backup folder is optional and configured per surface: `$TESSERA_BACKUP_DIR` (a
   A wrap the vault carries again leaves every list but *backed up*. Retiring makes a cleanup owed. When no cleanup is owed, *retired* keeps its 32 most recent entries; *superseded* always keeps its 32 most recent and *unverified* its 64 most recent. A missing or damaged record is an empty one. After a surface replaces the vault itself (a new vault, a restore), it empties *backed up*, *superseded* and *unverified*. The record is created only when a backup folder is configured for that vault; an existing record is kept up to date while backups are off. The CLI keeps it in `$XDG_STATE_HOME/tessera/backups/<id>.json` (default `~/.local/state/tessera/backups/`; on Windows `%LOCALAPPDATA%\Tessera\state\backups\` unless `XDG_STATE_HOME` is an absolute path), where `<id>` is the lowercase hex SHA-256 of the resolved vault path, mode `0600` in a `0700` folder. The app keeps it in its preferences next to the folder chosen for that vault location.
 - **Key test.** It runs only while the surface holds the vault key (the app while the vault is unlocked; the CLI in a command that writes the vault and in `tess vault backup`), only in the configured folder, only when *unverified* is not empty, and not in the backup pass that follows the surface's own DEK rotation. Among the files whose names match `tessera-backup-[0-9]{8}.json` exactly, other than the vault file, the surface takes the one with the latest name that carries an unverified or superseded wrap and decrypts its payload with the vault key. If it decrypts, the unverified wraps become superseded. If not, the unverified and the superseded wraps become undecided. If no readable file carries one, the unverified wraps leave the record.
 - **Rotation test.** Before the surface's own DEK rotation commits, when an unverified or superseded wrap is recorded, it runs the key test with the key the rotation replaces, on the unverified and superseded wraps. If the file decrypts, the unverified wraps are retired with the rest. If not, the unverified and the superseded wraps become undecided. If no readable file carries one, the unverified wraps leave the record. If the folder cannot be read or none is configured, the unverified wraps become undecided, and so do the superseded wraps when any wrap was unverified. The rotation then retires the wraps it removed and every wrap still superseded. Undecided wraps stay undecided.
-- **Belonging.** A file belongs to the vault when it parses as a vault envelope and carries a passphrase wrap identical to one of the backup content's or to a superseded or retired wrap. A file that does not belong and carries an undecided wrap is an *undecided backup*. A surface reads a file in the backup folder only when it is a regular file, opened without following a symbolic link, and no larger than the vault size limit. A file it cannot read or parse belongs to no vault.
+- **Belonging.** A file belongs to the vault when it parses as a vault envelope and carries a passphrase wrap identical to one of the backup content's or to a superseded or retired wrap. A file that does not belong and carries an undecided wrap is an *undecided backup*. A surface reads a file in the backup folder only when it is a regular file, opened without following a symbolic link, and no larger than the size limit (see *Size limit*). A file it cannot read or parse belongs to no vault.
 - **Name.** `tessera-backup-YYYYMMDD.json`, the date in UTC: one file per day. Names are compared byte for byte.
 - **Day file.** When no entry has the day name, the day file is created with a rename that never replaces; if a file appeared meanwhile, the checks below run once more. An existing day file is replaced only when all of these hold:
   1. it is not the vault file under any of its names, compared by file identity;

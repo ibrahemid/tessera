@@ -30,6 +30,9 @@ extension UserMessage {
             return "Couldn’t save the automatic backup to \(folder). Tessera tries again after the next change."
         case .write(let code):
             return writeFailure(code, folder: folder)
+        case .tooLarge:
+            return "Couldn’t save the automatic backup to \(folder): it would be larger than Tessera can open. "
+                + "Empty the Trash to make the vault smaller."
         case .dayFile(let name, let reason):
             return dayFileRefusal(name, reason: reason, folder: folder)
         case .prune(let failed):

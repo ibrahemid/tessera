@@ -57,7 +57,8 @@ final class DuplicateKeysModelTests: XCTestCase {
 
     func testATrashedDuplicateDoesNotBlockAnImport() async throws {
         let model = try await modelWithTrash()
-        XCTAssertTrue(model.importReporting(Self.link))
+        let added = await model.importReporting(Self.link)
+        XCTAssertTrue(added)
         await model.settlePendingCommits()
         XCTAssertEqual(model.accounts.map(\.issuer), ["GitHub", "Dropbox"])
         XCTAssertEqual(VaultFixture.ids(model.trashedAccounts), ["c", "b"])
@@ -65,7 +66,8 @@ final class DuplicateKeysModelTests: XCTestCase {
 
     func testALiveDuplicateBlocksAnImport() async throws {
         let model = try await modelWithTrash(dropboxLive: true)
-        XCTAssertFalse(model.importReporting(Self.link))
+        let added = await model.importReporting(Self.link)
+        XCTAssertFalse(added)
         await model.settlePendingCommits()
         XCTAssertEqual(VaultFixture.ids(model.accounts), ["a", "c"])
     }

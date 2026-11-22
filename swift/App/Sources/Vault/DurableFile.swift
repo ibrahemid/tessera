@@ -1,9 +1,35 @@
 import Darwin
 import Foundation
+import os
 
 enum DurableFile {
     static let maxVaultSize = 64 << 20
     static let staleTempAge: TimeInterval = 24 * 60 * 60
+
+    #if DEBUG
+    private static let sizeLimitOverride = OSAllocatedUnfairLock<Int?>(initialState: nil)
+
+    /// The largest vault file read or written, `maxVaultSize` unless a test lowered it.
+    static var vaultSizeLimit: Int { sizeLimitOverride.withLock { $0 } ?? maxVaultSize }
+
+    /// Lowers the vault size limit until `limitVaultSize(nil)`.
+    static func limitVaultSize(_ limit: Int?) { sizeLimitOverride.withLock { $0 = limit } }
+    #else
+    static var vaultSizeLimit: Int { maxVaultSize }
+    #endif
+
+    /// Refuses vault bytes larger than a vault file may be.
+    static func checkVaultSize(_ data: Data, at url: URL) throws(VaultWriteError) {
+        let limit = vaultSizeLimit
+        if data.count > limit { throw .tooLarge(url, size: data.count, limit: limit) }
+    }
+
+    /// Writes a vault file outside the vault's folder, such as an export,
+    /// after `checkVaultSize`.
+    static func writeVaultCopy(_ data: Data, to url: URL) throws(VaultWriteError) {
+        try checkVaultSize(data, at: url)
+        try writePrivate(data, to: url)
+    }
     private static let completeProtectionClass: Int32 = 1
 
     typealias Rename = @Sendable (_ from: String, _ to: String) -> Int32
@@ -18,6 +44,7 @@ enum DurableFile {
 
     static func replace(_ data: Data, at url: URL, hasDirectoryAccess: Bool,
                         fileProtection: Bool, rename: Rename) throws(VaultWriteError) {
+        try checkVaultSize(data, at: url)
         guard hasDirectoryAccess else {
             try replaceWithoutDirectoryAccess(data, at: url, fileProtection: fileProtection, rename: rename)
             return
@@ -34,6 +61,7 @@ enum DurableFile {
 
     static func create(_ data: Data, at url: URL, hasDirectoryAccess: Bool,
                        fileProtection: Bool = false) throws(VaultWriteError) {
+        try checkVaultSize(data, at: url)
         let dir = url.deletingLastPathComponent()
         var staging: URL?
         if !hasDirectoryAccess { staging = try stagingDirectory(for: url) }
@@ -144,6 +172,7 @@ enum DurableFile {
                                 syncDirectory: SyncDirectory = systemSyncDirectory)
         throws(VaultWriteError) -> DurableWrite {
         let target = folder.appendingPathComponent(name)
+        try checkVaultSize(data, at: target)
         let (fd, temp) = try createTemp(in: folder, target: target, name: backupTempName)
         do throws(VaultWriteError) {
             try writeAll(fd, data, target: target)
@@ -183,7 +212,7 @@ enum DurableFile {
         sweep(in: dir, now: now, matching: isBackupTempName)
     }
 
-    static func read(_ url: URL, limit: Int = maxVaultSize,
+    static func read(_ url: URL, limit: Int = vaultSizeLimit,
                      followingLinks: Bool = true) throws(VaultWriteError) -> Data {
         let fd = open(url.path, O_RDONLY | O_NONBLOCK | O_CLOEXEC | (followingLinks ? 0 : O_NOFOLLOW))
         guard fd >= 0 else {

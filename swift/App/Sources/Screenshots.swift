@@ -88,6 +88,8 @@ enum Screenshots {
                  setUp: { $0.present(.info("Copied GitHub")) }, view: root),
             Shot(screen: "notice", variant: "failure", size: mainSize, chrome: .window,
                  setUp: { $0.present(.failure(saveFailure)) }, view: root),
+            Shot(screen: "notice", variant: "toolarge", size: mainSize, chrome: .window,
+                 setUp: { $0.present(.failure(tooLargeFailure)) }, view: root),
             Shot(screen: "notice", variant: "undoable", size: mainSize, chrome: .window,
                  setUp: { $0.present(.undoable("Moved GitHub to the Trash", NoticeAction(title: "Undo") {})) },
                  view: root),
@@ -105,6 +107,9 @@ enum Screenshots {
             Shot(screen: "add", variant: "error", afterAppear: { m in
                 m.errorMessage = UserMessage.text(for: AccountEntryError.invalidSetupKey, context: .add)
             }) { AnyView(AddAccountView(input: "JBSWY3DPEHPK3PX1", manual: true)) },
+            Shot(screen: "add", variant: "toolarge", afterAppear: { $0.errorMessage = tooLargeFailure }) {
+                AnyView(AddAccountView())
+            },
             Shot(screen: "edit", variant: "account") { AnyView(EditAccountView(account: accounts[0])) },
             Shot(screen: "qr", variant: "export") { AnyView(QRExportView(account: accounts[0], copiedSecret: false)) },
             Shot(screen: "settings", variant: "general") { AnyView(SettingsView(tab: .general)) },
@@ -131,6 +136,13 @@ enum Screenshots {
                             secret: Data("northwindsecret00000".utf8)), at: 3)
         Handles.assign(&list)
         return list
+    }
+
+    static var tooLargeFailure: String {
+        UserMessage.text(for: VaultWriteError.tooLarge(URL(fileURLWithPath: "/Users/demo/Documents/vault.json"),
+                                                       size: DurableFile.maxVaultSize + 1,
+                                                       limit: DurableFile.maxVaultSize),
+                         context: .save)
     }
 
     static var saveFailure: String {

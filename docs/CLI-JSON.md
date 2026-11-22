@@ -126,6 +126,8 @@ Import item:
 
 An input that yields more than 100000 accounts adds none of them: its only item is `failed`, with the reason `input has more than 100000 accounts`.
 
+An import that would make the vault file larger than 67108864 bytes adds nothing and prints no report: the error goes to stderr and the exit status is 1.
+
 The exit status is non-zero when nothing was added and an item failed. A run where every account was already in the vault exits 0.
 
 ## Vault status

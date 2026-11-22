@@ -902,4 +902,34 @@ final class AutoBackupWriterTests: XCTestCase {
             return XCTFail("missing folder")
         }
     }
+
+    func testADayFileOverTheVaultSizeLimitChangesNothing() throws {
+        let dir = try makeScratchDirectory()
+        let writer = AutoBackupWriter()
+        let at = BackupDates.at(2026, 11, 20, 12)
+        let first = try seal("first")
+        XCTAssertEqual(writer.write(job(first, folder: dir, at: at)).failures, [])
+        let dayURL = dir.appendingPathComponent(BackupRotation.fileName(for: at))
+        let stale = try plantStaleTemp(".tessera-backup-abc.tmp", in: dir)
+        let dayBefore = try Data(contentsOf: dayURL)
+        let namesBefore = names(in: dir)
+        let bigger = try edited(first, issuer: "a longer issuer than the first")
+        let size = try backupBytes(bigger).count
+        lowerVaultSizeLimit(to: size - 1)
+
+        let refused = writer.write(job(bigger, folder: dir, at: at))
+
+        XCTAssertEqual(refused.failures, [.tooLarge(size: size, limit: size - 1)])
+        XCTAssertNil(refused.written)
+        XCTAssertEqual(try Data(contentsOf: dayURL), dayBefore)
+        XCTAssertEqual(names(in: dir), namesBefore)
+        XCTAssertTrue(VaultFiles.exists(stale))
+
+        DurableFile.limitVaultSize(size)
+        let fits = writer.write(job(bigger, folder: dir, at: at))
+
+        XCTAssertEqual(fits.failures, [])
+        XCTAssertEqual(fits.written, written(at))
+        XCTAssertEqual(try issuer(at: dayURL), "a longer issuer than the first")
+    }
 }

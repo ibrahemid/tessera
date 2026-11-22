@@ -34,6 +34,20 @@ final class ExportModeTests: XCTestCase {
         XCTAssertEqual(restored.map(\.id), ["a"])
     }
 
+    func testABackupExportOverTheVaultSizeLimitWritesNoFile() throws {
+        let fits = try makeScratchDirectory().appendingPathComponent("backup.json")
+        try exportBackup(to: fits)
+        let size = try Data(contentsOf: fits).count
+        let dir = try makeScratchDirectory()
+        let url = dir.appendingPathComponent("backup.json")
+        lowerVaultSizeLimit(to: size - 1)
+
+        XCTAssertThrowsError(try exportBackup(to: url)) { error in
+            XCTAssertEqual(error as? VaultWriteError, .tooLarge(url, size: size, limit: size - 1))
+        }
+        XCTAssertEqual(folderNames(dir), [])
+    }
+
     func testQRImageIsOwnerOnly() throws {
         let url = try makeScratchDirectory().appendingPathComponent("qr.png")
         try exportQR(to: url)

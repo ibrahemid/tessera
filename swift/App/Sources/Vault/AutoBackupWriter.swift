@@ -9,6 +9,7 @@ enum DayFileRefusal: String, Codable, Sendable {
 enum AutoBackupError: Error, Equatable, Sendable, LocalizedError {
     case folderUnavailable, needsPassphrase, encode
     case write(errno: Int32)
+    case tooLarge(size: Int, limit: Int)
     case dayFile(name: String, reason: DayFileRefusal)
     case prune(failed: [String])
     case cleanup(failed: [String])
@@ -129,11 +130,16 @@ struct AutoBackupWriter: Sendable {
             outcome.failures = [.folderUnavailable]
             return outcome
         }
-        DurableFile.sweepStaleBackupTemps(in: job.folder)
+        let day = job.writesDayFile ? Self.dayFile(job) : nil
+        if case .failure(let error)? = day {
+            outcome.failures.append(error)
+        } else {
+            DurableFile.sweepStaleBackupTemps(in: job.folder)
+        }
         let vault = Self.fileID(job.vault.path, followingLinks: true)
         let current = job.envelope.passphraseWrapFingerprints(excludingSalt: job.stripSalt)
-        if job.writesDayFile {
-            writeDayFile(job, current: current, vault: vault, into: &outcome)
+        if case .success(let file)? = day {
+            writeDayFile(file, job: job, current: current, vault: vault, into: &outcome)
         }
         if job.record.cleanupOwed || !job.record.undecided.isEmpty {
             sweepOldKeyFiles(job, current: current, vault: vault, into: &outcome)
@@ -141,32 +147,45 @@ struct AutoBackupWriter: Sendable {
         return outcome
     }
 
-    private func writeDayFile(_ job: AutoBackupJob, current: [String], vault: FileID?,
-                              into outcome: inout AutoBackupOutcome) {
+    private struct DayFile {
+        let name: String
+        let data: Data
+        let digest: String
+    }
+
+    /// The day file's bytes: the vault keeping only its passphrase wraps, within the vault size limit.
+    private static func dayFile(_ job: AutoBackupJob) -> Result<DayFile, AutoBackupError> {
         var stripped = job.envelope
-        stripped.wraps = job.envelope.wraps.filter { Self.isKept($0, stripSalt: job.stripSalt) }
-        guard !stripped.wraps.isEmpty else {
-            outcome.failures.append(.needsPassphrase)
-            return
-        }
+        stripped.wraps = job.envelope.wraps.filter { isKept($0, stripSalt: job.stripSalt) }
+        guard !stripped.wraps.isEmpty else { return .failure(.needsPassphrase) }
         let data: Data
         let digest: String
         do {
             data = try stripped.encoded()
             digest = try job.envelope.digest
         } catch {
-            outcome.failures.append(.encode)
-            return
+            return .failure(.encode)
         }
         let name = BackupRotation.fileName(for: job.at)
-        switch place(data, named: name, job: job, current: current, vault: vault) {
+        do throws(VaultWriteError) {
+            try DurableFile.checkVaultSize(data, at: job.folder.appendingPathComponent(name, isDirectory: false))
+        } catch {
+            return .failure(backupError(error))
+        }
+        return .success(DayFile(name: name, data: data, digest: digest))
+    }
+
+    private func writeDayFile(_ file: DayFile, job: AutoBackupJob, current: [String], vault: FileID?,
+                              into outcome: inout AutoBackupOutcome) {
+        switch place(file.data, named: file.name, job: job, current: current, vault: vault) {
         case .failure(let error):
             outcome.failures.append(error)
         case .success(let written):
-            outcome.written = BackupResult(at: job.at, fileName: name, failure: nil, notDurable: written.notDurable)
+            outcome.written = BackupResult(at: job.at, fileName: file.name, failure: nil,
+                                           notDurable: written.notDurable)
             outcome.writtenFingerprints = current
-            outcome.vaultDigest = digest
-            prune(job, keep: name, current: current, vault: vault, into: &outcome)
+            outcome.vaultDigest = file.digest
+            prune(job, keep: file.name, current: current, vault: vault, into: &outcome)
         }
     }
 
@@ -215,8 +234,15 @@ struct AutoBackupWriter: Sendable {
             return .success(try DurableFile.writeBackupFile(data, named: name, in: folder, replacing: replacing,
                                                             syncDirectory: syncDirectory))
         } catch {
-            if case .io(_, _, let code) = error { return .failure(.write(errno: code)) }
-            return .failure(.write(errno: EIO))
+            return .failure(Self.backupError(error))
+        }
+    }
+
+    private static func backupError(_ error: VaultWriteError) -> AutoBackupError {
+        switch error {
+        case .io(_, _, let code): return .write(errno: code)
+        case .tooLarge(_, let size, let limit): return .tooLarge(size: size, limit: limit)
+        default: return .write(errno: EIO)
         }
     }
 

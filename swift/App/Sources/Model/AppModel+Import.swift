@@ -101,12 +101,16 @@ extension AppModel {
     /// Import free text (pasted input, or newline-joined QR payloads). Classifies
     /// each line via `InputDetect`, imports every item that parses, and records a
     /// per-line failure for anything that doesn't. Never aborts on a bad line.
+    /// While another import runs it changes nothing and returns false.
     @discardableResult
-    func importReporting(_ text: String) -> Bool {
+    func importReporting(_ text: String) async -> Bool {
+        guard !isImporting else { return false }
+        isImporting = true
+        defer { isImporting = false }
         let (accounts, errors, omitted) = InputDetect.parseTextReport(text)
         var problems = ImportProblems()
         problems.add(errors, omitted: omitted) { "Line \($0.line)" }
-        return finishImport(accounts: accounts, problems: problems) > 0
+        return (await finishImport(accounts: accounts, problems: problems) ?? 0) > 0
     }
 
     /// Ask for images or export files to import. Empty when the user cancels.
@@ -121,9 +125,12 @@ extension AppModel {
     /// at the end, and one bad file never aborts the batch. The first Tessera
     /// backup comes back in the result for a restore; any further ones are
     /// reported as not imported. After `stopImport()` the import ends before
-    /// its next file, adds nothing and leaves no report.
+    /// its next file, adds nothing and leaves no report. While another import
+    /// runs it changes nothing.
     func importFiles(_ urls: [URL]) async -> ImportResult {
-        guard !urls.isEmpty, importProgress == nil else { return ImportResult() }
+        guard !urls.isEmpty, !isImporting else { return ImportResult() }
+        isImporting = true
+        defer { isImporting = false }
         errorMessage = nil
         if blocksAccountChanges {
             errorMessage = UserMessage.unknownTypeBlocksChanges
@@ -159,7 +166,7 @@ extension AppModel {
             importReport = nil
             return ImportResult(backup: backup)
         }
-        let added = finishImport(accounts: scan.accounts, problems: problems)
+        guard let added = await finishImport(accounts: scan.accounts, problems: problems) else { return ImportResult() }
         return ImportResult(added: added, backup: backup, failed: errorMessage != nil)
     }
 
@@ -169,29 +176,45 @@ extension AppModel {
         importProgress?.isStopping = true
     }
 
-    /// Merge parsed accounts once, then publish the combined per-item report.
-    /// Returns the number of accounts added.
-    @discardableResult
-    private func finishImport(accounts: [Account], problems inputProblems: ImportProblems) -> Int {
+    /// Merge parsed accounts once and, after the commit settles, publish the
+    /// combined per-item report. A failed commit publishes only `errorMessage`.
+    /// Returns the number of accounts added, or nil when the vault locked
+    /// before the commit settled.
+    private func finishImport(accounts: [Account], problems inputProblems: ImportProblems) async -> Int? {
         errorMessage = nil
+        importReport = nil
         if blocksAccountChanges {
             errorMessage = UserMessage.unknownTypeBlocksChanges
             return 0
         }
-        let (added, duplicates, mergeFailures) = mergeReporting(accounts)
-        if errorMessage != nil { return 0 }   // a hard persist failure, already surfaced
+        let (candidates, duplicates, mergeFailures) = sortImported(accounts)
+        if !candidates.isEmpty {
+            let generation = lockGeneration
+            let outcome: CommitOutcome
+            do {
+                outcome = try await stage(VaultChange.appendingNew(candidates), onFailure: .reload).value
+            } catch {
+                errorMessage = UserMessage.text(for: error, context: .add)
+                return 0
+            }
+            guard generation == lockGeneration, !isLocked else { return nil }
+            if case .failed(let error) = outcome {
+                errorMessage = UserMessage.text(for: error, context: .add)
+                return 0
+            }
+        }
         var problems = inputProblems
         for f in mergeFailures { problems.add(f) }
-        let summary = ImportSummary(added: added, duplicates: duplicates, problems: problems)
+        let summary = ImportSummary(added: candidates.count, duplicates: duplicates, problems: problems)
         importReport = summary
-        if added > 0 && problems.isEmpty { present(.info(summary.line)) }
-        return added
+        if !candidates.isEmpty && problems.isEmpty { present(.info(summary.line)) }
+        return candidates.count
     }
 
-    /// Merge that tolerates a bad account: duplicates are counted, per-account
-    /// validation failures are collected (never a full secret), and the batch
-    /// persists once. A persist failure surfaces via `errorMessage`.
-    private func mergeReporting(_ parsed: [Account]) -> (added: Int, duplicates: Int, failures: [ImportItemFailure]) {
+    /// Sorts parsed accounts into new ones, stamped, and duplicates, and
+    /// collects per-account validation failures (never a full secret).
+    private func sortImported(_ parsed: [Account]) -> (candidates: [Account], duplicates: Int,
+                                                       failures: [ImportItemFailure]) {
         var seen = DuplicateKeys.live(in: vaultAccounts)
         var candidates: [Account] = []
         var duplicates = 0
@@ -209,11 +232,7 @@ extension AppModel {
             seen.insert(key)
             candidates.append(a)
         }
-        if !candidates.isEmpty {
-            do { try stage(VaultChange.appendingNew(candidates)) }
-            catch { errorMessage = UserMessage.text(for: error, context: .add); return (0, 0, failures) }
-        }
-        return (candidates.count, duplicates, failures)
+        return (candidates, duplicates, failures)
     }
 
     /// A user-facing reason from a thrown error, never exposing a secret.

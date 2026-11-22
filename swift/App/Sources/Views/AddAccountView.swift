@@ -55,7 +55,7 @@ struct AddAccountView: View {
 
     private var trimmed: String { input.trimmingCharacters(in: .whitespacesAndNewlines) }
     private var isSetupKey: Bool { kind == .setupKey }
-    private var importing: Bool { model.importProgress != nil }
+    private var importing: Bool { model.isImporting || model.importProgress != nil }
     private var addedCount: Int { importing ? 0 : model.importReport?.added ?? 0 }
 
     static func title(manual: Bool) -> String { manual ? "Add Account" : "Add Accounts" }
@@ -132,7 +132,7 @@ struct AddAccountView: View {
                 Task { defer { scanning = false }
                     do {
                         let payloads = try await QRCapture.scanScreen()
-                        finish(model.importReporting(payloads.joined(separator: "\n")))
+                        finish(await model.importReporting(payloads.joined(separator: "\n")))
                     } catch { model.errorMessage = UserMessage.text(for: error, context: .scan) } }
             } label: {
                 Label(scanning ? "Scanning…" : "Scan Screen", systemImage: "qrcode.viewfinder").font(Typo.label(12, .medium))
@@ -154,7 +154,7 @@ struct AddAccountView: View {
         } else if importStopped {
             StatusLine(UserMessage.importStopped)
         } else if let e = model.errorMessage {
-            ErrorLine(e)
+            ErrorLine(e).fixedSize(horizontal: false, vertical: true)
             if e == UserMessage.screenRecordingDenied {
                 Button("Open Privacy Settings") { openURL(UserMessage.screenRecordingSettingsURL) }
                     .buttonStyle(.plain).font(Typo.label(12, .medium)).foregroundStyle(Palette.accentInk)
@@ -170,7 +170,8 @@ struct AddAccountView: View {
             showManual = true
             issuerFocused = true
         } else {
-            finish(model.importReporting(input))
+            let text = input
+            Task { finish(await model.importReporting(text), reporting: text) }
         }
     }
 
@@ -180,9 +181,9 @@ struct AddAccountView: View {
 
     /// Dismiss on a clean success; stay so the per-item report stays visible when
     /// anything failed.
-    private func finish(_ added: Bool) {
+    private func finish(_ added: Bool, reporting text: String? = nil) {
         importStopped = false
-        reportInput = input
+        reportInput = text ?? input
         if added, model.importReport?.hasDetail == false { dismiss() }
     }
 

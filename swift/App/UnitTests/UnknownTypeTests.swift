@@ -154,7 +154,8 @@ final class UnknownTypeModelTests: XCTestCase {
         model.errorMessage = nil
 
         let link = "otpauth://totp/Example:me?secret=JBSWY3DPEHPK3PXP&issuer=Example"
-        XCTAssertFalse(model.importReporting(link))
+        let added = await model.importReporting(link)
+        XCTAssertFalse(added)
         XCTAssertEqual(model.errorMessage, UserMessage.unknownTypeBlocksChanges)
         model.errorMessage = nil
 

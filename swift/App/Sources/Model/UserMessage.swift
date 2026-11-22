@@ -20,6 +20,9 @@ enum UserMessage {
         if isScreenRecordingDenied(error) { return screenRecordingDenied }
         if let e = error as? AccountEntryError { return text(for: e) }
         if let e = error as? VaultError { return text(for: e, context: context) }
+        if case VaultWriteError.tooLarge(let target, _, _) = error, context == .export {
+            return backupExportTooLarge(target.lastPathComponent)
+        }
         if let e = error as? VaultWriteError { return text(for: e) }
         if let e = error as? VaultLockError { return text(for: e) }
         if let t = unknownTypeText(for: error) { return t }

@@ -70,7 +70,7 @@ enum BackupFile {
 enum BackupExport {
     static func write(_ accounts: [Account], password: String, argon2: Argon2idProvider, to url: URL) throws {
         let data = try Envelope.create(accounts: accounts, passphrase: password, argon2: argon2).encoded()
-        try DurableFile.writePrivate(data, to: url)
+        try DurableFile.writeVaultCopy(data, to: url)
     }
 }
 

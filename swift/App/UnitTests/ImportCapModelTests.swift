@@ -19,7 +19,8 @@ final class ImportCapModelTests: XCTestCase {
         let model = try await rig.openedModel()
         let before = try vaultState(rig, model)
 
-        XCTAssertFalse(model.importReporting(setupKeys(Account.maxPerInput + 1)))
+        let added = await model.importReporting(setupKeys(Account.maxPerInput + 1))
+        XCTAssertFalse(added)
         await model.settlePendingCommits()
 
         let after = try vaultState(rig, model)
@@ -59,7 +60,8 @@ final class ImportCapModelTests: XCTestCase {
         let model = try await makeModelRig().openedModel()
         let text = ([Self.link] + Array(repeating: "not a code", count: 150)).joined(separator: "\n")
 
-        XCTAssertTrue(model.importReporting(text))
+        let added = await model.importReporting(text)
+        XCTAssertTrue(added)
         await model.settlePendingCommits()
 
         let report = try XCTUnwrap(model.importReport)

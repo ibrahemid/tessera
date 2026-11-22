@@ -39,7 +39,7 @@ struct VaultWriter: VaultTransaction {
         let writer = self
         return try await queue.run {
             let target = DurableFile.resolvedTarget(writer.location.fileURL)
-            let bytes = try Self.encode(commit.envelope)
+            let bytes = try Self.encode(commit.envelope, for: target)
             if writer.location.hasDirectoryAccess {
                 let lock = try Self.lock(target)
                 defer { lock.release() }
@@ -118,10 +118,10 @@ struct VaultWriter: VaultTransaction {
         let target = DurableFile.resolvedTarget(location.fileURL)
         let lock = try Self.lock(target)
         defer { lock.release() }
-        DurableFile.sweepStaleTemps(in: target.deletingLastPathComponent())
         let current = try Self.snapshot(at: target)
         let commit = try transform(try Self.open(current, dek: heldDEK, at: target))
-        let bytes = try Self.encode(commit.envelope)
+        let bytes = try Self.encode(commit.envelope, for: target)
+        DurableFile.sweepStaleTemps(in: target.deletingLastPathComponent())
         if commit.backupPolicy == .copyCurrent {
             try DurableFile.replace(current.bytes, at: VaultSidecar.backupURL(for: target),
                                     hasDirectoryAccess: true, fileProtection: protectsFiles)
@@ -138,7 +138,7 @@ struct VaultWriter: VaultTransaction {
         var current = try Self.snapshot(at: target)
         for _ in 0..<Self.maxTransformRuns {
             let commit = try transform(try Self.open(current, dek: heldDEK, at: target))
-            let bytes = try Self.encode(commit.envelope)
+            let bytes = try Self.encode(commit.envelope, for: target)
             try beforeReplace?()
             let fresh = try DurableFile.read(target)
             if fresh == current.bytes {
@@ -230,12 +230,15 @@ struct VaultWriter: VaultTransaction {
         }
     }
 
-    private static func encode(_ envelope: Envelope) throws -> Data {
+    private static func encode(_ envelope: Envelope, for target: URL) throws -> Data {
+        let bytes: Data
         do {
-            return try envelope.encoded()
+            bytes = try envelope.encoded()
         } catch EnvelopeError.noWraps {
             throw VaultWriteError.noWraps
         }
+        try DurableFile.checkVaultSize(bytes, at: target)
+        return bytes
     }
 
     private static func lock(_ target: URL) throws(VaultWriteError) -> VaultFileLock {

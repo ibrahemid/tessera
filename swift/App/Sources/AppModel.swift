@@ -53,6 +53,8 @@ final class AppModel: ObservableObject {
     @Published var vaultExists: Bool
     @Published var importReport: ImportSummary?   // per-item result of the last bulk import
     @Published var importProgress: ImportProgress?
+    /// An import is running, from its parse until its commit settles.
+    @Published var isImporting = false
     @Published var pendingLink: LinkPrefill?
     @Published var requireBiometrics: Bool
     /// Whether the vault carries an argon2id passphrase wrap other than the app

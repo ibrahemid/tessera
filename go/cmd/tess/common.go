@@ -471,13 +471,24 @@ func (s *session) mutateHeld(fn func(*session) error) error {
 // save assigns handles to any new accounts, then re-seals the (possibly mutated)
 // account list and persists the vault. The caller must hold the vault lock.
 func (s *session) save() error {
+	if err := s.seal(); err != nil {
+		return err
+	}
+	return s.write()
+}
+
+// seal assigns handles to any new accounts and re-seals the account list into
+// the envelope without writing it.
+func (s *session) seal() error {
 	account.AssignHandles(s.accounts)
 	if err := account.CheckHandleUniqueness(s.accounts); err != nil {
 		return err
 	}
-	if err := s.env.UpdateAccountsWithDEK(s.dek, s.accounts); err != nil {
-		return err
-	}
+	return s.env.UpdateAccountsWithDEK(s.dek, s.accounts)
+}
+
+// write persists the sealed envelope. The caller must hold the vault lock.
+func (s *session) write() error {
 	_, err := saveVault(warnOut, s.notifier(), s.path, s.env, writeInfo{Kind: writeEdit, DEK: s.dek})
 	return err
 }

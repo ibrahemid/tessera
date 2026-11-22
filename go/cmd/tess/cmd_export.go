@@ -320,12 +320,12 @@ func exportEncrypted(cmd *cobra.Command, dst string, force bool) error {
 	if err != nil {
 		return err
 	}
-	data, err := env.Marshal()
-	if err != nil {
-		return fmt.Errorf("encode the vault copy: %w", err)
-	}
-	if err := store.WriteSecretFile(dst, data, force); err != nil {
-		if errors.Is(err, fs.ErrExist) {
+	if err := store.WriteVaultCopy(dst, env, force); err != nil {
+		var tooLarge *store.WriteTooLargeError
+		switch {
+		case errors.As(err, &tooLarge):
+			return err
+		case errors.Is(err, fs.ErrExist):
 			return &exportExistsError{path: dst}
 		}
 		return fmt.Errorf("write %q: %w", dst, err)

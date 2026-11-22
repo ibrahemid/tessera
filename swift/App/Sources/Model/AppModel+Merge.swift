@@ -79,13 +79,34 @@ extension AppModel {
         }
         let sourceTransaction = dependencies.makeTransaction(VaultLocation(fileURL: source.url, access: .fileOnly))
         let localTransaction = makeVaultTransaction()
-        let incoming: [Account]
+        let there: (snapshot: VaultSnapshot, accounts: [Account])
         do {
-            incoming = try await Self.openedAccounts(sourceTransaction, dek: source.dek)
+            there = try await Self.opened(sourceTransaction, dek: source.dek)
         } catch {
             return .failed(Self.sourceFailureText(error, url: source.url), partial: report)
         }
+        let incoming = there.accounts
         guard !isLocked, lockSignal.isCurrent(generation) else { return .failed(Self.mergeClosedText, partial: report) }
+
+        if direction.writesThere {
+            var local: [Account]
+            do {
+                local = try await Self.openedAccounts(localTransaction, dek: dek)
+            } catch {
+                return .failed(localFailureText(error, generation: generation), partial: report)
+            }
+            Handles.assign(&local)
+            let envelope = there.snapshot.envelope, sourceDEK = source.dek, url = source.url, pushed = local
+            let checked = await Task.detached(priority: .userInitiated) {
+                Result { try Self.checkMergedSize(envelope, accounts: incoming, dek: sourceDEK, pushing: pushed, at: url) }
+            }.value
+            if case .failure(let error) = checked {
+                return .failed(Self.sourceFailureText(error, url: source.url), partial: report)
+            }
+            guard !isLocked, lockSignal.isCurrent(generation) else {
+                return .failed(Self.mergeClosedText, partial: report)
+            }
+        }
 
         var localBefore: [Account]
         if direction.writesHere {
@@ -175,12 +196,26 @@ extension AppModel {
     }
 
     private static func openedAccounts(_ transaction: any VaultTransaction, dek: Data) async throws -> [Account] {
+        try await opened(transaction, dek: dek).accounts
+    }
+
+    private static func opened(_ transaction: any VaultTransaction,
+                               dek: Data) async throws -> (snapshot: VaultSnapshot, accounts: [Account]) {
         let snapshot = try await transaction.read()
         do {
-            return try snapshot.envelope.open(dek: dek)
+            return (snapshot, try snapshot.envelope.open(dek: dek))
         } catch VaultError.wrongPassphrase {
             throw VaultWriteError.keyChanged
         }
+    }
+
+    /// Refuses a merge before either file is written when the other file,
+    /// holding `accounts`, would be over the size limit with `pushed` merged in.
+    nonisolated private static func checkMergedSize(_ envelope: Envelope, accounts: [Account], dek: Data,
+                                                    pushing pushed: [Account], at url: URL) throws {
+        let merged = try MergeStep.apply(destination: accounts, incoming: pushed)
+        guard merged.counts.changed else { return }
+        try DurableFile.checkVaultSize(try envelope.reseal(accounts: merged.accounts, dek: dek).encoded(), at: url)
     }
 
     private func localFailureText(_ error: any Error, generation: UInt64) -> String {

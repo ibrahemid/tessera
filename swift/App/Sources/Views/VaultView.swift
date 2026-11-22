@@ -1059,7 +1059,7 @@ struct VaultView: View {
             defer { scanning = false }
             do {
                 let payloads = try await QRCapture.scanScreen()
-                _ = model.importReporting(payloads.joined(separator: "\n"))
+                _ = await model.importReporting(payloads.joined(separator: "\n"))
                 surfaceImportResult()
             } catch {
                 if let text = UserMessage.textUnlessCancelled(for: error, context: .scan) {

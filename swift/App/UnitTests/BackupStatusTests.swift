@@ -39,7 +39,8 @@ final class BackupStatusTests: XCTestCase {
 
     func testEveryErrorHasItsOwnText() {
         let errors: [AutoBackupError] = [.folderUnavailable, .needsPassphrase, .write(errno: ENOSPC),
-                                         .write(errno: EACCES), .prune(failed: []), .prune(failed: ["a"]),
+                                         .write(errno: EACCES), .tooLarge(size: 2, limit: 1),
+                                         .prune(failed: []), .prune(failed: ["a"]),
                                          .prune(failed: ["a", "b", "c"])]
         let texts = errors.map { UserMessage.text(for: $0) }
         XCTAssertEqual(Set(texts).count, errors.count)

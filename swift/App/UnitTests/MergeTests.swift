@@ -446,4 +446,81 @@ final class MergeModelTests: XCTestCase {
         let refused = await refusal(setup, setup.sourceURL)
         XCTAssertEqual(refused, closedText)
     }
+
+    private func tooLargeText(_ name: String) -> String {
+        "This change would make \(name) larger than Tessera can open, so nothing was changed. "
+            + "Import fewer accounts, or empty the Trash."
+    }
+
+    /// The encoded sizes of this vault and the other file after a merge of both ways.
+    private func mergedSizes(_ setup: Setup) throws -> (here: Int, there: Int) {
+        var local = try setup.rig.fileEnvelope().open(dek: setup.dek)
+        Handles.assign(&local)
+        let incoming = try setup.sourceAccounts()
+        let here = try MergeStep.apply(destination: local, incoming: incoming).accounts
+        let there = try MergeStep.apply(destination: incoming, incoming: local).accounts
+        let sourceEnvelope = try Envelope.decode(Data(contentsOf: setup.sourceURL))
+        return (try setup.rig.fileEnvelope().reseal(accounts: here, dek: setup.dek).encoded().count,
+                try sourceEnvelope.reseal(accounts: there, dek: setup.dek).encoded().count)
+    }
+
+    func testAMergeThatWouldMakeTheOtherFileTooLargeWritesNeitherFile() async throws {
+        for direction in [MergeDirection.both, .intoOtherFile] {
+            let setup = try await makeSetup(local: [github])
+            var envelope = try setup.rig.fileEnvelope().reseal(accounts: [dropbox], dek: setup.dek)
+            for i in 1...3 {
+                envelope.wraps.append(try VaultWrap.secureEnclave(keyID: Data(repeating: UInt8(i), count: 16),
+                                                                  nonce: Data(repeating: 2, count: XChaCha.nonceSize),
+                                                                  ct: Data(repeating: 3, count: 48)))
+            }
+            try setup.rig.writeBytes(try envelope.encoded(), to: setup.sourceURL)
+            let source = try await opened(setup)
+            let sizes = try mergedSizes(setup)
+            XCTAssertLessThan(sizes.here, sizes.there - 1)
+            let localBefore = try setup.rig.fileBytes()
+            let backupBefore = try? Data(contentsOf: setup.rig.backupURL)
+            let sourceBefore = try Data(contentsOf: setup.sourceURL)
+            lowerVaultSizeLimit(to: sizes.there - 1)
+
+            let result = await setup.model.mergeVault(with: source, direction: direction)
+
+            XCTAssertEqual(result, .failed(tooLargeText("other-vault.json"), partial: MergeReport()), "\(direction)")
+            XCTAssertEqual(setup.log.sides, [], "\(direction)")
+            XCTAssertEqual(try setup.rig.fileBytes(), localBefore, "\(direction)")
+            XCTAssertEqual(try? Data(contentsOf: setup.rig.backupURL), backupBefore, "\(direction)")
+            XCTAssertEqual(try Data(contentsOf: setup.sourceURL), sourceBefore, "\(direction)")
+            XCTAssertEqual(VaultFixture.ids(setup.model.accounts), ["local-1"], "\(direction)")
+        }
+    }
+
+    func testAMergeThatWouldMakeThisVaultTooLargeWritesNeitherFile() async throws {
+        let setup = try await makeSetup(local: [github])
+        let sourceBefore = try setup.writeSource([dropbox])
+        let source = try await opened(setup)
+        let localBefore = try setup.rig.fileBytes()
+        let backupBefore = try? Data(contentsOf: setup.rig.backupURL)
+        lowerVaultSizeLimit(to: try mergedSizes(setup).here - 1)
+
+        let result = await setup.model.mergeVault(with: source, direction: .intoThisVault)
+
+        XCTAssertEqual(result, .failed(tooLargeText("vault.json"), partial: MergeReport()))
+        XCTAssertEqual(setup.log.sides, [])
+        XCTAssertEqual(try setup.rig.fileBytes(), localBefore)
+        XCTAssertEqual(try? Data(contentsOf: setup.rig.backupURL), backupBefore)
+        XCTAssertEqual(try Data(contentsOf: setup.sourceURL), sourceBefore)
+        XCTAssertEqual(VaultFixture.ids(setup.model.accounts), ["local-1"])
+    }
+
+    func testAMergeThatEndsAtTheLimitWritesBothFiles() async throws {
+        let setup = try await makeSetup(local: [github])
+        try setup.writeSource([dropbox])
+        let source = try await opened(setup)
+        let sizes = try mergedSizes(setup)
+        lowerVaultSizeLimit(to: max(sizes.here, sizes.there))
+
+        let result = await setup.model.mergeVault(with: source, direction: .both)
+
+        XCTAssertEqual(result, .merged(MergeReport(here: MergeSideReport(added: 1), there: MergeSideReport(added: 1))))
+        XCTAssertEqual(setup.log.sides, ["local", "source"])
+    }
 }

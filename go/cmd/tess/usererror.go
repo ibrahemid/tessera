@@ -120,7 +120,10 @@ func userMessage(err error) string {
 	var restorable *restorableError
 	var withBak *store.BackupAvailableError
 	var source *passphraseSourceError
+	var tooLarge *store.WriteTooLargeError
 	switch {
+	case errors.As(err, &tooLarge):
+		return fmt.Sprintf("%s would be %d bytes, larger than the %d bytes Tessera can open; nothing was changed. Import fewer accounts, or empty the Trash with `tess trash empty`.", tooLarge.Path, tooLarge.Size, tooLarge.Limit)
 	case errors.As(err, &restorable):
 		lead := "The vault as it was before the last write"
 		if errors.Is(restorable.err, vault.ErrWrongPassphrase) {

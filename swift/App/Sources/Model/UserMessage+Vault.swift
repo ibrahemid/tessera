@@ -98,7 +98,15 @@ extension UserMessage {
             return text(for: lockError)
         case .io(_, let url, let code):
             return "Couldn’t access \(url.lastPathComponent): \(reason(code))."
+        case .tooLarge(let url, _, _):
+            return "This change would make \(url.lastPathComponent) larger than Tessera can open, so nothing was "
+                + "changed. Import fewer accounts, or empty the Trash."
         }
+    }
+
+    /// An encrypted backup export over the vault size limit; the export holds the Trash too.
+    static func backupExportTooLarge(_ fileName: String) -> String {
+        "Couldn’t save \(fileName): it would be larger than Tessera can open. Empty the Trash, then export again."
     }
 
     static func text(for e: VaultEditError) -> String {

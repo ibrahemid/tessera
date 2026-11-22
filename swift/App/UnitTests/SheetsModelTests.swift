@@ -292,6 +292,26 @@ final class SheetsBackupRestoreTests: XCTestCase {
         XCTAssertEqual(Set(exported.map(\.issuer)), ["GitHub", "Old"])
         XCTAssertEqual(exported.first { $0.issuer == "Old" }?.deletedAt, trashed.deletedAt)
     }
+
+    func testAnExportOverTheVaultSizeLimitSavesNoFileAndSaysSo() async throws {
+        let rig = try makeModelRig()
+        let model = try await rig.openedModel()
+        let added = [account("GitHub"), account("Old", trashedAt: 1_800_000_000)]
+        XCTAssertTrue(model.mutate { $0.append(contentsOf: added) })
+        await model.settlePendingCommits()
+        let dir = try makeScratchDirectory()
+        let url = dir.appendingPathComponent("tessera-backup.json")
+        lowerVaultSizeLimit(to: 1)
+
+        let outcome = await model.exportBackup(to: url, password: Self.password)
+
+        XCTAssertEqual(outcome, .failed("Couldn’t save tessera-backup.json: it would be larger than Tessera can open. "
+            + "Empty the Trash, then export again."))
+        XCTAssertEqual(folderNames(dir), [])
+        XCTAssertEqual(UserMessage.text(for: VaultWriteError.tooLarge(url, size: 2, limit: 1), context: .save),
+                       "This change would make tessera-backup.json larger than Tessera can open, so nothing was "
+                        + "changed. Import fewer accounts, or empty the Trash.")
+    }
 }
 
 final class SheetsSettingsTabHeightTests: XCTestCase {

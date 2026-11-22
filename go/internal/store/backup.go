@@ -333,12 +333,15 @@ func runBackup(req BackupRequest, write bool) (*BackupResult, error) {
 		gone:      map[string]bool{},
 		res:       &BackupResult{Digest: digest, UndecidedFiles: -1},
 	}
+	var day []byte
 	if write {
-		removeStaleBackupTemps(req.Dir, time.Now())
+		if day = p.dayFileData(); day != nil {
+			removeStaleBackupTemps(req.Dir, time.Now())
+		}
 	}
 	entries, listErr := os.ReadDir(req.Dir)
 	names := backupNames(entries)
-	if write && p.writeDayFile(entries, listErr) {
+	if day != nil && p.writeDayFile(day, entries, listErr) {
 		if listErr != nil {
 			p.errs = append(p.errs, fmt.Errorf("store: could not read %s to delete older backups: %w", req.Dir, listErr))
 		} else {
@@ -367,10 +370,13 @@ func (p *backupPass) read(name string) backupRead {
 	return r
 }
 
-func (p *backupPass) writeDayFile(entries []os.DirEntry, listErr error) bool {
+// dayFileData encodes the day file: the vault keeping only its passphrase
+// wraps. It records why there is none and returns nil when there is nothing to
+// write or the file would be over the size limit.
+func (p *backupPass) dayFileData() []byte {
 	if !HasPassphraseWrap(p.req.Env) {
 		p.errs = append(p.errs, ErrBackupNeedsPassphrase)
-		return false
+		return nil
 	}
 	stripped := *p.req.Env
 	stripped.Wraps = p.req.Env.Wraps[:0:0]
@@ -379,13 +385,21 @@ func (p *backupPass) writeDayFile(entries []os.DirEntry, listErr error) bool {
 			stripped.Wraps = append(stripped.Wraps, w)
 		}
 	}
-	name := BackupName(p.req.At)
-	path := filepath.Join(p.req.Dir, name)
+	path := filepath.Join(p.req.Dir, BackupName(p.req.At))
 	data, err := stripped.Marshal()
+	if err == nil {
+		err = checkSize(path, data)
+	}
 	if err != nil {
 		p.errs = append(p.errs, &BackupWriteError{Path: path, Err: err})
-		return false
+		return nil
 	}
+	return data
+}
+
+func (p *backupPass) writeDayFile(data []byte, entries []os.DirEntry, listErr error) bool {
+	name := BackupName(p.req.At)
+	path := filepath.Join(p.req.Dir, name)
 	for attempt := 0; ; attempt++ {
 		if attempt > 0 {
 			delete(p.reads, name)
@@ -412,7 +426,7 @@ func (p *backupPass) writeDayFile(entries []os.DirEntry, listErr error) bool {
 			return false
 		}
 		p.res.Path = path
-		p.res.Written = stripped.PassphraseWrapFingerprints()
+		p.res.Written = p.req.Env.PassphraseWrapFingerprints()
 		return true
 	}
 }
@@ -566,15 +580,9 @@ func (p *backupPass) count(names []string) {
 }
 
 func decodeBackup(r io.Reader, path string, info os.FileInfo) (*vault.Envelope, error) {
-	if info.Size() > MaxVaultSize {
-		return nil, &TooLargeError{Path: path, Limit: MaxVaultSize}
-	}
-	data, err := io.ReadAll(io.LimitReader(r, MaxVaultSize+1))
+	data, err := readCapped(r, path, info)
 	if err != nil {
 		return nil, err
-	}
-	if int64(len(data)) > MaxVaultSize {
-		return nil, &TooLargeError{Path: path, Limit: MaxVaultSize}
 	}
 	return vault.Unmarshal(data)
 }
