@@ -45,7 +45,7 @@ enum Palette {
     static let textSecondary = Color.themed(light: 0x636671, dark: 0x9DA1AD, lightHC: 0x4E525C, darkHC: 0x9DA1AD)
     static let textFaint     = Color.themed(light: 0x858994, dark: 0x737785, lightHC: 0x4E525C, darkHC: 0x9DA1AD)
 
-    // Antique gold accent — the tessera.
+    // Antique gold accent: the tessera.
     static let accent     = Color.themed(light: 0xA9791F, dark: 0xE3B23C)
     static let accentInk  = Color.themed(light: 0x7B5818, dark: 0xE3B23C)
     static let accentFill = Color.themed(light: 0x8E6516, dark: 0xE3B23C)

@@ -16,7 +16,7 @@ import (
 
 // migrationExporter writes Google Authenticator transfer QR codes
 // (otpauth-migration://offline?data=...). The payload is the same MigrationPayload
-// protobuf the migration package decodes, encoded here with protowire — no
+// protobuf the migration package decodes, encoded here with protowire: no
 // protoc, no codegen. batchID draws the id every batch of one export shares.
 type migrationExporter struct {
 	batchID func() (int32, error)

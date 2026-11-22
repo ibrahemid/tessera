@@ -143,7 +143,7 @@ struct UnlockView: View {
 }
 
 /// Unlock for a vault whose key isn't on this Mac but that carries a passphrase
-/// wrap — typically one created with the tess CLI.
+/// wrap, typically one created with the tess CLI.
 struct PassphraseUnlockView: View {
     enum Action: Equatable, Identifiable {
         case retryTouchID, reset
@@ -301,7 +301,7 @@ struct RecoveryView: View {
 }
 
 /// The external vault (a file shared with the tess CLI) is configured but can't
-/// be read this launch. Never offers to delete it — only to relocate or detach.
+/// be read this launch. Never offers to delete it; only to relocate or detach.
 struct VaultUnreachableView: View {
     @EnvironmentObject var model: AppModel
     var body: some View {

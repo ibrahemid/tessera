@@ -12,7 +12,7 @@ struct QRExportView: View {
     @State private var copied: Field?
     @State private var hasCopied = false
     // The account is fixed for the sheet's lifetime, but body re-evaluates every
-    // second with the ticking model — render the QR once, not per tick.
+    // second with the ticking model: render the QR once, not per tick.
     @State private var qrImage: NSImage?
     @State private var saveError: String?
     @State private var copyError: String?
@@ -60,7 +60,7 @@ struct QRExportView: View {
 
     @ViewBuilder private var secrets: some View {
         // Export copies the SECRET / setup link (for migration), not the
-        // rotating code — copying the code here would be useless.
+        // rotating code: copying the code here would be useless.
         if let key = model.secretBase32(for: account) {
             copyButton("Copy Setup Key", field: .secret, value: key)
         } else {

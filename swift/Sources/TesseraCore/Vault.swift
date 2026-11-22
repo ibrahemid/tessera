@@ -490,7 +490,7 @@ public struct Envelope: Sendable {
         return (env, dek)
     }
 
-    /// Whether the envelope carries an argon2id passphrase wrap — the wrap the
+    /// Whether the envelope carries an argon2id passphrase wrap: the wrap the
     /// tess CLI opens, and the app's fallback when a Secure Enclave key is gone.
     public var hasPassphraseWrap: Bool { wraps.contains { Self.bytesEqual($0.type, Self.passphraseType) } }
 

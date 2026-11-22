@@ -4,7 +4,7 @@ import Foundation
 // and checks the Swift core against the shared /spec vectors. Argument 1 is the
 // path to the repo's /spec directory. Optional argument 2 is the path to
 // go/internal/importers/testdata, which adds the shared importer fixture table
-// — the only importer coverage available without full Xcode.
+// (the only importer coverage available without full Xcode).
 
 var failures = 0
 func check(_ cond: Bool, _ msg: String) {

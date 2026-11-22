@@ -103,7 +103,7 @@ func parseJSONObjectExport(trimmed []byte, limit int) ([]account.Account, string
 		return recognized("Aegis", accts, err)
 	}
 	// Encrypted 2FAS backups carry BOTH an empty "services" array and the
-	// ciphertext in "servicesEncrypted" — check the ciphertext first.
+	// ciphertext in "servicesEncrypted": check the ciphertext first.
 	if raw, has := probe["servicesEncrypted"]; has {
 		var enc string
 		if json.Unmarshal(raw, &enc) == nil && enc != "" {

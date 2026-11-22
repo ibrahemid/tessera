@@ -265,7 +265,7 @@ extension AppModel {
     /// Apply the edit sheet's fields (issuer, account label, handle, folder) in a
     /// single persist. Returns nil on success or a factual reason to show inline.
     /// The handle keeps the same charset + vault-uniqueness rules as auto-assign;
-    /// crypto parameters (type, algorithm, digits, period) are never editable —
+    /// crypto parameters (type, algorithm, digits, period) are never editable:
     /// changing them would silently break the codes.
     func applyEdit(_ account: Account, issuer: String, accountLabel: String,
                    handle rawHandle: String, folder rawFolder: String) -> String? {

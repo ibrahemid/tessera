@@ -109,7 +109,7 @@ final class InputDetectTests: XCTestCase {
 
     /// A pretty-printed (multiline) app export is one JSON blob, not per-line
     /// input: the leading '{' / '[' short-circuits whole-text JSON parsing.
-    /// Mirrors Go detect.ParseText — 1 account, 0 errors, not N "Not recognized".
+    /// Mirrors Go detect.ParseText: 1 account, 0 errors, not N "Not recognized".
     func testParseTextMultilineJSONExport() {
         let pretty = """
         {

@@ -80,8 +80,8 @@ func parseFreeOTPPlus(data []byte, limit int) ([]account.Account, error) {
 
 var errSecretByteRange = errors.New("secret byte out of range")
 
-// javaSignedBytes converts Gson's byte[] rendering — a JSON array of Java
-// signed bytes, -128..127 — into raw key bytes.
+// javaSignedBytes converts Gson's byte[] rendering (a JSON array of Java
+// signed bytes, -128..127) into raw key bytes.
 func javaSignedBytes(sd *streamDecoder, vals *[]int) ([]byte, error) {
 	var out []byte
 	err := streamEach(sd, vals, func(v *int) error {

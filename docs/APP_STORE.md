@@ -209,7 +209,7 @@ cd .. && /tmp/tessera-dd/Build/Products/Debug/Tessera.app/Contents/MacOS/Tessera
   --marketing docs/appstore-assets/1.0.3 --captures docs/appstore-assets/captures
 ```
 
-Re-record a terminal frame (a throwaway vault, never a real one — these frames
+Re-record a terminal frame (a throwaway vault, never a real one; these frames
 show live codes):
 
 ```sh

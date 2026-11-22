@@ -273,7 +273,7 @@ func Format(a account.Account) (string, error) {
 // requires: a space is %20, never '+'. url.Values.Encode writes the legacy form
 // form '+' for a space, which a parser built on URLComponents (the Swift core)
 // reads as a literal plus. Every other byte is already percent-escaped by
-// Encode — a literal '+' in a value comes out as %2B — so '+' in its output can
+// Encode (a literal '+' in a value comes out as %2B), so '+' in its output can
 // only be a space.
 func encodeQuery(v url.Values) string {
 	return strings.ReplaceAll(v.Encode(), "+", "%20")

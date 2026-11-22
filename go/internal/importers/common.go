@@ -52,8 +52,8 @@ func buildAccountRaw(typ, issuer, acct string, secret []byte, algo string, digit
 	}, nil
 }
 
-// parseOTPValue reads one opaque OTP field — the shape used by every password
-// manager that stores a single string per item — under the shared rule in
+// parseOTPValue reads one opaque OTP field (the shape used by every password
+// manager that stores a single string per item) under the shared rule in
 // /spec/otpauth.md. ok is false when the field is empty, which means the item
 // carries no second factor and is skipped silently rather than failing.
 func parseOTPValue(v, issuerFallback, accountFallback string) (account.Account, bool, error) {

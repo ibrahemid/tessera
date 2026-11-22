@@ -208,7 +208,7 @@ struct VaultView: View {
 
     private var dataObservers: some View {
         layoutObservers
-            // A list vanishes when its last account leaves it — don't strand the user
+            // A list vanishes when its last account leaves it; don't strand the user
             // on a dead selection.
             .onChange(of: folders) { (_: [String], f: [String]) in leaveScopeIfGone(folders: f) }
             .onChange(of: model.allTags) { (_: [String], t: [String]) in leaveScopeIfGone(tags: t) }
@@ -527,7 +527,7 @@ struct VaultView: View {
         }
     }
 
-    /// In-content search field — fixed position (never reflows like a toolbar
+    /// In-content search field: fixed position (never reflows like a toolbar
     /// item), focused on launch. Arrows move the selection, Return acts on it.
     private var searchHeader: some View {
         HStack(spacing: 8) {

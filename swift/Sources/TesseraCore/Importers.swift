@@ -96,7 +96,7 @@ public enum Importers {
     /// the real reason instead of a generic parse failure. The first bad item
     /// fails the whole export, as in the Go importers.
     ///
-    /// The container is classified from the raw bytes — an encrypted Stratum
+    /// The container is classified from the raw bytes: an encrypted Stratum
     /// backup and a `.1pux` archive are not valid UTF-8, so a text-first path
     /// would never reach their messages.
     public static func parse(_ data: Data) throws -> (accounts: [Account], source: String)? {
@@ -198,7 +198,7 @@ public enum Importers {
             return recognized("Aegis") { try parseAegis(doc, limit: limit) }
         }
         // Encrypted 2FAS backups carry BOTH an empty "services" array and the
-        // ciphertext in "servicesEncrypted" — check the ciphertext first.
+        // ciphertext in "servicesEncrypted": check the ciphertext first.
         if let enc = raw("servicesEncrypted"), doc.kind(enc) == .string, !doc.unquotedBytes(enc).isEmpty {
             return .failure(source: "2FAS", .encrypted(.twoFAS, "2FAS export is encrypted; in 2FAS turn off the backup password (or decrypt) and export again"))
         }

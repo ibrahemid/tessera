@@ -176,7 +176,7 @@ func ParseLimit(uri string, limit int) ([]account.Account, error) {
 
 // rawQueryValue reads one query parameter without form-decoding it. url.Query
 // applies application/x-www-form-urlencoded rules, which turn a literal '+'
-// into a space — and '+' is a base64 alphabet character, so a Google export
+// into a space, and '+' is a base64 alphabet character, so a Google export
 // containing one would decode to different bytes than it does in the Swift core
 // (URLComponents preserves '+'). Percent escapes are still decoded.
 func rawQueryValue(rawQuery, name string) (string, bool) {

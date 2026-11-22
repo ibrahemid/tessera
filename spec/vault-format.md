@@ -4,7 +4,7 @@ Source of truth for the encrypted vault. Both the Go core and the Swift core MUS
 
 ## Load-bearing decision: envelope encryption
 
-A random 256-bit **Data Encryption Key (DEK)** encrypts the account payload. The DEK is wrapped independently by each unlock method; every wrap is stored in the envelope. This lets one vault carry a Secure-Enclave (Mac app) wrap and a passphrase wrap side by side — the CLI opens the passphrase wrap, the app opens either — and lets CloudKit round-trip without breaking the single shared format. Adding an unlock method wraps the current DEK and leaves the payload alone. Changing a passphrase rotates the DEK (see *DEK rotation*).
+A random 256-bit **Data Encryption Key (DEK)** encrypts the account payload. The DEK is wrapped independently by each unlock method; every wrap is stored in the envelope. This lets one vault carry a Secure-Enclave (Mac app) wrap and a passphrase wrap side by side (the CLI opens the passphrase wrap, the app opens either) and lets CloudKit round-trip without breaking the single shared format. Adding an unlock method wraps the current DEK and leaves the payload alone. Changing a passphrase rotates the DEK (see *DEK rotation*).
 
 ## File
 
@@ -196,7 +196,7 @@ Deterministic; both cores MUST produce identical handles for identical input.
 
 For each account needing a handle:
 
-1. **Base source string.** Normalize the `issuer`: lowercase, keep only `[a-z0-9 ]` (drop everything else), collapse runs of whitespace to a single space, trim. If the result is empty, normalize the local part of `account` (the bytes before the first `@` byte) the same way. If that is also empty, the base is the literal `acct` used **verbatim** (skip step 2 — do NOT re-derive it to first-two-chars; the base is `acct`, not `ac`), and proceed to step 3.
+1. **Base source string.** Normalize the `issuer`: lowercase, keep only `[a-z0-9 ]` (drop everything else), collapse runs of whitespace to a single space, trim. If the result is empty, normalize the local part of `account` (the bytes before the first `@` byte) the same way. If that is also empty, the base is the literal `acct` used **verbatim** (skip step 2; do NOT re-derive it to first-two-chars; the base is `acct`, not `ac`), and proceed to step 3.
 2. **Base.** Split the base source on spaces into words. A single word yields its first two characters (or its one character, if the word is a single char). Two or more words yield the first character of each of the first two words. If the resulting base begins with a digit, prefix it with `x`.
 3. **Uniqueness.** If the bare base is not already taken by any existing handle in the vault, assign it. Otherwise assign `base` + `N`, where `N` is the smallest integer ≥ 2 such that `base`+`N` is not taken by ANY existing handle (including original and user-edited ones). Each newly assigned handle immediately counts as taken for the accounts assigned after it. Existing handles are NEVER renumbered when accounts are added or removed.
 

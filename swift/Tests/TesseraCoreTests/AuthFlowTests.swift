@@ -17,7 +17,7 @@ final class AuthFlowTests: XCTestCase {
         let acct = Account(id: "1", type: .totp, issuer: "GitHub", account: "me",
                            secret: Data("12345678901234567890".utf8), algorithm: "SHA1",
                            digits: 6, period: 30)
-        // Edit using only the DEK (no passphrase) — the daily/Touch ID path.
+        // Edit using only the DEK (no passphrase): the daily/Touch ID path.
         let updated = try env.reseal(accounts: [acct], dek: dek)
 
         // Reopen with the DEK directly.

@@ -31,8 +31,8 @@ extension Importers {
                        secret: secret, algorithm: algorithm, digits: d, period: p, counter: counter)
     }
 
-    /// Reads one opaque OTP field — the shape used by every password manager
-    /// that stores a single string per item — under the shared rule in
+    /// Reads one opaque OTP field (the shape used by every password manager
+    /// that stores a single string per item) under the shared rule in
     /// `/spec/otpauth.md`. Returns `nil` when the field is empty, which means
     /// the item carries no second factor and is skipped silently rather than
     /// failing.

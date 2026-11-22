@@ -29,10 +29,10 @@ extension AppModel {
 
     /// Point Tessera at an existing vault file (typically one created by the tess
     /// CLI), store a security-scoped bookmark, and open it through the normal
-    /// unlock flow. Never copies the file — it opens in place so the CLI keeps
+    /// unlock flow. Never copies the file: it opens in place so the CLI keeps
     /// working on the same path.
     /// - Parameter guardSwitch: when true (the Settings switch), a valid pick is
-    ///   confirmed in a dialog before the app repoints at it — the guard against
+    ///   confirmed in a dialog before the app repoints at it: the guard against
     ///   mistaking a backup for the live vault. Onboarding and relocate pass false.
     @discardableResult
     func openExistingVault(guardSwitch: Bool = false) -> String? {

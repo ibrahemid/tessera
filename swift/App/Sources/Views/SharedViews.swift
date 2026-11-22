@@ -95,7 +95,7 @@ struct LabeledField<Content: View>: View {
     }
 }
 
-/// Native prominent action button — the default (Return) action in a dialog.
+/// Native prominent action button: the default (Return) action in a dialog.
 /// Replaces the custom fixed-size gold pill, which rendered cramped.
 struct ActionButton: View {
     let title: String; var enabled: Bool; var isDefault: Bool; var action: () -> Void
@@ -130,7 +130,7 @@ struct PrimaryButton: View {
     }
 }
 
-/// A Settings row action carrying a subtitle that spells out what it does — used
+/// A Settings row action carrying a subtitle that spells out what it does, used
 /// to separate switching the active vault from restoring a backup, two flows that
 /// otherwise look identical.
 struct VaultActionButton: View {
@@ -236,9 +236,9 @@ struct EmptyState: View {
 
 // MARK: Window chrome
 
-/// Reaches the hosting NSWindow to give Tessera one seamless titlebar — the
+/// Reaches the hosting NSWindow to give Tessera one seamless titlebar: the
 /// content background runs continuously under the traffic lights instead of
-/// leaving a detached strip — and narrows the window when Compact is on.
+/// leaving a detached strip, and narrows the window when Compact is on.
 ///
 /// Xcode-gated: titlebar appearance and window resizing only render under a real
 /// AppKit window, so this is verified by building the app, not in a preview.

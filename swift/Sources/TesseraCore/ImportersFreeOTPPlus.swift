@@ -78,8 +78,8 @@ extension Importers {
         return out.accounts
     }
 
-    /// Converts Gson's byte[] rendering — a JSON array of Java signed bytes,
-    /// -128..127 — into raw key bytes, one streamed element at a time.
+    /// Converts Gson's byte[] rendering (a JSON array of Java signed bytes,
+    /// -128..127) into raw key bytes, one streamed element at a time.
     private static func javaSignedBytes(_ d: GoJSONDecoder, _ vals: GoStream<Int>,
                                         _ element: (Int, inout Int) throws -> Void) throws -> Data {
         var out = Data()
