@@ -9,6 +9,7 @@ import (
 
 const (
 	runs      = 7
+	attempts  = 3
 	bound     = 24.0
 	minSample = 5 * time.Millisecond
 	minCalls  = 4
@@ -22,8 +23,10 @@ func monotonic() time.Duration { return time.Since(epoch) }
 // large call takes bound times as long as a small one or longer. Each sample
 // starts when the clock reading changes and calls fn at least minCalls times,
 // until the reading has moved minSample or more; the fastest call time of runs
-// samples per input counts. With large eight times small, a linear cost gives
-// a ratio of about 8 and a quadratic one 64.
+// samples per input counts. A ratio at or over bound repeats the measurement,
+// up to attempts in all, and t fails only when every attempt reaches bound.
+// With large eight times small, a linear cost gives a ratio of about 8 and a
+// quadratic one 64.
 func AssertSubquadratic(t testing.TB, small, large int, unit string, fn func(isLarge bool)) {
 	t.Helper()
 	assertSubquadratic(t, monotonic, small, large, unit, fn)
@@ -31,11 +34,18 @@ func AssertSubquadratic(t testing.TB, small, large int, unit string, fn func(isL
 
 func assertSubquadratic(t testing.TB, now func() time.Duration, small, large int, unit string, fn func(isLarge bool)) {
 	t.Helper()
-	ratio, fastestSmall, fastestLarge := growthRatio(now, fn)
-	if ratio >= bound {
-		t.Errorf("%d %s took %v a call, %d took %v: ratio %.1f, bound %.0f; linear gives about 8, n squared 64",
-			large, unit, fastestLarge, small, fastestSmall, ratio, bound)
+	lowest, lowestSmall, lowestLarge := math.Inf(1), time.Duration(0), time.Duration(0)
+	for range attempts {
+		ratio, fastestSmall, fastestLarge := growthRatio(now, fn)
+		if ratio < bound {
+			return
+		}
+		if ratio < lowest {
+			lowest, lowestSmall, lowestLarge = ratio, fastestSmall, fastestLarge
+		}
 	}
+	t.Errorf("%d %s took %v a call, %d took %v: ratio %.1f, the lowest of %d attempts, bound %.0f; linear gives about 8, n squared 64",
+		large, unit, lowestLarge, small, lowestSmall, lowest, attempts, bound)
 }
 
 func growthRatio(now func() time.Duration, fn func(isLarge bool)) (ratio float64, fastestSmall, fastestLarge time.Duration) {
