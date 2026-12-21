@@ -26,15 +26,15 @@ func spin(n int) {
 	sink = x
 }
 
-func coarseClock(tick time.Duration) *clock {
-	return &clock{now: func() time.Duration { return time.Since(epoch) / tick * tick }}
+func coarseClock(tick time.Duration) func() time.Duration {
+	return func() time.Duration { return time.Since(epoch) / tick * tick }
 }
 
 func TestAssertSubquadratic(t *testing.T) {
 	const small, large = 1000, 8000
 	clocks := []struct {
 		name  string
-		clock *clock
+		clock func() time.Duration
 	}{
 		{"monotonic", monotonic},
 		{"coarse", coarseClock(4 * time.Millisecond)},
@@ -66,9 +66,50 @@ func TestAssertSubquadratic(t *testing.T) {
 	}
 }
 
-func TestResolutionFindsTheClockStep(t *testing.T) {
-	const tick = 4 * time.Millisecond
-	if got := coarseClock(tick).resolution(); got != tick {
-		t.Errorf("resolution = %v, want %v", got, tick)
+const (
+	readCost   = 50 * time.Nanosecond
+	fineStep   = time.Millisecond
+	fineFor    = 50 * time.Millisecond
+	coarseStep = 15600 * time.Microsecond
+)
+
+// virtualClock advances only when read or by simulated work. Its reading
+// moves in fine steps at first and in coarse steps after fineFor, as Windows
+// does when the timer interrupt rate drops.
+type virtualClock struct{ t time.Duration }
+
+func (v *virtualClock) read() time.Duration {
+	v.t += readCost
+	if v.t < fineFor {
+		return v.t / fineStep * fineStep
+	}
+	return fineFor + (v.t-fineFor)/coarseStep*coarseStep
+}
+
+func TestAssertSubquadraticOnAnInterruptClock(t *testing.T) {
+	const small, large = 1000, 8000
+	cases := []struct {
+		name string
+		cost func(n int) time.Duration
+		fail bool
+	}{
+		{"linear", func(n int) time.Duration { return time.Duration(n) }, false},
+		{"quadratic", func(n int) time.Duration { return time.Duration(n * n / small) }, true},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			v := &virtualClock{}
+			r := &recorder{}
+			assertSubquadratic(r, v.read, small, large, "units", func(isLarge bool) {
+				n := small
+				if isLarge {
+					n = large
+				}
+				v.t += c.cost(n)
+			})
+			if r.failed != c.fail {
+				t.Fatalf("failed = %v, want %v", r.failed, c.fail)
+			}
+		})
 	}
 }
