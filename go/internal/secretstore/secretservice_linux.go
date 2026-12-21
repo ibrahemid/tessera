@@ -25,6 +25,7 @@ const (
 	secretPromptIface     = "org.freedesktop.Secret.Prompt"
 	secretErrIsLocked     = "org.freedesktop.Secret.Error.IsLocked"
 	secretErrNoSuchObject = "org.freedesktop.Secret.Error.NoSuchObject"
+	dbusErrUnknownMethod  = "org.freedesktop.DBus.Error.UnknownMethod"
 	secretNoObject        = dbus.ObjectPath("/")
 
 	passphraseSchema      = "com.ibrahemid.tessera.Passphrase"
@@ -34,7 +35,10 @@ const (
 	secretServiceQuickTimeout   = 2 * time.Second
 	secretServicePromptTimeout  = 120 * time.Second
 	secretServiceCleanupTimeout = 2 * time.Second
+	secretServiceReadAttempts   = 4
 )
+
+var secretServiceRetryBackoff = 10 * time.Millisecond
 
 var (
 	errSecretServiceQuery     = errors.New("secretstore: could not query the Secret Service; check that the keyring daemon is running and retry")
@@ -303,9 +307,39 @@ func (c *secretServiceConn) close() {
 	c.release()
 }
 
+func (c *secretServiceConn) read(attempt func() (transient bool, err error)) error {
+	delay := secretServiceRetryBackoff
+	for n := 1; ; n++ {
+		transient, err := attempt()
+		if !transient || n == secretServiceReadAttempts {
+			return err
+		}
+		t := time.NewTimer(delay)
+		select {
+		case <-c.ctx.Done():
+			t.Stop()
+			return c.ctx.Err()
+		case <-t.C:
+		}
+		delay *= 2
+	}
+}
+
+// gnome-keyring can answer a connection's first call before it registers the caller: UnknownMethod, or "/" from ReadAlias.
+func isUnregisteredCallerReply(err error) bool {
+	return dbusErrorName(err) == dbusErrUnknownMethod
+}
+
 func (c *secretServiceConn) defaultCollection() (dbus.ObjectPath, error) {
 	var coll dbus.ObjectPath
-	if err := c.object(secretServicePath).CallWithContext(c.ctx, secretServiceIface+".ReadAlias", 0, "default").Store(&coll); err != nil {
+	err := c.read(func() (bool, error) {
+		coll = ""
+		if err := c.object(secretServicePath).CallWithContext(c.ctx, secretServiceIface+".ReadAlias", 0, "default").Store(&coll); err != nil {
+			return isUnregisteredCallerReply(err), err
+		}
+		return coll == secretNoObject || !coll.IsValid(), nil
+	})
+	if err != nil {
 		return "", c.fail(err, errSecretServiceQuery)
 	}
 	if coll == secretNoObject || !coll.IsValid() {
@@ -315,7 +349,11 @@ func (c *secretServiceConn) defaultCollection() (dbus.ObjectPath, error) {
 }
 
 func (c *secretServiceConn) search(key string) (unlocked, locked []dbus.ObjectPath, err error) {
-	err = c.object(secretServicePath).CallWithContext(c.ctx, secretServiceIface+".SearchItems", 0, passphraseAttributes(key)).Store(&unlocked, &locked)
+	err = c.read(func() (bool, error) {
+		unlocked, locked = nil, nil
+		err := c.object(secretServicePath).CallWithContext(c.ctx, secretServiceIface+".SearchItems", 0, passphraseAttributes(key)).Store(&unlocked, &locked)
+		return isUnregisteredCallerReply(err), err
+	})
 	if err != nil {
 		return nil, nil, c.fail(err, errSecretServiceQuery)
 	}
@@ -350,7 +388,12 @@ func (c *secretServiceConn) secret(item dbus.ObjectPath, sentinel error) (string
 
 func (c *secretServiceConn) holds(coll dbus.ObjectPath, key, secret string) (bool, error) {
 	var items []dbus.ObjectPath
-	if err := c.object(coll).CallWithContext(c.ctx, secretCollectionIface+".SearchItems", 0, passphraseAttributes(key)).Store(&items); err != nil {
+	err := c.read(func() (bool, error) {
+		items = nil
+		err := c.object(coll).CallWithContext(c.ctx, secretCollectionIface+".SearchItems", 0, passphraseAttributes(key)).Store(&items)
+		return isUnregisteredCallerReply(err), err
+	})
+	if err != nil {
 		return false, c.fail(err, errSecretServicePersisted)
 	}
 	for _, item := range items {

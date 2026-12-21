@@ -60,6 +60,8 @@ type fakeSecretService struct {
 	mode        promptMode
 	searchDelay time.Duration
 	getSecret   *dbus.Error
+	unknown     map[string]int
+	emptyAlias  int
 	calls       []string
 	created     []fakeCreate
 	opened      int
@@ -86,6 +88,7 @@ func newFakeSecretService(t *testing.T) (*fakeSecretService, secretService) {
 		items:    map[dbus.ObjectPath]*fakeItem{},
 		sessions: map[dbus.ObjectPath]bool{},
 		prompts:  map[dbus.ObjectPath][]dbus.ObjectPath{},
+		unknown:  map[string]int{},
 		prompted: make(chan struct{}, 8),
 	}
 	f.export(fakeServiceObject{f}, secretServicePath, secretServiceIface)
@@ -169,6 +172,36 @@ func (f *fakeSecretService) isLocked(obj dbus.ObjectPath) bool {
 	return f.locked[obj]
 }
 
+func fakeTake(n *int) bool {
+	switch {
+	case *n < 0:
+		return true
+	case *n > 0:
+		*n--
+		return true
+	}
+	return false
+}
+
+func (f *fakeSecretService) unregistered(iface, method string) *dbus.Error {
+	n := f.unknown[method]
+	if !fakeTake(&n) {
+		return nil
+	}
+	f.unknown[method] = n
+	return dbus.NewError(dbusErrUnknownMethod, []any{fmt.Sprintf("Method %s is not implemented on interface %s", method, iface)})
+}
+
+func (f *fakeSecretService) count(call string) int {
+	n := 0
+	for _, c := range f.callLog() {
+		if strings.HasPrefix(c, call) {
+			n++
+		}
+	}
+	return n
+}
+
 func fakeMatches(attrs, query map[string]string) bool {
 	for k, v := range query {
 		if attrs[k] != v {
@@ -201,6 +234,10 @@ func (o fakeServiceObject) SearchItems(query map[string]string) ([]dbus.ObjectPa
 	f.mu.Lock()
 	f.record("SearchItems")
 	delay := f.searchDelay
+	if err := f.unregistered(secretServiceIface, "SearchItems"); err != nil {
+		f.mu.Unlock()
+		return nil, nil, err
+	}
 	f.mu.Unlock()
 	time.Sleep(delay)
 	f.mu.Lock()
@@ -245,7 +282,7 @@ func (o fakeServiceObject) ReadAlias(name string) (dbus.ObjectPath, *dbus.Error)
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.record("ReadAlias %s", name)
-	if name != "default" {
+	if name != "default" || fakeTake(&f.emptyAlias) {
 		return "/", nil
 	}
 	return f.alias, nil
@@ -286,6 +323,9 @@ func (o fakeCollectionObject) SearchItems(query map[string]string) ([]dbus.Objec
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.record("Collection.SearchItems %s", o.path)
+	if err := f.unregistered(secretCollectionIface, "Collection.SearchItems"); err != nil {
+		return nil, err
+	}
 	out := []dbus.ObjectPath{}
 	for path, it := range f.items {
 		if it.coll == o.path && fakeMatches(it.attrs, query) {
@@ -726,6 +766,121 @@ func TestSecretServiceDeleteDismissed(t *testing.T) {
 	}
 }
 
+func setRetryBackoff(t *testing.T, d time.Duration) {
+	t.Helper()
+	prev := secretServiceRetryBackoff
+	secretServiceRetryBackoff = d
+	t.Cleanup(func() { secretServiceRetryBackoff = prev })
+}
+
+func TestSecretServiceRetriesUnregisteredCaller(t *testing.T) {
+	f, s := newFakeSecretService(t)
+	ctx := context.Background()
+	f.put(fakeLogin, "vault", "value")
+
+	f.update(func() { f.unknown["SearchItems"] = 2 })
+	if got, ok, err := s.Lookup(ctx, "vault"); err != nil || !ok || got != "value" {
+		t.Fatalf("Lookup = %q, %v, %v", got, ok, err)
+	}
+	if n := f.count("SearchItems"); n != 3 {
+		t.Fatalf("SearchItems called %d times, want 3", n)
+	}
+	f.update(func() { f.unknown["SearchItems"] = 1 })
+	if has, err := s.Has(ctx, "vault"); err != nil || !has {
+		t.Fatalf("Has = %v, %v", has, err)
+	}
+	f.update(func() { f.emptyAlias = 2 })
+	if err := s.Available(ctx); err != nil {
+		t.Fatalf("Available = %v", err)
+	}
+	f.update(func() { f.emptyAlias, f.unknown["Collection.SearchItems"] = 1, 2 })
+	if err := s.Store(ctx, "vault", "stored", 0); err != nil {
+		t.Fatalf("Store = %v", err)
+	}
+	if got := f.values("vault"); !slices.Equal(got, []string{"stored"}) {
+		t.Fatalf("stored values = %q, want one replaced entry", got)
+	}
+	f.update(func() { f.unknown["SearchItems"] = 1 })
+	if err := s.Delete(ctx, "vault"); err != nil {
+		t.Fatalf("Delete = %v", err)
+	}
+	if got := f.values("vault"); len(got) != 0 {
+		t.Fatalf("entries left after Delete: %d", len(got))
+	}
+}
+
+func TestSecretServicePermanentReplies(t *testing.T) {
+	f, s := newFakeSecretService(t)
+	ctx := context.Background()
+
+	f.update(func() { f.unknown["SearchItems"] = -1 })
+	start := time.Now()
+	_, _, err := s.Lookup(ctx, "vault")
+	want := "secretstore: could not query the Secret Service; check that the keyring daemon is running and retry (Method SearchItems is not implemented on interface org.freedesktop.Secret.Service)"
+	if !errors.Is(err, errSecretServiceQuery) || err == nil || err.Error() != want {
+		t.Fatalf("Lookup = %v, want %q", err, want)
+	}
+	if elapsed := time.Since(start); elapsed > time.Second {
+		t.Fatalf("Lookup took %v", elapsed)
+	}
+	if n := f.count("SearchItems"); n != secretServiceReadAttempts {
+		t.Fatalf("SearchItems called %d times, want %d", n, secretServiceReadAttempts)
+	}
+
+	f.update(func() { f.alias = "/" })
+	var u *UnavailableError
+	if err := s.Available(ctx); !errors.As(err, &u) || u.Reason != "no default keyring collection; create a default keyring in your keyring manager, such as Seahorse" {
+		t.Fatalf("Available = %v", err)
+	}
+	if n := f.count("ReadAlias"); n != secretServiceReadAttempts {
+		t.Fatalf("ReadAlias called %d times, want %d", n, secretServiceReadAttempts)
+	}
+
+	f.update(func() { f.alias, f.unknown["Collection.SearchItems"] = fakeLogin, -1 })
+	err = s.Store(ctx, "vault", "stored", 0)
+	if !errors.Is(err, errSecretServicePersisted) || !strings.Contains(err.Error(), "is not implemented") {
+		t.Fatalf("Store = %v, want the persisted error", err)
+	}
+}
+
+func TestSecretServiceRetryStopsAtDeadlineAndCancel(t *testing.T) {
+	f, s := newFakeSecretService(t)
+	setRetryBackoff(t, time.Hour)
+	f.update(func() { f.unknown["SearchItems"] = -1 })
+
+	start := time.Now()
+	_, _, err := s.Lookup(context.Background(), "vault")
+	if elapsed := time.Since(start); elapsed > secretServiceQuickTimeout+500*time.Millisecond {
+		t.Fatalf("Lookup took %v", elapsed)
+	}
+	if !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "did not answer within 2s") {
+		t.Fatalf("Lookup = %v, want a deadline error", err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	time.AfterFunc(100*time.Millisecond, cancel)
+	start = time.Now()
+	if _, err := s.Has(ctx, "vault"); !errors.Is(err, context.Canceled) || time.Since(start) > time.Second {
+		t.Fatalf("Has = %v after %v, want context.Canceled", err, time.Since(start))
+	}
+
+	f.update(func() { f.alias = "/" })
+	ctx, cancel = context.WithCancel(context.Background())
+	time.AfterFunc(100*time.Millisecond, cancel)
+	start = time.Now()
+	if err := s.Store(ctx, "vault", "stored", 0); !errors.Is(err, context.Canceled) || time.Since(start) > time.Second {
+		t.Fatalf("Store = %v after %v, want context.Canceled", err, time.Since(start))
+	}
+	if f.called("CreateItem") || f.called("Unlock") {
+		t.Fatalf("Store went on without a default collection: %q", f.callLog())
+	}
+}
+
+func adoptConn(conn *dbus.Conn) (*secretServiceConn, context.CancelFunc) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	return &secretServiceConn{dest: secretServiceBusName, name: "Secret Service", conn: conn, ctx: ctx, parent: context.Background(), limit: 5 * time.Second}, cancel
+}
+
 func requireGnomeKeyring(t *testing.T) (secretService, *dbus.Conn) {
 	t.Helper()
 	if os.Getenv("TESSERA_SECRET_SERVICE_TEST") == "" {
@@ -741,10 +896,9 @@ func requireGnomeKeyring(t *testing.T) (secretService, *dbus.Conn) {
 
 func countEntries(t *testing.T, conn *dbus.Conn, key string) int {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	c, cancel := adoptConn(conn)
 	defer cancel()
-	var unlocked, locked []dbus.ObjectPath
-	err := conn.Object(secretServiceBusName, secretServicePath).CallWithContext(ctx, secretServiceIface+".SearchItems", 0, passphraseAttributes(key)).Store(&unlocked, &locked)
+	unlocked, locked, err := c.search(key)
 	if err != nil {
 		t.Fatalf("SearchItems: %v", err)
 	}
@@ -801,8 +955,10 @@ func TestSecretServiceGnomeKeyringLocked(t *testing.T) {
 		t.Fatalf("Store = %v", err)
 	}
 	service := conn.Object(secretServiceBusName, secretServicePath)
-	var coll dbus.ObjectPath
-	if err := service.Call(secretServiceIface+".ReadAlias", 0, "default").Store(&coll); err != nil {
+	c, cancel := adoptConn(conn)
+	coll, err := c.defaultCollection()
+	cancel()
+	if err != nil {
 		t.Fatalf("ReadAlias: %v", err)
 	}
 	t.Cleanup(func() {
