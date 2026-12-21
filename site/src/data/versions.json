@@ -1,25 +1,25 @@
 {
   "cli": {
-    "version": "1.2.0",
-    "date": "2026-11-20",
+    "version": "1.2.1",
+    "date": "2026-12-21",
     "platforms": ["macOS", "Linux", "Windows"],
     "files": [
-      { "label": "macOS, Apple silicon", "file": "tess_1.2.0_darwin_arm64.tar.gz", "sha256": "57ad3cca7992123773016c68ff5c67d4051806d25a7d97de7c862b5886aa40da" },
-      { "label": "macOS, Intel", "file": "tess_1.2.0_darwin_amd64.tar.gz", "sha256": "acac14a2fdb850b85adab8b2d929cbfc90f30cde45b94f269de848e7c4174e5a" },
-      { "label": "Linux, arm64", "file": "tess_1.2.0_linux_arm64.tar.gz", "sha256": "d2c349327fb8c81acf328cb21a82ba06ee4678d6f5c9f1b8a60e4454e1808f77" },
-      { "label": "Linux, x86_64", "file": "tess_1.2.0_linux_amd64.tar.gz", "sha256": "63d41ede3ebc3e9f73699e32f5f3eb7994819b26f3781b7503741a9fa9ade740" },
-      { "label": "Windows, arm64", "file": "tess_1.2.0_windows_arm64.zip", "sha256": "80e7e6ef566404c153cdd2a7c2265c7dc1fa213a48de09015e3756d85290365c" },
-      { "label": "Windows, x86_64", "file": "tess_1.2.0_windows_amd64.zip", "sha256": "595b8eda537bfa7e7417dced7b0c55927295185285341fcfbf0497909498873f" }
+      { "label": "macOS, Apple silicon", "file": "tess_1.2.1_darwin_arm64.tar.gz", "sha256": "bbd347eaf6271111b1188a685761beb68a706310df06dc130dd8293de35477eb" },
+      { "label": "macOS, Intel", "file": "tess_1.2.1_darwin_amd64.tar.gz", "sha256": "69dfa766a857d39de1aaaee9c0e7a934d36bd3dec6437b98ab8a1f9be0406d16" },
+      { "label": "Linux, arm64", "file": "tess_1.2.1_linux_arm64.tar.gz", "sha256": "79ba8d246fc9e38dcf1803d847d0b8e78bc1f536ad0bfcba920481297c9b5f19" },
+      { "label": "Linux, x86_64", "file": "tess_1.2.1_linux_amd64.tar.gz", "sha256": "5e8860d3d75536fa3a80890ea83c15584b7564c06713e76b844708b2845477a5" },
+      { "label": "Windows, arm64", "file": "tess_1.2.1_windows_arm64.zip", "sha256": "4834569206fb4112a1194db50ce08cb3c39d5f679d6afa08f86e1e398183977d" },
+      { "label": "Windows, x86_64", "file": "tess_1.2.1_windows_amd64.zip", "sha256": "12f80b1d3d293a1b627a2240fda95dcb0b1dc3498633949dfd18320608147ac6" }
     ],
     "packages": [
-      "tessera_1.2.0_linux_amd64.deb",
-      "tessera_1.2.0_linux_arm64.deb",
-      "tessera_1.2.0_linux_amd64.rpm",
-      "tessera_1.2.0_linux_arm64.rpm",
-      "tessera_1.2.0_linux_amd64.apk",
-      "tessera_1.2.0_linux_arm64.apk",
-      "tessera_1.2.0_linux_amd64.pkg.tar.zst",
-      "tessera_1.2.0_linux_arm64.pkg.tar.zst"
+      "tessera_1.2.1_linux_amd64.deb",
+      "tessera_1.2.1_linux_arm64.deb",
+      "tessera_1.2.1_linux_amd64.rpm",
+      "tessera_1.2.1_linux_arm64.rpm",
+      "tessera_1.2.1_linux_amd64.apk",
+      "tessera_1.2.1_linux_arm64.apk",
+      "tessera_1.2.1_linux_amd64.pkg.tar.zst",
+      "tessera_1.2.1_linux_arm64.pkg.tar.zst"
     ],
     "signature": "checksums.txt.sigstore.json"
   },
