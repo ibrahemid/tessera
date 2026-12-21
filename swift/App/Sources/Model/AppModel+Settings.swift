@@ -105,6 +105,14 @@ extension AppModel {
 
     // MARK: Recovery passphrase
 
+    /// The sentence a passphrase change (or, with `isKeyChange`, a key change)
+    /// shows while automatic backups are on. Adding a first passphrase deletes nothing.
+    func oldBackupsDeletionLine(isKeyChange: Bool) -> String? {
+        guard isKeyChange || hasRecoveryPassphrase || isRotationPending,
+              let path = backupSettings.folderPath else { return nil }
+        return UserMessage.oldBackupsDeleted(folder: UserMessage.backupFolderName(path), isKeyChange: isKeyChange)
+    }
+
     /// Asks for the Mac's owner first: a recovery passphrase opens the vault
     /// anywhere. The first one adds a wrap. A change, or any save while a key
     /// change is pending, moves the vault to a fresh key with the new

@@ -58,6 +58,32 @@ final class DamagedVaultRestoreTests: XCTestCase {
         XCTAssertEqual(VaultFiles.tempNames(in: fixture.dir), [])
     }
 
+    func testRestoreOverANewerVaultKeepsItUnderItsOwnName() async throws {
+        let fixture = try makeFixture()
+
+        let restored = try await restorer(fixture.vault).run(from: fixture.backup, replacing: .newer) { true }
+
+        XCTAssertTrue(restored)
+        XCTAssertEqual(try Data(contentsOf: fixture.vault), fixture.backupBytes)
+        let kept = fixture.dir.appendingPathComponent("vault.json.newer")
+        XCTAssertEqual(try Data(contentsOf: kept), damaged)
+        XCTAssertFalse(VaultFiles.exists(DamagedVaultRestore.damagedURL(for: fixture.vault)))
+    }
+
+    func testRestoreOverANewerVaultNeverOverwritesAnEarlierKeptCopy() async throws {
+        let fixture = try makeFixture()
+        let earlier = fixture.dir.appendingPathComponent("vault.json.newer")
+        let earlierBytes = Data("earlier".utf8)
+        try VaultFiles.write(earlierBytes, to: earlier, mode: 0o600)
+
+        let restored = try await restorer(fixture.vault).run(from: fixture.backup, replacing: .newer) { true }
+
+        XCTAssertTrue(restored)
+        XCTAssertEqual(try Data(contentsOf: earlier), earlierBytes)
+        XCTAssertEqual(try Data(contentsOf: fixture.dir.appendingPathComponent("vault.json.newer-2")), damaged)
+        XCTAssertEqual(DamagedVaultRestore.newerURL(for: fixture.vault).lastPathComponent, "vault.json.newer-3")
+    }
+
     func testDecliningChangesNothing() async throws {
         let fixture = try makeFixture()
 

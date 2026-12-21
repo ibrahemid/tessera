@@ -232,7 +232,7 @@ final class UnlockFlowTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: rig.backupURL), Data("backup".utf8))
     }
 
-    func testAVaultFromANewerTesseraIsNotDamagedAndChangesNothing() async throws {
+    func testAVaultFromANewerTesseraOffersItsKeptCopiesAndChangesNothing() async throws {
         let rig = try makeModelRig()
         let newer = try VaultFiles.newerFormat()
         try rig.writeBytes(newer)
@@ -243,7 +243,7 @@ final class UnlockFlowTests: XCTestCase {
 
         XCTAssertTrue(model.isLocked)
         XCTAssertEqual(model.newerFormatVault, rig.vaultURL)
-        XCTAssertNil(model.damagedVault, "a newer vault offers no restore over itself")
+        XCTAssertEqual(model.damagedVault?.backup, rig.backupURL)
         XCTAssertNil(model.errorMessage)
         XCTAssertFalse(model.needsReset)
         XCTAssertFalse(model.vaultUnreachable)
@@ -251,6 +251,23 @@ final class UnlockFlowTests: XCTestCase {
         XCTAssertEqual(try rig.fileBytes(), newer)
         XCTAssertEqual(try Data(contentsOf: rig.backupURL), Data("backup".utf8))
         XCTAssertTrue(rig.authenticator.reasons.isEmpty)
+    }
+
+    func testARestoreOverANewerVaultKeepsItUnderTheNewerName() async throws {
+        let rig = try makeModelRig()
+        try rig.writeBytes(try VaultFiles.newerFormat())
+        try rig.writeBytes(Data("backup".utf8), to: rig.backupURL)
+        let model = rig.makeModel()
+        await model.open()
+
+        let newer = model.damagedRestorePlan(.backup)
+        model.newerFormatVault = nil
+        let damaged = model.damagedRestorePlan(.backup)
+
+        XCTAssertEqual(newer.replaced, .newer)
+        XCTAssertEqual(newer.body, UserMessage.restoreNewerBody(source: .backup, keptName: "vault.json.newer"))
+        XCTAssertEqual(damaged.replaced, .damaged)
+        XCTAssertEqual(damaged.body, UserMessage.restoreDamagedBody(source: .backup, vaultName: "vault.json"))
     }
 
     func testANewerExternalVaultIsNotReportedAsUnreachable() async throws {
@@ -266,7 +283,7 @@ final class UnlockFlowTests: XCTestCase {
         XCTAssertTrue(model.isLocked)
         XCTAssertEqual(model.newerFormatVault?.lastPathComponent, "shared.json")
         XCTAssertFalse(model.vaultUnreachable)
-        XCTAssertNil(model.damagedVault)
+        XCTAssertEqual(model.damagedVault?.vault.lastPathComponent, "shared.json")
         XCTAssertEqual(try Data(contentsOf: external), newer)
     }
 

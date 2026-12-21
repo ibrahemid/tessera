@@ -115,6 +115,59 @@ final class SecretReleaseTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: url.path))
     }
 
+    func testALockAndUnlockWhileThePlainTextPanelIsUpWritesNothing() async throws {
+        let (_, model) = try await openedWithAccounts()
+        let url = try makeScratchDirectory().appendingPathComponent("tessera-accounts.txt")
+        let report = await model.exportPlaintextLinks {
+            model.lock(reason: .screenLocked)
+            await model.open()
+            return url
+        }
+        XCTAssertNil(report)
+        XCTAssertFalse(model.isLocked)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: url.path))
+    }
+
+    // MARK: QR image
+
+    private func qrImage() throws -> NSImage {
+        try XCTUnwrap(QRImage.generate(from: "otpauth://totp/x?secret=JBSWY3DPEHPK3PXP"))
+    }
+
+    func testSaveQRImageWritesThePNG() async throws {
+        let (_, model) = try await openedWithAccounts()
+        let url = try makeScratchDirectory().appendingPathComponent("GitHub.png")
+        let problem = await model.saveQRImage(try qrImage(), for: model.accounts[0]) { url }
+        XCTAssertNil(problem)
+        let bytes = try Data(contentsOf: url)
+        XCTAssertEqual(Array(bytes.prefix(4)), [0x89, 0x50, 0x4E, 0x47])
+    }
+
+    func testALockWhileTheQRSavePanelIsUpWritesNothing() async throws {
+        let (_, model) = try await openedWithAccounts()
+        let url = try makeScratchDirectory().appendingPathComponent("GitHub.png")
+        let problem = await model.saveQRImage(try qrImage(), for: model.accounts[0]) {
+            model.lock(reason: .screenLocked)
+            return url
+        }
+        XCTAssertNil(problem)
+        XCTAssertTrue(model.isLocked)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: url.path))
+    }
+
+    func testALockAndUnlockWhileTheQRSavePanelIsUpWritesNothing() async throws {
+        let (_, model) = try await openedWithAccounts()
+        let url = try makeScratchDirectory().appendingPathComponent("GitHub.png")
+        let problem = await model.saveQRImage(try qrImage(), for: model.accounts[0]) {
+            model.lock(reason: .screenLocked)
+            await model.open()
+            return url
+        }
+        XCTAssertNil(problem)
+        XCTAssertFalse(model.isLocked)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: url.path))
+    }
+
     // MARK: Unknown types
 
     private let leftOut = ExportSkip(label: "Okta (you)", reason: UserMessage.unknownTypeLeftOut)
@@ -257,6 +310,29 @@ final class SecretReleaseTests: XCTestCase {
             XCTAssertTrue(again)
         }
         XCTAssertEqual(asked(rig, since: before), [SecretRelease.setupKey.reason, SecretRelease.transferCodes.reason])
+    }
+
+    func testASecondOpenWhileTheCheckRunsAsksNoOneAgain() async throws {
+        let (rig, model) = try await openedWithAccounts()
+        let before = rig.authenticator.reasons.count
+        let gate = SecretGate(.setupKey)
+        rig.hold.hold(.ownerCheck)
+        let first = Task { await gate.open(with: model) }
+        await waitUntil { rig.hold.waiting(.ownerCheck) == 1 }
+        let secondDone = CallCounter()
+        let second = Task {
+            let stays = await gate.open(with: model)
+            secondDone.increment()
+            return stays
+        }
+        await waitUntil { secondDone.value == 1 || rig.hold.waiting(.ownerCheck) == 2 }
+        rig.hold.release(.ownerCheck)
+        let secondStays = await second.value
+        let firstStays = await first.value
+        XCTAssertTrue(firstStays)
+        XCTAssertTrue(secondStays)
+        XCTAssertEqual(gate.state, .open)
+        XCTAssertEqual(asked(rig, since: before), [SecretRelease.setupKey.reason])
     }
 
     func testAFailedCheckKeepsTheSecretsHiddenAndSaysWhy() async throws {

@@ -454,7 +454,7 @@ final class TrashModelTests: XCTestCase {
 
     private func text(_ notice: AppModel.Notice) -> String {
         switch notice {
-        case .info(let t), .failure(let t), .undoable(let t, _): return t
+        case .info(let t), .failure(let t), .failureDetail(let t, _), .undoable(let t, _): return t
         }
     }
 }

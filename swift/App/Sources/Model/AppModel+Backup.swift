@@ -19,13 +19,27 @@ enum BackupRestoreOutcome: Equatable {
     var line: String? {
         switch self {
         case .restored(let n): return "Restored \(n) account\(n == 1 ? "" : "s")."
-        case .nothingNew(0): return "This backup has no accounts to restore."
+        case .nothingNew(0): return UserMessage.backupHasNoAccounts
         case .nothingNew(let n):
             return n == 1 ? "The account in this backup is already in your vault."
                           : "All \(n) accounts in this backup are already in your vault."
         case .failed: return nil
         }
     }
+}
+
+/// A backup decrypted in memory, before anything is written.
+struct OpenedBackup: Equatable {
+    let file: URL
+    /// The backup's accounts outside the Trash.
+    let accounts: [Account]
+    /// The lock generation when it opened; a lock since then discards it.
+    let generation: UInt64
+}
+
+enum BackupOpenOutcome: Equatable {
+    case opened(OpenedBackup)
+    case failed(String)
 }
 
 struct BackupReadError: Error, Equatable {
@@ -142,10 +156,10 @@ extension AppModel {
                    directory: backupSettings.folderURL).first
     }
 
-    /// Restore accounts from the Tessera encrypted backup at `url`. Decrypts with
-    /// the backup password (argon2 off the main thread) and merges into the
-    /// current vault, skipping exact duplicates.
-    func restoreBackup(from url: URL, password: String) async -> BackupRestoreOutcome {
+    /// Decrypt the Tessera encrypted backup at `url` with its password
+    /// (argon2 off the main thread). Changes nothing.
+    func openBackup(at url: URL, password: String) async -> BackupOpenOutcome {
+        let generation = lockGeneration
         let data: Data
         do {
             data = try BackupFile.read(url)
@@ -153,16 +167,28 @@ extension AppModel {
             return .failed(error.message)
         }
         if let problem = BackupFile.problem(in: data) { return .failed(problem) }
-        let imported: [Account]
         do {
             let a = argon2
-            imported = try await Task.detached(priority: .userInitiated) { () -> [Account] in
+            let imported = try await Task.detached(priority: .userInitiated) { () -> [Account] in
                 try Envelope.decode(data).open(passphrase: password, argon2: a)
             }.value
+            return .opened(OpenedBackup(file: url, accounts: Account.live(imported), generation: generation))
         } catch {
             return .failed(UserMessage.text(for: error, context: .restore))
         }
-        let live = Account.live(imported)
+    }
+
+    /// Restore accounts from the Tessera encrypted backup at `url` into the
+    /// current vault, skipping exact duplicates.
+    func restoreBackup(from url: URL, password: String) async -> BackupRestoreOutcome {
+        switch await openBackup(at: url, password: password) {
+        case .failed(let text): return .failed(text)
+        case .opened(let backup): return await restoreAccounts(backup.accounts)
+        }
+    }
+
+    /// Merge a backup's accounts into the open vault, skipping exact duplicates.
+    func restoreAccounts(_ live: [Account]) async -> BackupRestoreOutcome {
         let candidates: [Account]
         let outcome: CommitOutcome
         do {
@@ -189,7 +215,7 @@ extension AppModel {
     /// readable, so the panel says so. A lock while the panel is up writes nothing.
     /// Accounts of a type this version does not support are left out and listed.
     /// - Parameter chooseFile: asks where to save; the save panel when nil.
-    func exportPlaintextLinks(chooseFile: (@MainActor () -> URL?)? = nil) async -> LinkExportReport? {
+    func exportPlaintextLinks(chooseFile: (@MainActor () async -> URL?)? = nil) async -> LinkExportReport? {
         guard !accounts.isEmpty else { return nil }
         let planned = ExportSkip.withoutUnknownTypes(accounts)
         guard !planned.supported.isEmpty else { return .noneExported(planned.skipped) }
@@ -201,7 +227,7 @@ extension AppModel {
         let generation = lockGeneration
         let chosen: URL?
         if let chooseFile {
-            chosen = chooseFile()
+            chosen = await chooseFile()
         } else {
             chosen = promptSave(name: "tessera-accounts.txt", types: [.plainText],
                                 message: "Plain text. Anyone with this file can read the setup keys and generate your codes.")
@@ -219,11 +245,35 @@ extension AppModel {
         }
     }
 
-    private func promptSave(name: String, types: [UTType], message: String) -> URL? {
+    // MARK: QR image
+
+    /// Save the account's QR image as a PNG. A lock while the panel is up
+    /// writes nothing. Returns what went wrong, nil when saved or cancelled.
+    /// - Parameter chooseFile: asks where to save; the save panel when nil.
+    func saveQRImage(_ image: NSImage, for account: Account,
+                     chooseFile: (@MainActor () async -> URL?)? = nil) async -> String? {
+        guard !isLocked else { return nil }
+        let generation = lockGeneration
+        let chosen: URL?
+        if let chooseFile {
+            chosen = await chooseFile()
+        } else {
+            chosen = promptSave(name: "\(account.displayName).png", types: [.png])
+        }
+        guard let url = chosen, !isLocked, lockSignal.isCurrent(generation) else { return nil }
+        do {
+            try QRImage.writePNG(image, to: url)
+            return nil
+        } catch {
+            return UserMessage.text(for: error, context: .export, url: url)
+        }
+    }
+
+    private func promptSave(name: String, types: [UTType], message: String? = nil) -> URL? {
         let panel = NSSavePanel()
         panel.nameFieldStringValue = name
         panel.allowedContentTypes = types
-        panel.message = message
+        if let message { panel.message = message }
         return panel.runModal() == .OK ? panel.url : nil
     }
 

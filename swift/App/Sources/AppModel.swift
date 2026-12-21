@@ -37,6 +37,8 @@ final class AppModel: ObservableObject {
     enum Notice: Equatable {
         case info(String)
         case failure(String)
+        /// A failure whose per-item lines open from a disclosure.
+        case failureDetail(String, detail: [String])
         case undoable(String, NoticeAction)
     }
     @Published var notice: Notice? {

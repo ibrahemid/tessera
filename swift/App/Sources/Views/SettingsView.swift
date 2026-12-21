@@ -43,7 +43,7 @@ enum SettingsTabHeight {
         notices.reduce(base) { total, notice in
             switch notice {
             case .info, .undoable: return total + infoLine
-            case .failure: return total + failureLine
+            case .failure, .failureDetail: return total + failureLine
             }
         }
     }
@@ -552,6 +552,11 @@ struct RecoveryPassphraseView: View {
             Text(explanation)
                 .font(Typo.label(12)).foregroundStyle(Palette.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)
+            if purpose == .recovery, let line = model.oldBackupsDeletionLine(isKeyChange: false) {
+                Text(line)
+                    .font(Typo.label(12)).foregroundStyle(Palette.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             passphraseField
             PassphraseField("Confirm passphrase", text: $confirm, onSubmit: save)
             if let i = PasswordRule.visibleIssue(password: passphrase, confirm: confirm) {

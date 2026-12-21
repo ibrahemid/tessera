@@ -205,6 +205,21 @@ struct NoticeLine: View {
         switch notice {
         case .info(let text): StatusLine(text)
         case .failure(let text): ErrorLine(text)
+        case .failureDetail(let text, let detail):
+            VStack(alignment: .leading, spacing: 4) {
+                ErrorLine(text)
+                DisclosureGroup("Details") {
+                    VStack(alignment: .leading, spacing: 2) {
+                        ForEach(detail, id: \.self) { line in
+                            Text(line).font(Typo.label(12)).foregroundStyle(Palette.textSecondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.top, 2)
+                }
+                .font(Typo.label(12))
+            }
         case .undoable(let text, let action):
             HStack(spacing: 10) {
                 StatusLine(text)

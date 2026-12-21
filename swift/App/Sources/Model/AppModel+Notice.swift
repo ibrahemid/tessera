@@ -29,19 +29,23 @@ extension AppModel.Notice {
         switch self {
         case .info: return .seconds(2.6)
         case .failure: return .seconds(6)
-        case .undoable: return .seconds(8)
+        case .failureDetail, .undoable: return .seconds(8)
         }
     }
 
     var isFailure: Bool {
-        if case .failure = self { return true }
-        return false
+        switch self {
+        case .failure, .failureDetail: return true
+        case .info, .undoable: return false
+        }
     }
 
     var announcement: NoticeAnnouncement {
         switch self {
         case .info(let text): return NoticeAnnouncement(text: text, isUrgent: false)
         case .failure(let text): return NoticeAnnouncement(text: text, isUrgent: true)
+        case .failureDetail(let text, let detail):
+            return NoticeAnnouncement(text: ([text] + detail).joined(separator: " "), isUrgent: true)
         case .undoable(let text, let action):
             let sentence = text.hasSuffix(".") ? String(text.dropLast()) : text
             return NoticeAnnouncement(text: "\(sentence). \(action.title) available.", isUrgent: false)

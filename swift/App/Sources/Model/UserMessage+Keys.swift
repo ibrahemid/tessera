@@ -23,6 +23,13 @@ extension UserMessage {
     static let pendingKeyChangeNeedsPassphrase = "The old key can still open this vault until you set a recovery passphrase."
     static let finishKeyChangeExplanation = "Enter the vault’s recovery passphrase. The passphrase stays the same."
 
+    /// What a passphrase or key change deletes in the automatic backup folder.
+    static func oldBackupsDeleted(folder: String, isKeyChange: Bool) -> String {
+        isKeyChange
+            ? "Automatic backups in \(folder) made with the old key are deleted."
+            : "Automatic backups in \(folder) that open with the old passphrase are deleted."
+    }
+
     /// A finished key change's line, followed by what it removed, if anything.
     static func keyChangeLine(_ done: String, report: String?) -> String {
         report.map { "\(done) \($0)" } ?? done

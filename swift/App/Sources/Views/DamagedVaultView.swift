@@ -18,7 +18,7 @@ struct DamagedVaultView: View {
         case damaged
         /// No key on this Mac opens the vault.
         case keyNotHere
-        /// A newer Tessera saved the file; it may be healthy, so nothing replaces it.
+        /// A newer Tessera saved the file; it may be healthy, so a restore keeps it.
         case newerFormat
     }
 
@@ -76,7 +76,7 @@ struct DamagedVaultView: View {
         switch cause {
         case .damaged: return restores + [.openAnother]
         case .keyNotHere: return [.openAnother] + restores
-        case .newerFormat: return [.openAppStore, .openAnother]
+        case .newerFormat: return [.openAppStore] + restores + [.openAnother]
         }
     }
 

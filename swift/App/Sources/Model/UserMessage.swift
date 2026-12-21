@@ -23,6 +23,7 @@ enum UserMessage {
         if case VaultWriteError.tooLarge(let target, _, _) = error, context == .export {
             return backupExportTooLarge(target.lastPathComponent)
         }
+        if context == .export, let line = exportFailure(error, url: url) { return line }
         if let e = error as? VaultWriteError { return text(for: e) }
         if let e = error as? VaultLockError { return text(for: e) }
         if let t = unknownTypeText(for: error) { return t }
@@ -45,10 +46,57 @@ enum UserMessage {
         if let e = error as? LAError, let t = text(for: e.code) { return t }
         if let c = error as? CocoaError, fileWriteCodes.contains(c.code),
            let target = url ?? c.url ?? c.filePath.map({ URL(fileURLWithPath: $0) }) {
-            let line = saveFailure(c, fileName: target.lastPathComponent)
-            return context == .export ? line + " Choose another folder." : line
+            return saveFailure(c, fileName: target.lastPathComponent)
         }
-        return error.localizedDescription
+        return context == .export ? exportFailure(.other, fileName: url?.lastPathComponent) : error.localizedDescription
+    }
+
+    enum ExportFailure: Equatable { case diskFull, noPermission, readOnly, other }
+
+    /// An export's write failure in Tessera's words, nil for an error with its own sentence.
+    static func exportFailure(_ error: Error, url: URL?) -> String? {
+        let failure: (ExportFailure, URL?)
+        switch error {
+        case VaultWriteError.io(_, let target, let code):
+            failure = (exportFailure(code: code), target)
+        case VaultWriteError.lock(.io(let target, let code)), VaultLockError.io(let target, let code):
+            failure = (exportFailure(code: code), target)
+        case let c as CocoaError where fileWriteCodes.contains(c.code):
+            failure = (exportFailure(c.code), c.url ?? c.filePath.map { URL(fileURLWithPath: $0) })
+        case let p as POSIXError:
+            failure = (exportFailure(code: p.code.rawValue), nil)
+        default:
+            return nil
+        }
+        return exportFailure(failure.0, fileName: (url ?? failure.1)?.lastPathComponent)
+    }
+
+    static func exportFailure(_ failure: ExportFailure, fileName: String?) -> String {
+        let target = fileName.map { "Couldn’t save to \($0)" } ?? "Couldn’t save the file"
+        switch failure {
+        case .diskFull: return target + ": the disk is full. Free some space or choose another folder."
+        case .noPermission: return target + ": Tessera can’t write to that folder. Choose another folder."
+        case .readOnly: return target + ": that disk is read-only. Choose another folder."
+        case .other: return target + ". Choose another folder."
+        }
+    }
+
+    private static func exportFailure(code: Int32) -> ExportFailure {
+        switch code {
+        case ENOSPC, EDQUOT: return .diskFull
+        case EACCES, EPERM: return .noPermission
+        case EROFS: return .readOnly
+        default: return .other
+        }
+    }
+
+    private static func exportFailure(_ code: CocoaError.Code) -> ExportFailure {
+        switch code {
+        case .fileWriteOutOfSpace: return .diskFull
+        case .fileWriteNoPermission: return .noPermission
+        case .fileWriteVolumeReadOnly: return .readOnly
+        default: return .other
+        }
     }
 
     /// The file name, then only the reason: the system's full description

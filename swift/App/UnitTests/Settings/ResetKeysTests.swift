@@ -91,6 +91,28 @@ final class ResetKeysTests: XCTestCase {
         XCTAssertTrue(rig.authenticator.reasons.isEmpty)
     }
 
+    func testResetRereadsTheFileAndRefusesAVaultANewerTesseraSavedSinceItOpened() async throws {
+        let rig = try makeModelRig()
+        let model = try await rig.openedModel()
+        let old = try rig.thisMacKey(rig.fileEnvelope())
+        let text = String(decoding: try rig.fileBytes(), as: UTF8.self)
+        let newer = Data(text.replacingOccurrences(of: #""version":\s*[0-9]+"#, with: #""version":3"#,
+                                                   options: .regularExpression).utf8)
+        try rig.writeBytes(newer)
+        model.lock()
+
+        await model.resetVault()
+        await model.settlePendingCommits()
+
+        XCTAssertTrue(rig.trash.moved.isEmpty)
+        XCTAssertEqual(try rig.fileBytes(), newer)
+        XCTAssertTrue(rig.hasItem(old.id))
+        XCTAssertEqual(rig.registry.ids(for: rig.vaultPath), [old.id])
+        XCTAssertNotNil(model.newerFormatVault)
+        XCTAssertFalse(model.canReset)
+        XCTAssertEqual(model.errorMessage, UserMessage.resetNeedsUpdate)
+    }
+
     func testResetOfAnExternalVaultOnlyForgetsItsLocation() async throws {
         let rig = try makeModelRig()
         let external = rig.directory.appendingPathComponent("shared.json")
@@ -123,7 +145,7 @@ final class ResetKeysTests: XCTestCase {
         await model.settlePendingCommits()
         XCTAssertFalse(model.isLocked)
         XCTAssertTrue(model.store.isExternal)
-        XCTAssertEqual(model.resetConfirmation.action, "Disconnect Vault")
+        XCTAssertEqual(model.resetConfirmation().action, "Disconnect Vault")
         let bytes = try Data(contentsOf: cli)
         let key = try rig.thisMacKey(Envelope.decode(bytes))
 
@@ -198,8 +220,7 @@ final class ResetKeysTests: XCTestCase {
         XCTAssertFalse(model.isLocked)
         XCTAssertEqual(rig.trash.moved.map(\.lastPathComponent), ["0-vault.json"])
         XCTAssertFalse(FileManager.default.fileExists(atPath: rig.backupURL.path))
-        let expected = try XCTUnwrap(UserMessage.resetLeftovers(ResetLeftovers(deletedCopies: [.backup])))
-        XCTAssertEqual(model.notice, .failure(expected))
+        XCTAssertEqual(model.notice, try leftoversNotice(ResetLeftovers(deletedCopies: [.backup])))
     }
 
     func testCopyThatStaysIsReported() async throws {
@@ -213,8 +234,7 @@ final class ResetKeysTests: XCTestCase {
 
         XCTAssertFalse(model.isLocked)
         XCTAssertEqual(try Data(contentsOf: rig.backupURL), Data("backup".utf8))
-        let expected = try XCTUnwrap(UserMessage.resetLeftovers(ResetLeftovers(keptCopies: [.backup])))
-        XCTAssertEqual(model.notice, .failure(expected))
+        XCTAssertEqual(model.notice, try leftoversNotice(ResetLeftovers(keptCopies: [.backup])))
     }
 
     // MARK: Reset and restore
@@ -406,7 +426,7 @@ final class ResetKeysTests: XCTestCase {
 
         XCTAssertTrue(rig.hasItem(old.id))
         XCTAssertTrue(rig.registry.ids(for: rig.vaultPath).contains(old.id))
-        XCTAssertEqual(model.notice, .failure(try XCTUnwrap(UserMessage.resetLeftovers(ResetLeftovers(keptKeys: 1)))))
+        XCTAssertEqual(model.notice, try leftoversNotice(ResetLeftovers(keptKeys: 1)))
     }
 
     func testUnregisteredKeyThatCannotBeDeletedIsRegisteredAgainAndReported() async throws {
@@ -422,7 +442,7 @@ final class ResetKeysTests: XCTestCase {
 
         XCTAssertTrue(rig.hasItem(old.id))
         XCTAssertTrue(rig.registry.ids(for: rig.vaultPath).contains(old.id))
-        XCTAssertEqual(model.notice, .failure(try XCTUnwrap(UserMessage.resetLeftovers(ResetLeftovers(keptKeys: 1)))))
+        XCTAssertEqual(model.notice, try leftoversNotice(ResetLeftovers(keptKeys: 1)))
     }
 
     func testBackupLedgerUsesTheModelDefaults() async throws {
@@ -444,5 +464,10 @@ final class ResetKeysTests: XCTestCase {
         XCTAssertFalse(model.quickAccess.showsInMenuBar)
         model.quickAccess.setShowsInMenuBar(true)
         XCTAssertEqual(rig.defaults.object(forKey: QuickAccessSettings.menuBarKey) as? Bool, true)
+    }
+
+    private func leftoversNotice(_ leftovers: ResetLeftovers) throws -> AppModel.Notice {
+        .failureDetail(try XCTUnwrap(UserMessage.resetLeftovers(leftovers)),
+                       detail: UserMessage.resetLeftoverDetail(leftovers))
     }
 }

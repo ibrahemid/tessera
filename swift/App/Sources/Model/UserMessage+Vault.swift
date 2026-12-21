@@ -48,9 +48,27 @@ extension UserMessage {
 
     static func restoreDamagedTitle(vaultName: String) -> String { "Restore \(vaultName)?" }
 
+    static let resetAndRestoreTitle = "Reset and Restore Backup"
+    static let resetAndRestoreAction = "Reset and Restore"
+    static let resetAndRestoreIntro =
+        "Choose a Tessera backup and enter its password. Tessera opens it before anything is reset."
+    static let backupClosedByLock = "Tessera locked while the backup was open. Enter its password again."
+    static let backupHasNoAccounts = "This backup has no accounts to restore."
+
+    static func resetAndRestoreSummary(fileName: String, accounts n: Int) -> String {
+        "\(fileName) holds \(n) account\(n == 1 ? "" : "s")."
+    }
+
+    static let resetAndRestoreAfter = "Then Tessera starts a new vault with the accounts from this backup."
+
     static func restoreDamagedBody(source: VaultCopy, vaultName: String) -> String {
         let copy = source == .backup ? "the previous version" : "the copy from before the key change"
         return "Tessera replaces it with \(copy) and keeps the damaged file as \(vaultName).damaged."
+    }
+
+    static func restoreNewerBody(source: VaultCopy, keptName: String) -> String {
+        let copy = source == .backup ? "the previous version" : "the copy from before the key change"
+        return "Tessera replaces it with \(copy) and keeps the file the newer version saved as \(keptName)."
     }
 
     /// What a reset left of the old vault, nil when it left nothing.
@@ -76,6 +94,22 @@ extension UserMessage {
             lines.append("Some files of the old vault couldn’t go to the Trash, so Tessera deleted them.")
         }
         return lines.joined(separator: " ")
+    }
+
+    /// One line for each copy and key a reset left behind or deleted.
+    static func resetLeftoverDetail(_ leftovers: ResetLeftovers) -> [String] {
+        var lines = leftovers.keptCopies.map { "\(copyName($0)) is still on disk." }
+        lines += leftovers.deletedCopies.map { "\(copyName($0)) couldn’t go to the Trash and was deleted." }
+        switch leftovers.keptKeys {
+        case 0: break
+        case 1: lines.append("1 key of the old vault is still in this Mac’s Keychain.")
+        case let n: lines.append("\(n) keys of the old vault are still in this Mac’s Keychain.")
+        }
+        return lines
+    }
+
+    private static func copyName(_ copy: VaultCopy) -> String {
+        copy == .backup ? "The old vault’s previous version" : "The old vault’s copy from before the key change"
     }
 
     static func text(for e: VaultWriteError) -> String {

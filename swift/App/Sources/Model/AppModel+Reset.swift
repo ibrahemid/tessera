@@ -17,6 +17,21 @@ struct ResetLeftovers: Equatable, Sendable {
 extension AppModel {
     // MARK: Reset
 
+    /// Resets, then reports whether the reset left an open vault to restore into.
+    func resetForRestore() async -> Bool {
+        pendingSwitchMessage = nil
+        await resetVault()
+        return !isLocked
+    }
+
+    /// Resets, then puts the accounts of a backup opened beforehand into the
+    /// new vault. Nil when the reset didn't leave an open vault.
+    func resetAndRestore(_ backup: OpenedBackup) async -> BackupRestoreOutcome? {
+        guard lockSignal.isCurrent(backup.generation) else { return .failed(UserMessage.backupClosedByLock) }
+        guard await resetForRestore() else { return nil }
+        return await restoreAccounts(backup.accounts)
+    }
+
     /// Start over. For the built-in vault this moves the vault file, its
     /// `.bak` and its rollback copy to the Trash, deletes this Mac's keys for
     /// it, and keeps `.lock`.
@@ -45,6 +60,7 @@ extension AppModel {
                 return
             }
         }
+        await settleBeforeReset()
         var removal: BuiltInVaultRemoval?
         if store.isExternal {
             store.clearExternal()
@@ -70,8 +86,10 @@ extension AppModel {
         guard let text = UserMessage.resetLeftovers(leftovers) else { return }
         if isLocked, let opening = errorMessage {
             errorMessage = opening + " " + text
+        } else if isLocked {
+            errorMessage = text
         } else {
-            showResetProblem(text)
+            present(.failureDetail(text, detail: UserMessage.resetLeftoverDetail(leftovers)))
         }
     }
 
@@ -81,12 +99,19 @@ extension AppModel {
     private func removeBuiltInVault() async -> BuiltInVaultRemoval? {
         let vault = store.vaultURL
         let path = vault.path
+        let backupKey = store.vaultKey
         let keyring = dependencies.keyring
         let copies = damagedVaultInfo()
         var ids = Set(dependencies.registry.ids(for: path))
-        if let snapshot = try? await makeVaultTransaction().read() {
+        do {
+            let snapshot = try await makeVaultTransaction().read()
             ids.formUnion(snapshot.envelope.secureEnclaveKeyIDs)
-        }
+        } catch VaultWriteError.newerFormat {
+            newerFormatVault = vault
+            damagedVault = damagedVaultInfo()
+            showResetProblem(UserMessage.resetNeedsUpdate)
+            return nil
+        } catch {}
         if let envelope { ids.formUnion(envelope.secureEnclaveKeyIDs) }
         do {
             try dependencies.trashFile(vault)
@@ -114,6 +139,7 @@ extension AppModel {
         }
         dependencies.appKeys.delete()
         BackupLedger(defaults: dependencies.defaults).forget(vaultAt: path)
+        backupSettings.forget(vaultAt: backupKey)
         return BuiltInVaultRemoval(path: path, untrashed: untrashed, keptKeys: keptKeys,
                                    keptAppKey: dependencies.appKeys.exists && keyring.isAvailable)
     }

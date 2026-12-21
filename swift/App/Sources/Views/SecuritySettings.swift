@@ -79,6 +79,11 @@ struct FinishKeyChangeView: View {
             Text(UserMessage.finishKeyChangeExplanation)
                 .font(Typo.label(12)).foregroundStyle(Palette.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)
+            if let line = model.oldBackupsDeletionLine(isKeyChange: true) {
+                Text(line)
+                    .font(Typo.label(12)).foregroundStyle(Palette.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             PassphraseField("Recovery passphrase", text: $passphrase, focus: $focused, onSubmit: finish)
             if let error { ErrorLine(error) }
         } leading: {

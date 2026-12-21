@@ -79,12 +79,11 @@ extension AppModel {
             }
             objectWillChange.send()
         }
-        let vaultName = store.vaultURL.lastPathComponent
-        let title = UserMessage.restoreDamagedTitle(vaultName: vaultName)
-        let body = UserMessage.restoreDamagedBody(source: copy, vaultName: vaultName)
+        let plan = damagedRestorePlan(copy)
         do {
-            let restored = try await DamagedVaultRestore(location: store.location).run(from: source) {
-                Self.confirmRestore(title: title, body: body)
+            let restorer = DamagedVaultRestore(location: store.location)
+            let restored = try await restorer.run(from: source, replacing: plan.replaced) {
+                Self.confirmRestore(title: plan.title, body: plan.body)
             }
             guard restored else { return nil }
         } catch {
@@ -92,6 +91,20 @@ extension AppModel {
         }
         reopenFromStore()
         return nil
+    }
+
+    /// What a restore of `copy` keeps of the file it replaces, and how the
+    /// confirmation says so.
+    func damagedRestorePlan(_ copy: VaultCopy) -> DamagedRestorePlan {
+        let vaultName = store.vaultURL.lastPathComponent
+        let title = UserMessage.restoreDamagedTitle(vaultName: vaultName)
+        guard newerFormatVault != nil else {
+            return DamagedRestorePlan(replaced: .damaged, title: title,
+                                      body: UserMessage.restoreDamagedBody(source: copy, vaultName: vaultName))
+        }
+        let kept = DamagedVaultRestore.newerURL(for: DurableFile.resolvedTarget(store.vaultURL))
+        return DamagedRestorePlan(replaced: .newer, title: title,
+                                  body: UserMessage.restoreNewerBody(source: copy, keptName: kept.lastPathComponent))
     }
 
     func requestFolderAccess(for file: URL) -> FolderGrant {

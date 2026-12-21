@@ -9,6 +9,15 @@ extension Screenshots {
                                                report: UserMessage.removedWrapsNotice([.secureEnclave, .unknown("")]))
         let leftovers = UserMessage.resetLeftovers(ResetLeftovers(keptCopies: [.rollback], deletedCopies: [.backup],
                                                                   keptKeys: 1)) ?? ""
+        let leftoverDetail = UserMessage.resetLeftoverDetail(ResetLeftovers(keptCopies: [.rollback],
+                                                                            deletedCopies: [.backup], keptKeys: 1))
+        let backupFile = RealHome.url().appendingPathComponent("Documents/Tessera Backups/tessera-backup.json")
+        let opened = OpenedBackup(file: backupFile, accounts: accounts, generation: 0)
+        let wrongPassword = UserMessage.text(for: VaultError.wrongPassphrase, context: .restore)
+        let resetting: (AppModel) -> Void = { m in
+            m.needsReset = true
+            m.damagedVault = damagedInfo(copies: true)
+        }
         let wrongPassphrase = UserMessage.text(for: VaultError.wrongPassphrase, context: .unlock)
         return [
             Shot(screen: "security", variant: "pendingfinish", setUp: { m in
@@ -58,7 +67,43 @@ extension Screenshots {
                      m.errorMessage = leftovers
                  }, view: root),
             Shot(screen: "notice", variant: "resetleftovers", size: mainSize, chrome: .window,
-                 setUp: { $0.present(.failure(leftovers)) }, view: root),
+                 setUp: { $0.present(.failureDetail(leftovers, detail: leftoverDetail)) }, view: root),
+            Shot(screen: "restorereset", variant: "choose") { AnyView(RestoreBeforeResetView(file: nil)) },
+            Shot(screen: "restorereset", variant: "password") {
+                AnyView(RestoreBeforeResetView(file: backupFile, password: "backup-password"))
+            },
+            Shot(screen: "restorereset", variant: "decrypting") {
+                AnyView(RestoreBeforeResetView(file: backupFile, password: "backup-password", busy: true))
+            },
+            Shot(screen: "restorereset", variant: "error") {
+                AnyView(RestoreBeforeResetView(file: backupFile, password: "wrong-password", error: wrongPassword))
+            },
+            Shot(screen: "restorereset", variant: "empty") {
+                AnyView(RestoreBeforeResetView(file: backupFile, password: "backup-password",
+                                               error: UserMessage.backupHasNoAccounts))
+            },
+            Shot(screen: "restorereset", variant: "locked") {
+                AnyView(RestoreBeforeResetView(file: backupFile, error: UserMessage.backupClosedByLock))
+            },
+            Shot(screen: "restorereset", variant: "confirm", state: .locked, setUp: resetting) {
+                AnyView(RestoreBeforeResetView(file: backupFile, opened: opened))
+            },
+            Shot(screen: "restorereset", variant: "resetting", state: .locked, setUp: resetting) {
+                AnyView(RestoreBeforeResetView(file: backupFile, opened: opened, busy: true))
+            },
+            Shot(screen: "finishkeychange", variant: "backups", setUp: withBackupFolder) {
+                AnyView(FinishKeyChangeView(passphrase: ""))
+            },
+            Shot(screen: "recoverypassphrase", variant: "backups", setUp: { m in
+                addRecoveryPassphrase(m)
+                withBackupFolder(m)
+            }) {
+                AnyView(RecoveryPassphraseView(passphrase: "", confirm: ""))
+            },
+            Shot(screen: "qr", variant: "saveerror") {
+                AnyView(QRExportView(account: accounts[0], copiedSecret: false,
+                                     saveError: UserMessage.exportFailure(.diskFull, fileName: "GitHub.png")))
+            },
             Shot(screen: "recovery", variant: "error", size: mainSize, chrome: .window, state: .locked,
                  setUp: { m in
                      m.needsRecovery = true
@@ -76,6 +121,11 @@ extension Screenshots {
         let vault = RealHome.url().appendingPathComponent("Documents/Tessera/vault.json")
         return DamagedVaultInfo(vault: vault, backup: copies ? VaultSidecar.backupURL(for: vault) : nil,
                                 rollback: copies ? vault.appendingPathExtension("rollback") : nil)
+    }
+
+    private static func withBackupFolder(_ m: AppModel) {
+        let folder = RealHome.url().appendingPathComponent("Documents/Tessera Backups")
+        m.backupSettings.preview(folder: .available(folder), path: folder.path, lastResult: nil)
     }
 
     private static func addRecoveryPassphrase(_ m: AppModel) {

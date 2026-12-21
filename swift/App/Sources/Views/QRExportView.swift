@@ -1,6 +1,5 @@
 import SwiftUI
 import AppKit
-import UniformTypeIdentifiers
 import TesseraCore
 
 struct QRExportView: View {
@@ -24,8 +23,9 @@ struct QRExportView: View {
     }
 
     #if DEBUG
-    init(account: Account, copiedSecret: Bool, gate state: SecretGate.State = .open) {
+    init(account: Account, copiedSecret: Bool, gate state: SecretGate.State = .open, saveError: String? = nil) {
         self.account = account
+        _saveError = State(initialValue: saveError)
         _copied = State(initialValue: copiedSecret ? .secret : nil)
         _hasCopied = State(initialValue: copiedSecret)
         _gate = StateObject(wrappedValue: SecretGate(.setupKey, fixed: state))
@@ -119,16 +119,7 @@ struct QRExportView: View {
     }
 
     private func save(_ img: NSImage) {
-        let panel = NSSavePanel()
-        panel.nameFieldStringValue = "\(name).png"
-        panel.allowedContentTypes = [.png]
-        guard panel.runModal() == .OK, let url = panel.url else { return }
-        do {
-            try QRImage.writePNG(img, to: url)
-            saveError = nil
-        } catch {
-            saveError = UserMessage.text(for: error, context: .export, url: url)
-        }
+        Task { saveError = await model.saveQRImage(img, for: account) }
     }
 }
 

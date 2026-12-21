@@ -439,7 +439,7 @@ extension AppModel {
     private func routeReadFailure(_ error: any Error) {
         if case VaultWriteError.newerFormat = error {
             newerFormatVault = store.vaultURL
-            damagedVault = nil
+            damagedVault = damagedVaultInfo()
             errorMessage = nil
             return
         }

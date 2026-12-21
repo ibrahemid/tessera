@@ -173,7 +173,7 @@ struct AccountActionsMenu: View {
             Button("Copy Setup Key", systemImage: "key") { perform(.copySetupKey) }
             Button("Show QR Code", systemImage: "qrcode") { perform(.showQR) }
         } label: {
-            Label("Setup Secret", systemImage: "qrcode.viewfinder")
+            Label("Setup Key", systemImage: "qrcode.viewfinder")
         }
         .disabled(!state.offersSetupSecret)
         Divider()

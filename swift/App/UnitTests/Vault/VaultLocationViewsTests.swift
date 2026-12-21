@@ -37,10 +37,12 @@ final class VaultLocationViewsTests: XCTestCase {
         XCTAssertEqual(DamagedVaultView.Action.openAnother.title, "Open Another Vault File…")
     }
 
-    func testAVaultFromANewerTesseraLeadsWithTheAppStoreThenAnotherFile() throws {
+    func testAVaultFromANewerTesseraLeadsWithTheAppStoreThenItsKeptCopiesThenAnotherFile() throws {
         let info = makeInfo(in: try makeScratchDirectory())
+        let restores = DamagedVaultView.options(for: info).map(DamagedVaultView.Action.restore)
 
-        XCTAssertEqual(DamagedVaultView.actions(for: .newerFormat, info: info), [.openAppStore, .openAnother])
+        XCTAssertEqual(DamagedVaultView.actions(for: .newerFormat, info: info),
+                       [.openAppStore] + restores + [.openAnother])
         XCTAssertEqual(DamagedVaultView.actions(for: .newerFormat, info: DamagedVaultInfo(vault: info.vault, backup: nil,
                                                                                            rollback: nil)),
                        [.openAppStore, .openAnother])
@@ -49,16 +51,17 @@ final class VaultLocationViewsTests: XCTestCase {
         XCTAssertTrue(DamagedVaultView.title(for: .newerFormat).contains("Update Tessera"))
     }
 
-    func testTheNewerVaultScreenNamesTheFileAndOffersNoRestoreOrReset() throws {
+    func testTheNewerVaultScreenOffersTheCopiesTesseraKept() throws {
         let rig = try makeModelRig()
         let model = rig.makeModel()
         let file = rig.vaultURL
         model.newerFormatVault = file
+        XCTAssertEqual(CannotOpenView.info(for: .newerFormat, model: model),
+                       DamagedVaultInfo(vault: file, backup: nil, rollback: nil))
+
         model.damagedVault = makeInfo(in: file.deletingLastPathComponent())
 
-        let info = CannotOpenView.info(for: .newerFormat, model: model)
-        XCTAssertEqual(info, DamagedVaultInfo(vault: file, backup: nil, rollback: nil))
-        XCTAssertEqual(CannotOpenView.info(for: .damaged, model: model), model.damagedVault)
+        XCTAssertEqual(CannotOpenView.info(for: .newerFormat, model: model), model.damagedVault)
     }
 
     func testOpenAppStoreOpensTesseraOnTheMacAppStore() throws {
@@ -87,14 +90,14 @@ final class VaultLocationViewsTests: XCTestCase {
         XCTAssertEqual(model.vaultDisplayName(shared), model.homeRelative(shared))
         XCTAssertNotEqual(model.vaultDisplayName(shared), "Tessera’s vault")
         XCTAssertEqual(VaultLocationLabel.make(for: model), .path(model.homeRelative(shared)))
-        XCTAssertTrue(model.resetConfirmation.message.contains(model.homeRelative(shared)))
+        XCTAssertTrue(model.resetConfirmation().message.contains(model.homeRelative(shared)))
     }
 
     func testTheBuiltInVaultIsNamedInTheResetConfirmation() throws {
         let rig = try makeModelRig()
         let model = rig.makeModel()
-        XCTAssertTrue(model.resetConfirmation.message.hasPrefix("Moves Tessera’s vault to the Trash"),
-                      model.resetConfirmation.message)
+        XCTAssertTrue(model.resetConfirmation().message.hasPrefix("Moves Tessera’s vault to the Trash"),
+                      model.resetConfirmation().message)
     }
 
     func testTheCannotOpenTextsNameTheVaultAndFollowTheCopyRules() {

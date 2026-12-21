@@ -5,7 +5,7 @@ import SwiftUI
 struct RootView: View {
     @EnvironmentObject var model: AppModel
     @AppStorage(AppModel.compactPrefKey) private var compact = false
-    @State private var restoringAfterReset = false
+    @State private var restoringBeforeReset = false
     var body: some View {
         ZStack {
             Palette.background.ignoresSafeArea()
@@ -13,7 +13,7 @@ struct RootView: View {
                 if model.needsReset {
                     CannotOpenView(cause: .keyNotHere)
                 } else if model.needsRecovery {
-                    RecoveryView(onResetForRestore: { restoringAfterReset = true })
+                    RecoveryView(onResetAndRestore: { restoringBeforeReset = true })
                 } else if model.vaultUnreachable {
                     VaultUnreachableView()
                 } else if model.isOpening {
@@ -34,8 +34,8 @@ struct RootView: View {
         .tint(Palette.accentFill)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(WindowConfigurator(compact: compact))
-        .sheet(isPresented: $restoringAfterReset) {
-            RestoreBackupView { line in model.present(.info(line)) }
+        .sheet(isPresented: $restoringBeforeReset) {
+            RestoreBeforeResetView()
         }
         .task { await model.openOnLaunch() }
     }
@@ -53,33 +53,39 @@ struct LaunchView: View {
 /// The one confirm dialog in front of the destructive reset, shared by every
 /// surface that offers it. Its wording comes from the model, because reset means
 /// two different things: it deletes the built-in vault, but only disconnects an
-/// external file the tess CLI owns. Cancel is the default button. `afterReset`
-/// runs once a reset leaves an open vault.
+/// external file the tess CLI owns. It shows once queued saves and automatic
+/// backups settle, so it names the newest backup. Cancel is the default button.
 extension View {
-    func resetTesseraDialog(isPresented: Binding<Bool>, model: AppModel,
-                            afterReset: (@MainActor () -> Void)? = nil) -> some View {
-        let c = model.resetConfirmation
-        return confirmationDialog(c.title, isPresented: isPresented, titleVisibility: .visible) {
-            Button(c.action, role: .destructive) {
-                if let afterReset {
-                    Task { if await model.resetForRestore() { afterReset() } }
-                } else {
-                    model.resetTessera()
-                }
-            }
-            Button("Cancel", role: .cancel) {}.keyboardShortcut(.defaultAction)
-        } message: {
-            Text(c.message)
-        }
-        .dialogSeverity(.critical)
+    func resetTesseraDialog(isPresented: Binding<Bool>, model: AppModel) -> some View {
+        modifier(ResetTesseraDialog(isPresented: isPresented, model: model))
     }
 }
 
-extension AppModel {
-    func resetForRestore() async -> Bool {
-        pendingSwitchMessage = nil
-        await resetVault()
-        return !isLocked
+private struct ResetTesseraDialog: ViewModifier {
+    @Binding var isPresented: Bool
+    let model: AppModel
+    @State private var confirmation: ResetConfirmation?
+
+    func body(content: Content) -> some View {
+        let c = confirmation ?? model.resetConfirmation()
+        content
+            .confirmationDialog(c.title, isPresented: shown, titleVisibility: .visible) {
+                Button(c.action, role: .destructive) { model.resetTessera() }
+                Button("Cancel", role: .cancel) {}.keyboardShortcut(.defaultAction)
+            } message: {
+                Text(c.message)
+            }
+            .dialogSeverity(.critical)
+            .task(id: isPresented) {
+                guard isPresented else { return confirmation = nil }
+                let prepared = await model.prepareResetConfirmation()
+                if isPresented { confirmation = prepared }
+            }
+    }
+
+    private var shown: Binding<Bool> {
+        Binding(get: { isPresented && confirmation != nil },
+                set: { if !$0 { isPresented = false } })
     }
 }
 
@@ -209,7 +215,7 @@ struct PassphraseUnlockView: View {
 
 /// A vault this Mac can't open, damaged, newer or without a key here:
 /// restore a copy Tessera kept, open another vault file, or reset. A newer
-/// vault offers the App Store and another vault file.
+/// vault offers the App Store in place of a reset.
 struct CannotOpenView: View {
     @EnvironmentObject var model: AppModel
     let cause: DamagedVaultView.Cause
@@ -232,7 +238,7 @@ struct CannotOpenView: View {
 
     static func info(for cause: DamagedVaultView.Cause, model: AppModel) -> DamagedVaultInfo {
         let bare = DamagedVaultInfo(vault: model.newerFormatVault ?? model.store.vaultURL, backup: nil, rollback: nil)
-        return cause == .newerFormat ? bare : model.damagedVault ?? bare
+        return model.damagedVault ?? bare
     }
 }
 
@@ -258,9 +264,8 @@ struct RecoveryView: View {
     static let detail = "This Mac’s Touch ID key didn’t open the vault, and the vault has no recovery passphrase. The key stops working when this Mac’s fingerprints change."
 
     @EnvironmentObject var model: AppModel
-    var onResetForRestore: @MainActor () -> Void = {}
+    var onResetAndRestore: @MainActor () -> Void = {}
     @State private var confirmReset = false
-    @State private var restoresAfterReset = false
     var body: some View {
         VStack(spacing: 16) {
             Spacer()
@@ -280,21 +285,18 @@ struct RecoveryView: View {
             Spacer()
         }
         .padding(32)
-        .resetTesseraDialog(isPresented: $confirmReset, model: model,
-                            afterReset: restoresAfterReset ? onResetForRestore : nil)
+        .resetTesseraDialog(isPresented: $confirmReset, model: model)
     }
 
     private func run(_ action: Action) {
         switch action {
         case .resetAndRestore:
-            restoresAfterReset = true
-            confirmReset = true
+            onResetAndRestore()
         case .retryTouchID:
             model.retryUnlock()
         case .openAnother:
             model.errorMessage = model.openExistingVault()
         case .reset:
-            restoresAfterReset = false
             confirmReset = true
         }
     }
