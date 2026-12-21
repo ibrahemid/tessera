@@ -4,13 +4,13 @@ import Foundation
 /// rules are unit-testable without the app target or a sandboxed run:
 ///
 /// - An external vault (a file shared with the `tess` CLI) that is configured but
-///   missing or unresolvable must NEVER silently fall back to — or create — the
+///   missing or unresolvable must NEVER silently fall back to, or create, the
 ///   built-in container vault. That is how accounts appear to vanish.
 /// - The app must NEVER offer to delete an external file it did not create; when
 ///   an external vault can't be opened, the only outs are relocate or detach.
 ///
-/// The app layer (`VaultStore` / `AppModel`) performs the IO — resolving
-/// bookmarks, loading bytes, decrypting — and consumes these decisions.
+/// The app layer (`VaultStore` / `AppModel`) performs the IO (resolving
+/// bookmarks, loading bytes, decrypting) and consumes these decisions.
 public enum VaultOpen {
 
     /// What to do before loading, from the vault source and whether a file exists.

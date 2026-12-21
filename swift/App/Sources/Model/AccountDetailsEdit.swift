@@ -10,6 +10,15 @@ struct ParameterDraft: Equatable {
     var secretText = ""
 
     static let algorithms = ["SHA1", "SHA256", "SHA512"]
+    static let types: [OTPType] = [.totp, .hotp, .steam]
+
+    init() {
+        type = .totp
+        algorithm = "SHA1"
+        digits = 6
+        period = 30
+        counter = 0
+    }
 
     init(_ account: Account) {
         type = account.type
@@ -30,6 +39,14 @@ struct ParameterDraft: Equatable {
         }
         if new != .hotp, period <= 0 { period = 30 }
         type = new
+    }
+
+    var summary: String {
+        switch type {
+        case .steam: return "Steam · \(period)s"
+        case .hotp: return "HOTP · \(algorithm) · \(digits) digits · counter \(counter)"
+        default: return "\(type.rawValue.uppercased()) · \(algorithm) · \(digits) digits · \(period)s"
+        }
     }
 
     mutating func adopt(_ link: Account) {
@@ -76,12 +93,14 @@ enum ParameterEdit {
         case .link(let link): a.secret = link.secret
         case .invalid: throw ParameterEditError.invalidSecret
         }
+        guard a.type.isRecognized else { throw ParameterEditError.unknownType }
         try a.validate()
         return a
     }
 
     static func changesCodes(_ account: Account, draft: ParameterDraft) -> Bool {
         if secretInput(draft.secretText) != .keep { return true }
+        guard draft.type.isRecognized else { return false }
         guard let a = try? updated(account, with: draft) else { return true }
         return a.type != account.type || a.algorithm != account.algorithm || a.digits != account.digits
             || (a.type != .hotp && a.period != account.period)
@@ -97,13 +116,19 @@ enum ParameterEdit {
     }
 
     static let confirmationMessage =
-        "Tessera will show different codes. Sign-in works only if the service uses the same secret and settings."
+        "Tessera will show different codes. Sign-in works only if the service uses the same setup key and settings."
 }
 
 enum ParameterEditError: Error, Equatable {
     case invalidSecret
+    case unknownType
 
-    var text: String { "Paste a setup key or an otpauth link." }
+    var text: String {
+        switch self {
+        case .invalidSecret: return "Paste a setup key or a setup link."
+        case .unknownType: return "Update Tessera to save changes to this account."
+        }
+    }
 }
 
 enum TagDraft {
@@ -118,12 +143,19 @@ enum TagDraft {
     }
 }
 
+enum NoteEdit {
+    static func cleaned(_ raw: String) -> String { TextClean.note(raw) }
+}
+
 extension AppModel {
-    func applyDetails(_ account: Account, tags: [String], parameters draft: ParameterDraft) -> String? {
+    func applyDetails(_ account: Account, tags: [String], note: String,
+                      parameters draft: ParameterDraft) -> String? {
         do {
+            try checkAccountChange()
             guard let i = accounts.firstIndex(where: { $0.id == account.id }) else { return nil }
             var a = try ParameterEdit.updated(accounts[i], with: draft)
             a.tags = TagDraft.normalized(tags)
+            a.note = NoteEdit.cleaned(note)
             guard a != accounts[i] else { return nil }
             a.updatedAt = Int64(Date().timeIntervalSince1970)
             try stage(VaultChange.replacing(account.id, from: accounts[i], with: a))

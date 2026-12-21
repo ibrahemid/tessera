@@ -12,7 +12,7 @@ extension Importers {
     /// Reads export.data out of a 1Password 1PUX archive, the way the Go
     /// importer does. Only an entry named exactly export.data counts; names
     /// with a directory part are ignored.
-    static func parse1PUX(_ data: [UInt8]) throws -> [Account] {
+    static func parse1PUX(_ data: [UInt8], limit: Int) throws -> [Account] {
         let archive: ZipArchive
         do { archive = try ZipArchive(data) }
         catch let e as ZipError { throw ImporterError.malformed(.archive, "1password: open archive: \(e)") }
@@ -35,7 +35,7 @@ extension Importers {
         guard let doc = GoJSON(inner) else {
             throw ImporterError.malformed(.invalidJSON, "1password: export.data is not valid JSON")
         }
-        return try parse1PUXData(doc)
+        return try parse1PUXData(doc, limit: limit)
     }
 }
 

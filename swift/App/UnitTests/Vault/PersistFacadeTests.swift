@@ -131,7 +131,7 @@ final class PersistFacadeTests: XCTestCase {
         let reload: @MainActor () -> Void = { [unowned host] in
             let disk = (try? file.accounts(dek: dek)) ?? []
             reloads.entries.append((host.persistence.hasPendingCommits, Set(disk.map(\.id))))
-            host.accounts = disk
+            host.vaultAccounts = disk
         }
         file.hold()
         host.mutate(adding(VaultFixture.account("b", issuer: "Beta")))

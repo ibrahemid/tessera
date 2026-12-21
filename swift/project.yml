@@ -24,8 +24,8 @@ targets:
     settings:
       base:
         PRODUCT_NAME: Tessera
-        MARKETING_VERSION: "1.1.0"
-        CURRENT_PROJECT_VERSION: "9"
+        MARKETING_VERSION: "1.2.0"
+        CURRENT_PROJECT_VERSION: "10"
         SWIFT_VERSION: "6.0"
         ENABLE_HARDENED_RUNTIME: YES
         GENERATE_INFOPLIST_FILE: NO

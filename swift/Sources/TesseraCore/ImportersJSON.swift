@@ -9,11 +9,30 @@ import Foundation
 struct GoJSON {
     enum Kind { case null, falseValue, trueValue, number, string, array, object }
 
+    /// One value: its kind, its byte range and the index of the first node
+    /// after its subtree, in 16 bytes.
     struct Node {
+        private let startOffset: Int32
+        private var endOffset: Int32
+        private var afterIndex: Int32
         let kind: Kind
-        let start: Int
-        var end: Int
-        var after: Int
+
+        init(kind: Kind, start: Int, end: Int, after: Int) {
+            self.kind = kind
+            startOffset = Int32(start)
+            endOffset = Int32(end)
+            afterIndex = Int32(after)
+        }
+
+        var start: Int { Int(startOffset) }
+        var end: Int {
+            get { Int(endOffset) }
+            set { endOffset = Int32(newValue) }
+        }
+        var after: Int {
+            get { Int(afterIndex) }
+            set { afterIndex = Int32(newValue) }
+        }
     }
 
     static let maxDepth = 10000
@@ -22,10 +41,13 @@ struct GoJSON {
     private(set) var nodes: [Node] = []
 
     /// Parses `bytes` as exactly one JSON value surrounded by optional
-    /// whitespace. Returns nil on any syntax error or on nesting deeper than
-    /// `maxDepth`.
+    /// whitespace. Returns nil on any syntax error, on nesting deeper than
+    /// `maxDepth`, or when `bytes` is longer than `Int32.max`. A value of B
+    /// bytes has at most (B + 1) / 2 nodes, so the node list is reserved once.
     init?(_ bytes: [UInt8]) {
+        guard bytes.count <= Int32.max else { return nil }
         self.bytes = bytes
+        nodes.reserveCapacity((bytes.count + 1) / 2)
         guard parse() else { return nil }
     }
 
@@ -207,26 +229,44 @@ struct GoJSON {
 
     func kind(_ i: Int) -> Kind { nodes[i].kind }
 
-    /// The node indexes of an array's elements.
-    func elements(_ i: Int) -> [Int] {
-        var out: [Int] = []
-        var j = i + 1
-        while j < nodes[i].after {
-            out.append(j)
-            j = nodes[j].after
+    /// The node indexes of an array's elements, in input order.
+    struct Elements: Sequence, IteratorProtocol {
+        fileprivate let nodes: [Node]
+        fileprivate var cursor: Int
+        fileprivate let end: Int
+
+        mutating func next() -> Int? {
+            guard cursor < end else { return nil }
+            defer { cursor = nodes[cursor].after }
+            return cursor
         }
-        return out
     }
 
-    /// An object's members as (name node, value node) pairs in input order.
-    func members(_ i: Int) -> [(name: Int, value: Int)] {
-        var out: [(Int, Int)] = []
-        var j = i + 1
-        while j < nodes[i].after {
-            out.append((j, j + 1))
-            j = nodes[j + 1].after
+    /// An object's members as (name node, value node) pairs, in input order.
+    struct Members: Sequence, IteratorProtocol {
+        fileprivate let nodes: [Node]
+        fileprivate var cursor: Int
+        fileprivate let end: Int
+
+        mutating func next() -> (name: Int, value: Int)? {
+            guard cursor < end else { return nil }
+            defer { cursor = nodes[cursor + 1].after }
+            return (cursor, cursor + 1)
         }
-        return out
+    }
+
+    func elements(_ i: Int) -> Elements {
+        Elements(nodes: nodes, cursor: i + 1, end: nodes[i].after)
+    }
+
+    /// `elements(i)` when node `i` is an array, else an empty sequence.
+    func elements(ifArray i: Int?) -> Elements {
+        guard let i, kind(i) == .array else { return Elements(nodes: nodes, cursor: 0, end: 0) }
+        return elements(i)
+    }
+
+    func members(_ i: Int) -> Members {
+        Members(nodes: nodes, cursor: i + 1, end: nodes[i].after)
     }
 
     /// The decoded bytes of a string node: escapes resolved, an unpaired
@@ -288,41 +328,47 @@ struct GoJSON {
         String(decoding: bytes[nodes[i].start..<nodes[i].end], as: UTF8.self)
     }
 
-    /// A `map[string]json.RawMessage` view of an object: names to value
-    /// nodes, the last duplicate winning.
-    func probe(_ i: Int) -> [[UInt8]: Int] {
+    /// A `map[string]json.RawMessage` view of an object restricted to `keys`:
+    /// names to value nodes, the last duplicate winning.
+    func probe(_ i: Int, keys: Set<[UInt8]>) -> [[UInt8]: Int] {
         var out: [[UInt8]: Int] = [:]
-        for m in members(i) { out[unquotedBytes(m.name)] = m.value }
+        for m in members(i) {
+            let name = unquotedBytes(m.name)
+            if keys.contains(name) { out[name] = m.value }
+        }
         return out
     }
 
-    /// Decodes node `i` as `[]map[string]json.RawMessage`. Returns nil when Go
-    /// would fail; a null element yields an empty map.
-    func arrayOfProbes(_ i: Int) -> [[[UInt8]: Int]]? {
-        switch kind(i) {
-        case .null: return []
-        case .array:
-            var out: [[[UInt8]: Int]] = []
-            for e in elements(i) {
-                switch kind(e) {
-                case .null: out.append([:])
-                case .object: out.append(probe(e))
-                default: return nil
-                }
-            }
-            return out
-        default:
-            return nil
+    /// Reports whether object node `i` has a member named `name`.
+    func hasMember(_ i: Int, _ name: String) -> Bool {
+        guard kind(i) == .object else { return false }
+        let key = Array(name.utf8)
+        return members(i).contains { unquotedBytes($0.name) == key }
+    }
+
+    /// Reports whether node `i` is an array whose elements are all objects or
+    /// null, which is what decoding it into a slice of maps accepts, and
+    /// returns its first element.
+    func objectArray(_ i: Int) -> (ok: Bool, first: Int?) {
+        guard kind(i) == .array else { return (false, nil) }
+        var first: Int?
+        for e in elements(i) {
+            guard kind(e) == .object || kind(e) == .null else { return (false, nil) }
+            if first == nil { first = e }
         }
+        return (true, first)
     }
 }
 
-/// A Go slice as `encoding/json` fills it: a later duplicate member decodes
-/// into the elements a former one left in the backing array.
-struct GoSlice<T> {
-    var backing: [T] = []
-    var count = 0
-    var items: ArraySlice<T> { backing[..<count] }
+/// A Go slice that a decode checks in full but holds one element at a time:
+/// the arrays met for it since the last null or empty one. Element j of the
+/// slice that decoding the whole document builds is element j of each of
+/// those arrays that has one, decoded in turn into one value.
+struct GoStream<Element> {
+    fileprivate var runs: [(node: Int, count: Int)] = []
+
+    /// The slice's length.
+    var count: Int { runs.last?.count ?? 0 }
 }
 
 /// A Go `encoding/json` type error, with Go's message text.
@@ -339,6 +385,7 @@ final class GoJSONDecoder {
     let doc: GoJSON
     private let rootName: String
     private var path: [String] = []
+    private var checked = false
 
     init(_ doc: GoJSON, root: String) {
         self.doc = doc
@@ -417,23 +464,50 @@ final class GoJSONDecoder {
         }
     }
 
-    func slice<T>(_ i: Int, _ s: inout GoSlice<T>, type: String, zero: T,
-                  _ element: (Int, inout T) throws -> Void) throws {
+    /// Decodes node `i` into a streamed slice. Until the first `each`, every
+    /// element is checked by decoding it into a copy of `zero`; after that the
+    /// elements are only counted.
+    func stream<T>(_ i: Int, _ s: inout GoStream<T>, type: String, zero: T,
+                   _ element: (Int, inout T) throws -> Void) throws {
         switch doc.kind(i) {
         case .null:
-            s = GoSlice()
+            s.runs.removeAll()
         case .array:
-            var k = 0
+            var n = 0
             for e in doc.elements(i) {
-                if k == s.backing.count { s.backing.append(zero) }
-                path.append(String(k))
-                try element(e, &s.backing[k])
-                path.removeLast()
-                k += 1
+                if !checked {
+                    var scratch = zero
+                    path.append(String(n))
+                    try element(e, &scratch)
+                    path.removeLast()
+                }
+                n += 1
             }
-            if k == 0 { s = GoSlice() } else { s.count = k }
+            if n == 0 { s.runs.removeAll() } else { s.runs.append((i, n)) }
         default:
             throw typeError(kindName(i), type)
+        }
+    }
+
+    /// Calls `body` with each element of `s` in order, after the decode that
+    /// filled `s` has checked the whole document. `body` returns false to stop.
+    func each<T>(_ s: GoStream<T>, zero: T, _ element: (Int, inout T) throws -> Void,
+                 _ body: (inout T) throws -> Bool) throws {
+        checked = true
+        var cursors = s.runs.map { (next: $0.node + 1, left: $0.count) }
+        for _ in 0..<s.count {
+            var v = zero
+            var live = 0
+            for r in cursors.indices {
+                let c = cursors[r]
+                try element(c.next, &v)
+                if c.left > 1 {
+                    cursors[live] = (doc.nodes[c.next].after, c.left - 1)
+                    live += 1
+                }
+            }
+            cursors.removeLast(cursors.count - live)
+            guard try body(&v) else { return }
         }
     }
 

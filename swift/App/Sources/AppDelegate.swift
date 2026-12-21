@@ -8,8 +8,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         if SelfTest.runIfRequested() { return }
-        if SelfTestSE.runIfRequested() { return }
         #if DEBUG
+        if SelfTestSE.runIfRequested() { return }
         if MarketingShot.runIfRequested() {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { NSApp.terminate(nil) }
             return
@@ -61,7 +61,8 @@ struct QuitFlush<C: Clock> where C.Duration == Duration {
     }
 
     func shouldWait(for model: (any PendingCommitFlushing)?) -> Bool {
-        model?.hasPendingCommits ?? false
+        guard let model else { return false }
+        return model.hasPendingCommits || model.hasPendingBackups
     }
 
     func run(_ model: any PendingCommitFlushing) async -> QuitFlushOutcome {
@@ -75,6 +76,7 @@ struct QuitFlush<C: Clock> where C.Duration == Duration {
             }
             Task { @MainActor in
                 await model.settlePendingCommits()
+                await model.settlePendingBackups()
                 deadline.cancel()
                 race.finish(.settled)
             }

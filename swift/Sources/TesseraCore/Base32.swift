@@ -73,5 +73,5 @@ public enum Base32 {
         return out
     }
 
-    private static let invalidInput = AccountError.invalid("base32x: invalid base32 input")
+    private static let invalidInput = AccountError.invalid(.invalidSecret, "base32x: invalid base32 input")
 }

@@ -1,6 +1,5 @@
 import SwiftUI
 import AppKit
-import UniformTypeIdentifiers
 import TesseraCore
 
 struct QRExportView: View {
@@ -12,67 +11,82 @@ struct QRExportView: View {
     @State private var copied: Field?
     @State private var hasCopied = false
     // The account is fixed for the sheet's lifetime, but body re-evaluates every
-    // second with the ticking model — render the QR once, not per tick.
+    // second with the ticking model: render the QR once, not per tick.
     @State private var qrImage: NSImage?
     @State private var saveError: String?
     @State private var copyError: String?
+    @StateObject private var gate: SecretGate
 
     init(account: Account) {
         self.account = account
+        _gate = StateObject(wrappedValue: SecretGate(.setupKey))
     }
 
     #if DEBUG
-    init(account: Account, copiedSecret: Bool) {
+    init(account: Account, copiedSecret: Bool, gate state: SecretGate.State = .open, saveError: String? = nil) {
         self.account = account
+        _saveError = State(initialValue: saveError)
         _copied = State(initialValue: copiedSecret ? .secret : nil)
         _hasCopied = State(initialValue: copiedSecret)
+        _gate = StateObject(wrappedValue: SecretGate(.setupKey, fixed: state))
     }
     #endif
 
     private var name: String { account.displayName }
 
     var body: some View {
-        VStack(spacing: 12) {
-            VStack(spacing: 2) {
-                Text(name).font(Typo.display(16)).foregroundStyle(Palette.textPrimary)
-                Text("Move this account to another app").font(Typo.label(11)).foregroundStyle(Palette.textSecondary)
+        SheetScaffold(name, footer: .secrets(gate.state, close: { dismiss() }, retry: { Task { await showSecrets() } })) {
+            Text("Move this account to another app").font(Typo.label(12)).foregroundStyle(Palette.textSecondary)
+            if gate.isOpen {
+                secrets
+            } else if case .failed(let text) = gate.state {
+                ErrorLine(text).fixedSize(horizontal: false, vertical: true)
             }
-
-            // Export copies the SECRET / setup link (for migration), not the
-            // rotating code — copying the code here would be useless.
-            copyButton("Copy setup key", field: .secret, value: model.secretBase32(for: account))
-            copyButton("Copy setup link", field: .link, value: model.otpauthURI(for: account))
-            if let e = copyError { ErrorLine(e) }
-            if hasCopied {
-                Text("The clipboard clears \(Int(AppModel.pasteboardExpiry)) seconds after each copy.")
-                    .multilineTextAlignment(.center).font(Typo.label(11)).foregroundStyle(Palette.textSecondary)
-                    .frame(maxWidth: 240)
-                    .fixedSize(horizontal: false, vertical: true)
+        } leading: {
+            if gate.isOpen, let img = qrImage {
+                Button("Save Image…") { save(img) }.buttonStyle(.bordered)
             }
+        }
+        .background(CaptureShield())
+        .task { await showSecrets() }
+    }
 
-            if let img = qrImage {
+    private func showSecrets() async {
+        guard await gate.open(with: model) else { return dismiss() }
+        if gate.isOpen, qrImage == nil, let link = model.otpauthURI(for: account) {
+            qrImage = QRImage.generate(from: link)
+        }
+    }
+
+    @ViewBuilder private var secrets: some View {
+        // Export copies the SECRET / setup link (for migration), not the
+        // rotating code: copying the code here would be useless.
+        if let key = model.secretBase32(for: account) {
+            copyButton("Copy Setup Key", field: .secret, value: key)
+        } else {
+            ErrorLine(UserMessage.unknownTypeLeftOut).fixedSize(horizontal: false, vertical: true)
+        }
+        if let link = model.otpauthURI(for: account) { copyButton("Copy Setup Link", field: .link, value: link) }
+        if let e = copyError { ErrorLine(e) }
+        if hasCopied {
+            Text("The clipboard clears \(Int(AppModel.pasteboardExpiry)) seconds after each copy.")
+                .font(Typo.label(11)).foregroundStyle(Palette.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+
+        if let img = qrImage {
+            VStack(spacing: 8) {
                 Image(nsImage: img).interpolation(.none).resizable()
                     .frame(width: 190, height: 190)
                     .background(.white, in: RoundedRectangle(cornerRadius: 8))
-                Text("Or scan this QR with another authenticator. It contains the secret.")
+                Text("Or scan this QR with another authenticator. It contains the setup key.")
                     .multilineTextAlignment(.center).font(Typo.label(11)).foregroundStyle(Palette.textSecondary)
-                    .frame(maxWidth: 240)
+                    .frame(maxWidth: 260)
                     .fixedSize(horizontal: false, vertical: true)
-                if let e = saveError { ErrorLine(e) }
-                HStack {
-                    Button("Save image…") { save(img) }.buttonStyle(.plain).foregroundStyle(Palette.accentInk)
-                    Spacer()
-                    Button("Done") { dismiss() }.buttonStyle(.plain).foregroundStyle(Palette.textSecondary)
-                        .keyboardShortcut(.defaultAction)
-                }.font(Typo.label(12, .medium)).frame(maxWidth: 240)
-            } else {
-                Button("Done") { dismiss() }.buttonStyle(.plain).foregroundStyle(Palette.textSecondary)
-                    .keyboardShortcut(.defaultAction)
             }
+            .frame(maxWidth: .infinity)
+            if let e = saveError { ErrorLine(e) }
         }
-        .padding(24).frame(width: 300).background(Palette.background)
-        .background(CaptureShield())
-        .onAppear { qrImage = QRImage.generate(from: model.otpauthURI(for: account)) }
     }
 
     private func copyButton(_ title: String, field: Field, value: String) -> some View {
@@ -84,7 +98,7 @@ struct QRExportView: View {
                     .font(Typo.label(12, .medium)).foregroundStyle(Palette.textPrimary)
                 Spacer()
             }
-            .padding(.horizontal, 12).padding(.vertical, 9).frame(maxWidth: 240)
+            .padding(.horizontal, 12).padding(.vertical, 9).frame(maxWidth: .infinity)
             .background(Palette.surfaceHi, in: RoundedRectangle(cornerRadius: 9))
             .overlay(RoundedRectangle(cornerRadius: 9).stroke(Palette.border, lineWidth: 1))
         }
@@ -105,15 +119,18 @@ struct QRExportView: View {
     }
 
     private func save(_ img: NSImage) {
-        let panel = NSSavePanel()
-        panel.nameFieldStringValue = "\(name).png"
-        panel.allowedContentTypes = [.png]
-        guard panel.runModal() == .OK, let url = panel.url else { return }
-        do {
-            try QRImage.writePNG(img, to: url)
-            saveError = nil
-        } catch {
-            saveError = UserMessage.text(for: error, context: .export, url: url)
+        Task { saveError = await model.saveQRImage(img, for: account) }
+    }
+}
+
+extension SheetButtons {
+    /// The footer of a sheet behind the owner check: Cancel while it runs, Try Again after a failure, then Done.
+    static func secrets(_ state: SecretGate.State, close: @escaping () -> Void,
+                        retry: @escaping () -> Void) -> SheetButtons {
+        switch state {
+        case .checking: .cancel(close)
+        case .failed: .retry(retry, close: close)
+        case .open: .done(close)
         }
     }
 }

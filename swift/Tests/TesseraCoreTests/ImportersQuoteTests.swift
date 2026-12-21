@@ -7,21 +7,6 @@ final class ImportersQuoteTests: XCTestCase {
 
     private static let long = String(repeating: "X", count: 32)
 
-    func testQuoteBounded() {
-        let esc = String(UnicodeScalar(0x1B))
-        let cases: [(String, String)] = [
-            ("", #""""#),
-            ("abcdefghijklmnop", #""abcdefghijklmnop""#),
-            ("abcdefghijklmnopq", #""abcdefghijklmnop"… (17 bytes)"#),
-            ("aaaaaaaaaaaaaaa\u{20AC}", #""aaaaaaaaaaaaaaa"… (18 bytes)"#),
-            ("aaaaaaaaaaaaa\u{1F600}b", #""aaaaaaaaaaaaa"… (18 bytes)"#),
-            (String(repeating: esc, count: 20), "\"" + String(repeating: #"\x1b"#, count: 16) + "\"… (20 bytes)"),
-        ]
-        for (input, want) in cases {
-            XCTAssertEqual(Importers.quoteBounded(input), want, input)
-        }
-    }
-
     func testImporterErrorsBoundQuotedValues() {
         let long = Self.long
         let cases: [(String, String)] = [
@@ -35,6 +20,21 @@ final class ImportersQuoteTests: XCTestCase {
         for (input, want) in cases {
             XCTAssertThrowsError(try Importers.parse(Data(input.utf8)), input) { error in
                 XCTAssertEqual("\(error)", want, input)
+            }
+        }
+    }
+
+    func testImporterErrorsQuoteJSONDecodedText() {
+        let cases: [([UInt8], String)] = [
+            (Array(#"[{"secret":"JBSWY3DPEHPK3PXP","issuer":"i","label":"a","type":"aaaaaaaaaaaaa\udc00zzzz"}]"#.utf8),
+             "andotp entry \"i\": unsupported account type \"aaaaaaaaaaaaa\u{FFFD}\"\u{2026} (20 bytes)"),
+            (Array(#"[{"secret":"JBSWY3DPEHPK3PXP","issuer":"aaaaaaaaaaaaa"#.utf8) + [0x80, 0x80, 0x80, 0x80]
+                + Array(#"zzzz","label":"a","type":"x"}]"#.utf8),
+             "andotp entry \"aaaaaaaaaaaaa\u{FFFD}\"\u{2026} (29 bytes): unsupported account type \"x\""),
+        ]
+        for (input, want) in cases {
+            XCTAssertThrowsError(try Importers.parse(Data(input))) { error in
+                XCTAssertEqual("\(error)", want)
             }
         }
     }

@@ -11,17 +11,17 @@ public enum OTPAuth {
     public static func parse(_ uri: String) throws -> Account {
         let u: GoURL
         do { u = try GoURL.parse(GoText.trimSpace(uri)) } catch {
-            throw AccountError.invalid("otpauth: invalid URI")
+            throw AccountError.invalid(.invalidLink, "otpauth: invalid URI")
         }
         guard u.scheme == "otpauth" else {
-            throw AccountError.invalid("otpauth: not an otpauth uri (scheme \(GoText.quoteValue(u.scheme)))")
+            throw AccountError.invalid(.invalidLink, "otpauth: not an otpauth uri (scheme \(GoText.quoteValue(u.scheme)))")
         }
         var type: OTPType
         switch GoText.toLower(GoText.string(u.host)) {
         case "totp": type = .totp
         case "hotp": type = .hotp
         case "steam": type = .steam
-        default: throw AccountError.invalid("otpauth: unsupported type \(GoText.quoteValue(bytes: u.host))")
+        default: throw AccountError.invalid(.unsupportedType, "otpauth: unsupported type \(GoText.quoteValue(bytes: u.host))")
         }
 
         let (labelIssuer, account) = try splitLabel(u.escapedPath)
@@ -31,16 +31,17 @@ public enum OTPAuth {
         func param(_ key: String) -> [UInt8] { q[Array(key.utf8)] ?? [] }
 
         let secretParam = GoText.string(param("secret"))
-        if secretParam.isEmpty { throw AccountError.invalid("otpauth: missing secret") }
+        if secretParam.isEmpty { throw AccountError.invalid(.missingSecret, "otpauth: missing secret") }
         let secret: Data
-        do { secret = try Base32.decode(secretParam) } catch let AccountError.invalid(m) {
-            throw AccountError.invalid("otpauth: bad secret: \(m)")
+        do { secret = try Base32.decode(secretParam) } catch let AccountError.invalid(_, m) {
+            throw AccountError.invalid(.invalidSecret, "otpauth: bad secret: \(m)")
         }
 
         let iss = TextClean.text(GoText.string(param("issuer")))
         if !iss.isEmpty {
             if !issuer.isEmpty && issuer != iss {
                 throw AccountError.invalid(
+                    .issuerMismatch,
                     "otpauth: issuer mismatch (label \(GoText.quoteValue(issuer)), param \(GoText.quoteValue(iss)))")
             }
             issuer = iss
@@ -53,7 +54,7 @@ public enum OTPAuth {
         if !alg.isEmpty {
             let upper = GoText.toUpper(GoText.string(alg))
             guard ["SHA1", "SHA256", "SHA512"].contains(upper) else {
-                throw AccountError.invalid("otpauth: unsupported algorithm \(GoText.quoteValue(bytes: alg))")
+                throw AccountError.invalid(.unsupportedAlgorithm, "otpauth: unsupported algorithm \(GoText.quoteValue(bytes: alg))")
             }
             algorithm = upper
         }
@@ -63,7 +64,7 @@ public enum OTPAuth {
         if !d.isEmpty {
             let n = GoText.atoi(GoText.string(d))
             let bad = type == .steam ? n != 5 : (n.map { $0 < 6 || $0 > 8 } ?? true)
-            if bad { throw AccountError.invalid("otpauth: invalid digits \(GoText.quoteValue(bytes: d))") }
+            if bad { throw AccountError.invalid(.unsupportedDigits, "otpauth: invalid digits \(GoText.quoteValue(bytes: d))") }
             digits = n!
         }
 
@@ -71,7 +72,7 @@ public enum OTPAuth {
         let p = param("period")
         if !p.isEmpty {
             guard let n = GoText.atoi(GoText.string(p)), n > 0 else {
-                throw AccountError.invalid("otpauth: invalid period \(GoText.quoteValue(bytes: p))")
+                throw AccountError.invalid(.unsupportedPeriod, "otpauth: invalid period \(GoText.quoteValue(bytes: p))")
             }
             period = n
         }
@@ -79,9 +80,9 @@ public enum OTPAuth {
         var counter: Int64 = 0
         if type == .hotp {
             let c = param("counter")
-            if c.isEmpty { throw AccountError.invalid("otpauth: hotp requires counter") }
+            if c.isEmpty { throw AccountError.invalid(.missingCounter, "otpauth: hotp requires counter") }
             guard let n = GoText.parseInt64(GoText.string(c)), n >= 0, n <= maxCounter else {
-                throw AccountError.invalid("otpauth: invalid counter \(GoText.quoteValue(bytes: c))")
+                throw AccountError.invalid(.unsupportedCounter, "otpauth: invalid counter \(GoText.quoteValue(bytes: c))")
             }
             counter = n
         }
@@ -90,12 +91,40 @@ public enum OTPAuth {
                        algorithm: algorithm, digits: digits, period: period, counter: counter)
     }
 
-    public static func format(_ a: Account) -> String {
+    /// An account whose type this build writes no link for: a type from a newer
+    /// Tessera, or none at all. Text matches Go `otpauth.UnknownTypeError`.
+    public struct UnknownTypeError: Error, Equatable, Sendable, CustomStringConvertible, LocalizedError {
+        public let id: String
+        public let type: String
+        public init(id: String, type: String) {
+            self.id = id
+            self.type = type
+        }
+        /// The error without the account id, for a list that names the account
+        /// another way.
+        public var reason: String {
+            "unknown type \(GoQuote.quote(type)); update Tessera to export it"
+        }
+        public var description: String { "account \(GoQuote.quote(id)): \(reason)" }
+        public var errorDescription: String? { description }
+    }
+
+    /// Throws `UnknownTypeError` when the account's type is not one this build
+    /// writes a link for.
+    public static func checkType(_ a: Account) throws {
+        if case .unrecognized(let t) = a.type { throw UnknownTypeError(id: a.id, type: t) }
+    }
+
+    /// The otpauth:// URI for the account (secret base32, no padding). An
+    /// account of a type this build does not know gets no URI and an
+    /// `UnknownTypeError`.
+    public static func format(_ a: Account) throws -> String {
         let typ: String
         switch a.type {
+        case .totp: typ = "totp"
         case .hotp: typ = "hotp"
         case .steam: typ = "steam"
-        case .totp, .unrecognized: typ = "totp"
+        case .unrecognized(let t): throw UnknownTypeError(id: a.id, type: t)
         }
         var label = escapeLabelPart(a.account)
         if !a.issuer.isEmpty { label = escapeLabelPart(a.issuer) + ":" + label }
@@ -135,10 +164,10 @@ public enum OTPAuth {
         if !hasIssuer { (rawIssuer, rawAccount) = ([], Array(label)) }
         let issuer: [UInt8], account: [UInt8]
         do { issuer = try GoURL.unescape(rawIssuer, .pathSegment) } catch {
-            throw AccountError.invalid("otpauth: bad label issuer: \(error)")
+            throw AccountError.invalid(.invalidLink, "otpauth: bad label issuer: \(error)")
         }
         do { account = try GoURL.unescape(rawAccount, .pathSegment) } catch {
-            throw AccountError.invalid("otpauth: bad label account: \(error)")
+            throw AccountError.invalid(.invalidLink, "otpauth: bad label account: \(error)")
         }
         return (TextClean.text(GoText.string(issuer)), TextClean.text(GoText.string(account)))
     }
@@ -159,7 +188,7 @@ public enum OTPAuth {
                 key = try GoURL.unescape(Array(rawKey), .queryComponent)
                 value = try GoURL.unescape(Array(rawValue), .queryComponent)
             } catch {
-                throw AccountError.invalid("otpauth: invalid percent-encoding in query")
+                throw AccountError.invalid(.invalidLink, "otpauth: invalid percent-encoding in query")
             }
             if q[key] == nil { q[key] = value }
         }

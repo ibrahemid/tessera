@@ -59,7 +59,7 @@ final class FeaturesLinkIntakeTests: XCTestCase {
         let model = AppModel(demo: .populated)
         var account = VaultFixture.account("h", issuer: "Bank", type: .hotp, period: 0)
         account.counter = Account.maxCounter
-        model.accounts = [account]
+        model.vaultAccounts = [account]
 
         model.advanceHOTP(account)
 
@@ -84,7 +84,7 @@ final class FeaturesTagTests: XCTestCase {
     ]
 
     func testTagScopeShowsOnlyTaggedAccounts() {
-        XCTAssertEqual(VaultFixture.ids(VaultList.visible(accounts, scope: .tag("work"), query: "")), ["1", "2"])
+        XCTAssertEqual(VaultFixture.ids(VaultList.visible(accounts, scope: .tag("work"), query: "")), ["2", "1"])
         XCTAssertEqual(VaultFixture.ids(VaultList.visible(accounts, scope: .tag("dev"), query: "")), ["1"])
         XCTAssertEqual(VaultFixture.ids(VaultList.visible(accounts, scope: .tag("work"), query: "aws")), ["2"])
         XCTAssertTrue(VaultList.visible(accounts, scope: .tag("none"), query: "").isEmpty)
@@ -270,5 +270,24 @@ final class FeaturesParameterEditTests: XCTestCase {
         XCTAssertEqual(draft.period, 60)
         XCTAssertEqual(draft.algorithm, "SHA256")
         XCTAssertEqual(draft.type, .totp)
+    }
+
+    func testAnUnknownTypeIsNotSavedAndDoesNotChangeCodes() {
+        let a = VaultFixture.account("u", issuer: "Acme", type: .unrecognized("push"))
+        let draft = ParameterDraft(a)
+        XCTAssertThrowsError(try ParameterEdit.updated(a, with: draft)) { error in
+            XCTAssertEqual(error as? ParameterEditError, .unknownType)
+        }
+        XCTAssertFalse(ParameterEdit.changesCodes(a, draft: draft))
+        XCTAssertFalse(ParameterEdit.needsConfirmation(a, draft: draft))
+    }
+
+    func testAnUnknownTypeCanBeReplacedWithAKnownOne() throws {
+        let a = VaultFixture.account("u", issuer: "Acme", type: .unrecognized("push"))
+        var draft = ParameterDraft(a)
+        draft.setType(.totp)
+        XCTAssertEqual(try ParameterEdit.updated(a, with: draft).type, .totp)
+        XCTAssertTrue(ParameterEdit.changesCodes(a, draft: draft))
+        XCTAssertTrue(ParameterEdit.needsConfirmation(a, draft: draft))
     }
 }

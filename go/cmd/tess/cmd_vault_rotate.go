@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 
 	"github.com/ibrahemid/tessera/go/internal/secretstore"
 	"github.com/ibrahemid/tessera/go/internal/store"
@@ -12,11 +13,12 @@ import (
 	"github.com/spf13/cobra"
 )
 
-const rotationEffects = `The vault key changes, so <vault>.bak and the files in $TESSERA_BACKUP_DIR,
-which open with the old key, are deleted and today's backup is written under the
-new one. An unlock method tess cannot re-create, such as the Touch ID unlock of
-the Tessera app, is removed; the app adds it back the next time it is unlocked
-with the passphrase.`
+const rotationEffects = `The vault key changes, so <vault>.bak and this vault's backups in
+$TESSERA_BACKUP_DIR that open with the old key are deleted, except those waiting
+for tess vault backup --delete-old-key or --keep-old-key, and today's backup is
+written under the new key. An unlock method tess cannot re-create, such as the
+Touch ID unlock of the Tessera app, is removed; the app adds it back the next
+time it is unlocked with the passphrase.`
 
 func newVaultPasswdCmd() *cobra.Command {
 	return &cobra.Command{
@@ -109,8 +111,10 @@ func rotateVault(cmd *cobra.Command, changePassphrase bool) error {
 	for _, typ := range removed {
 		out(cmd, "%s", removedWrapLine(typ, changePassphrase))
 	}
-	if res != nil && len(res.Removed) > 0 {
-		out(cmd, "Deleted %s in %s that opened with the old key", backupCount(len(res.Removed)), ui.Sanitize(filepath.Dir(res.Path)))
+	if res != nil {
+		if deleted := append(slices.Clone(res.Cleaned), res.RemovedRetired...); len(deleted) > 0 {
+			out(cmd, "Deleted %s in %s that opened with the old key", backupCount(len(deleted)), ui.Sanitize(filepath.Dir(deleted[0])))
+		}
 	}
 	if changePassphrase {
 		replaceRememberedPassphrase(cmd, path, newPass)
@@ -129,11 +133,12 @@ func rotateLocked(cmd *cobra.Command, path string, dek []byte, old, newPass stri
 	if _, err := fresh.OpenWithDEK(dek); err != nil {
 		return nil, nil, &vaultChangedError{path: path}
 	}
+	rot := testBeforeRotation(path, fresh, dek)
 	removed, err := fresh.RotatePassphrase(old, newPass)
 	if err != nil {
 		return nil, nil, unlockFailure(path, old, err)
 	}
-	res, err := saveVault(cmd.ErrOrStderr(), printNote(cmd.ErrOrStderr()), path, fresh, true)
+	res, err := saveVault(cmd.ErrOrStderr(), printNote(cmd.ErrOrStderr()), path, fresh, writeInfo{Kind: writeRotate, Rotation: rot})
 	if err != nil {
 		return nil, nil, err
 	}

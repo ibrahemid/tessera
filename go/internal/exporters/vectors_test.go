@@ -173,7 +173,11 @@ func TestRegisteredMigrationExporterDrawsARandomBatchID(t *testing.T) {
 	if !ok {
 		t.Fatal("google-migration is not registered")
 	}
-	m, ok := e.(migrationExporter)
+	guarded, ok := e.(knownTypesOnly)
+	if !ok {
+		t.Fatal("the registered google-migration exporter is not behind the unknown-type guard")
+	}
+	m, ok := guarded.Exporter.(migrationExporter)
 	if !ok || m.batchID == nil {
 		t.Fatal("the registered google-migration exporter has no batch id source")
 	}
@@ -252,6 +256,13 @@ func TestSkipKinds(t *testing.T) {
 		{"google-migration", with(func(a *account.Account) { a.Period = 60 }), SkipUnsupportedPeriod},
 		{"google-migration", with(func(a *account.Account) { a.Secret = []byte{} }), SkipEmptySecret},
 		{"google-migration", with(func(a *account.Account) { a.Secret = nil }), SkipEmptySecret},
+	}
+	for _, name := range Names() {
+		cases = append(cases, struct {
+			format string
+			acct   account.Account
+			want   SkipKind
+		}{name, with(func(a *account.Account) { a.Type = "future-otp" }), SkipUnknownType})
 	}
 	for _, c := range cases {
 		e, _ := Lookup(c.format)

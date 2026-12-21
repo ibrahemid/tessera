@@ -17,8 +17,8 @@ final class OTPAuthTests: XCTestCase {
         String(uri[uri.range(of: "?")!.upperBound...])
     }
 
-    func testFormatEncodesSpaceAsPercent20() {
-        let uri = OTPAuth.format(account(issuer: "Acme Corp", account: "john@example.com"))
+    func testFormatEncodesSpaceAsPercent20() throws {
+        let uri = try OTPAuth.format(account(issuer: "Acme Corp", account: "john@example.com"))
         XCTAssertTrue(query(uri).contains("issuer=Acme%20Corp"), uri)
         XCTAssertFalse(query(uri).contains("+"), "no bare '+' in the query: \(uri)")
         XCTAssertTrue(uri.hasPrefix("otpauth://totp/Acme%20Corp:john@example.com?"), uri)
@@ -26,7 +26,7 @@ final class OTPAuthTests: XCTestCase {
 
     func testFormatEncodesLiteralPlus() throws {
         let a = account(issuer: "C++ Forum", account: "dev+x@example.com")
-        let uri = OTPAuth.format(a)
+        let uri = try OTPAuth.format(a)
         XCTAssertTrue(query(uri).contains("issuer=C%2B%2B%20Forum"), uri)
         let back = try OTPAuth.parse(uri)
         XCTAssertEqual(back.issuer, a.issuer)
@@ -76,7 +76,7 @@ final class OTPAuthTests: XCTestCase {
         ]
         for c in cases {
             let a = account(issuer: c.issuer, account: c.account)
-            let uri = OTPAuth.format(a)
+            let uri = try OTPAuth.format(a)
             let back = try OTPAuth.parse(uri)
             XCTAssertEqual(back.issuer, c.issuer, uri)
             XCTAssertEqual(back.account, c.account, uri)
@@ -135,7 +135,7 @@ final class OTPAuthTests: XCTestCase {
         for c in cases {
             let name = c["name"] as! String
             XCTAssertThrowsError(try OTPAuth.parse(c["uri"] as! String), name) { error in
-                guard case AccountError.invalid(let m) = error else {
+                guard case AccountError.invalid(_, let m) = error else {
                     XCTFail("\(name): \(error) is not AccountError.invalid")
                     return
                 }
@@ -187,7 +187,7 @@ final class OTPAuthTests: XCTestCase {
             do {
                 _ = try OTPAuth.parse(uri)
                 XCTAssertEqual(want, "", "\(uri): accepted")
-            } catch AccountError.invalid(let m) {
+            } catch AccountError.invalid(_, let m) {
                 XCTAssertEqual(m, want, uri)
             } catch {
                 XCTFail("\(uri): \(error) is not AccountError.invalid")
@@ -197,7 +197,7 @@ final class OTPAuthTests: XCTestCase {
 
     /// Go `otpauth.Format` output for the same accounts: parameters sorted by
     /// key, defaults omitted, label parts path-escaped.
-    func testFormatMatchesGo() {
+    func testFormatMatchesGo() throws {
         let secret = Data("Hello!".utf8) + Data([0xde, 0xad, 0xbe, 0xef])
         let cases: [(Account, String)] = [
             (Account(id: "", type: .totp, issuer: "Example", account: "alice@example.com", secret: secret),
@@ -216,7 +216,7 @@ final class OTPAuthTests: XCTestCase {
              "otpauth://totp/Caf%C3%A9:?issuer=Caf%C3%A9&secret=JBSWY3DPEHPK3PXP"),
         ]
         for (a, want) in cases {
-            XCTAssertEqual(OTPAuth.format(a), want)
+            XCTAssertEqual(try OTPAuth.format(a), want)
         }
     }
 
@@ -226,6 +226,44 @@ final class OTPAuthTests: XCTestCase {
             let a = try OTPAuth.parse(c["uri"] as! String)
             let back = try OTPAuth.parse(OTPAuth.format(a))
             assertAccount(back, c, c["name"] as! String)
+        }
+    }
+
+    func testFormatRefusesAnUnknownType() {
+        for raw in ["future-otp", "", "TOTP", "push"] {
+            let a = Account(id: "u-1", type: .unrecognized(raw), issuer: "Okta", account: "you@example.com",
+                            secret: Data("12345678901234567890".utf8))
+            XCTAssertThrowsError(try OTPAuth.format(a), raw) {
+                XCTAssertEqual($0 as? OTPAuth.UnknownTypeError, OTPAuth.UnknownTypeError(id: "u-1", type: raw))
+            }
+            XCTAssertThrowsError(try OTPAuth.checkType(a), raw)
+        }
+        for type in [OTPType.totp, .hotp, .steam] {
+            let a = Account(id: "k", type: type, issuer: "Acme", account: "me", secret: Data("12345678901234567890".utf8))
+            XCTAssertNoThrow(try OTPAuth.checkType(a))
+            XCTAssertTrue((try? OTPAuth.format(a))?.hasPrefix("otpauth://\(type.rawValue)/") == true)
+        }
+    }
+
+    func testUnknownTypeErrorTextMatchesGo() {
+        let e = OTPAuth.UnknownTypeError(id: "a\"b", type: "future\notp")
+        XCTAssertEqual("\(e)", #"account "a\"b": unknown type "future\notp"; update Tessera to export it"#)
+        XCTAssertEqual(e.reason, #"unknown type "future\notp"; update Tessera to export it"#)
+        XCTAssertEqual(e.errorDescription, "\(e)")
+    }
+
+    func testUnknownTypeVectorsGetNoURI() throws {
+        let v = try VectorNode.root().get("unknown_type")
+        let accounts = try CanonicalJSON.decode(v.get("payload").data)
+        let cases = try v.get("accounts").items
+        XCTAssertFalse(cases.isEmpty)
+        XCTAssertEqual(accounts.count, cases.count)
+        for (a, c) in zip(accounts, cases) {
+            XCTAssertEqual(try c.get("link_error").text, "unknown_type")
+            XCTAssertThrowsError(try OTPAuth.format(a)) {
+                XCTAssertTrue($0 is OTPAuth.UnknownTypeError)
+                XCTAssertEqual("\($0)", try? c.get("link_message").text)
+            }
         }
     }
 }

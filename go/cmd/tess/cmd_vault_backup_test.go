@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -83,7 +84,7 @@ func TestVaultInitWritesTheDayBackup(t *testing.T) {
 	}
 }
 
-func TestUnlockUpgradeIsPersistedAndBackedUp(t *testing.T) {
+func TestUnlockUpgradeIsPersistedWithoutABackup(t *testing.T) {
 	path := withVault(t)
 	dir := t.TempDir()
 	t.Setenv(backupDirEnv, dir)
@@ -99,10 +100,14 @@ func TestUnlockUpgradeIsPersistedAndBackedUp(t *testing.T) {
 	if _, err := runRoot(t, "list"); err != nil {
 		t.Fatalf("list: %v", err)
 	}
-	for _, p := range []string{path, filepath.Join(dir, "tessera-backup-20260305.json")} {
-		if got := passphraseCost(t, p); got.M != def.M || got.T != def.T || got.P != def.P {
-			t.Errorf("%s: wrap cost = %+v, want the default %+v", p, got, def)
-		}
+	if got := passphraseCost(t, path); got.M != def.M || got.T != def.T || got.P != def.P {
+		t.Errorf("wrap cost = %+v, want the default %+v", got, def)
+	}
+	if names := dirEntries(t, dir); len(names) != 0 {
+		t.Errorf("a read-only command wrote %v to the backup folder", names)
+	}
+	if _, ok := store.LoadBackupRecord(path); ok {
+		t.Error("a read-only command wrote a backup record")
 	}
 }
 
@@ -150,23 +155,34 @@ func TestSessionSaveWarnsAboutAnUnusableBackupFolder(t *testing.T) {
 	}
 }
 
-func TestBackupFailureNamesAVaultWithoutAPassphrase(t *testing.T) {
-	if got := backupFailure(store.ErrBackupNeedsPassphrase); got != "no backup written: the vault has no passphrase unlock" {
-		t.Errorf("backupFailure = %q", got)
+func TestBackupWarningNamesAVaultWithoutAPassphrase(t *testing.T) {
+	if got := backupWarning("/b", store.ErrBackupNeedsPassphrase); got != "no backup written to /b: the vault has no passphrase unlock" {
+		t.Errorf("backupWarning = %q", got)
 	}
 }
 
+// copyVault copies the vault file at path to name in dir, as a backup of it.
+func copyVault(t *testing.T, path, dir, name string) string {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dst := filepath.Join(dir, name)
+	if err := os.WriteFile(dst, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return dst
+}
+
 func TestVaultBackupWritesToTheVariableFolder(t *testing.T) {
-	withVault(t)
+	path := withVault(t)
 	initVault(t)
 	dir := t.TempDir()
 	t.Setenv(backupDirEnv, dir)
 	stubClock(t, time.Date(2026, 3, 5, 12, 0, 0, 0, time.UTC))
 	for day := 1; day <= store.BackupRetention+1; day++ {
-		name := fmt.Sprintf("tessera-backup-202501%02d.json", day)
-		if err := os.WriteFile(filepath.Join(dir, name), []byte("{}"), 0o600); err != nil {
-			t.Fatal(err)
-		}
+		copyVault(t, path, dir, fmt.Sprintf("tessera-backup-202501%02d.json", day))
 	}
 
 	stdout, stderr, err := runRootStreams(t, "vault", "backup")
@@ -218,5 +234,140 @@ func TestVaultBackupNeedsAUsableFolder(t *testing.T) {
 	_, stderr, err = runRootStreams(t, "vault", "backup", "--to", missing)
 	if err == nil || !strings.Contains(stderr, "the backup folder "+missing+" does not exist") {
 		t.Errorf("missing --to folder: err = %v, stderr = %q", err, stderr)
+	}
+}
+
+func TestDeleteOldKeyDeletesUndecided(t *testing.T) {
+	path, dir, waiting, _ := withUndecidedBackups(t, "tessera-backup-20260301.json", "tessera-backup-20260302.json")
+	day := dayFile(dir, backupDay2)
+
+	stdout, stderr, err := runRootStreams(t, "vault", "backup", "--delete-old-key")
+	if err != nil {
+		t.Fatalf("backup: %v\n%s", err, stderr)
+	}
+	if want := "Wrote " + day + "\nDeleted 3 older backups\n"; stdout != want || stderr != "" {
+		t.Errorf("stdout = %q, stderr = %q; want %q", stdout, stderr, want)
+	}
+	for _, p := range waiting {
+		if _, err := os.Stat(p); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("%s is still there: %v", p, err)
+		}
+	}
+	assertFiles(t, dir, day)
+	rec := backupRecord(t, path)
+	if len(rec.Undecided) != 0 || rec.UndecidedFiles != 0 || rec.CleanupOwed {
+		t.Errorf("record = %+v, want nothing undecided or owed", rec)
+	}
+	if got := statusOldKeyBackups(t); got != 0 {
+		t.Errorf("status --json old_key_backups = %d", got)
+	}
+}
+
+func TestKeepOldKeyKeepsFiles(t *testing.T) {
+	var names []string
+	for day := 1; day <= 31; day++ {
+		names = append(names, fmt.Sprintf("tessera-backup-202501%02d.json", day))
+	}
+	path, dir, waiting, _ := withUndecidedBackups(t, names...)
+	day := dayFile(dir, backupDay2)
+
+	stdout, stderr, err := runRootStreams(t, "vault", "backup", "--keep-old-key")
+	if err != nil {
+		t.Fatalf("backup: %v\n%s", err, stderr)
+	}
+	if want := "Wrote " + day + "\nKept 32 backups in " + dir + "\n"; stdout != want || stderr != "" {
+		t.Errorf("stdout = %q, stderr = %q; want %q", stdout, stderr, want)
+	}
+	stubClock(t, backupDay3)
+	if got := addAccount(t, "Gamma"); got != "" {
+		t.Errorf("a write after --keep-old-key warned: %q", got)
+	}
+	assertFiles(t, dir, append(waiting, day, dayFile(dir, backupDay3))...)
+	if rec := backupRecord(t, path); len(rec.Undecided) != 0 || rec.UndecidedFiles != 0 {
+		t.Errorf("record = %+v, want nothing undecided", rec)
+	}
+}
+
+func TestDecisionFlagsNeedUndecided(t *testing.T) {
+	_, dir := withBackups(t)
+	initVault(t)
+	before := treeState(t, dir)
+
+	for _, flag := range []string{"--delete-old-key", "--keep-old-key"} {
+		_, stderr, err := runRootStreams(t, "vault", "backup", flag)
+		var nothing *nothingUndecidedError
+		if !errors.As(err, &nothing) || !strings.Contains(stderr, "no backups in "+dir+" are waiting for --delete-old-key or --keep-old-key") {
+			t.Errorf("%s: err = %v, stderr = %q", flag, err, stderr)
+		}
+	}
+	if got := treeState(t, dir); !maps.Equal(got, before) {
+		t.Errorf("a refused decision changed the backup folder")
+	}
+}
+
+func TestDecisionFlagsExclusive(t *testing.T) {
+	_, dir, _, _ := withUndecidedBackups(t)
+	before := treeState(t, dir)
+
+	_, stderr, err := runRootStreams(t, "vault", "backup", "--delete-old-key", "--keep-old-key")
+	if err == nil || !strings.Contains(stderr, "delete-old-key") || !strings.Contains(stderr, "keep-old-key") {
+		t.Errorf("err = %v, stderr = %q", err, stderr)
+	}
+	if got := treeState(t, dir); !maps.Equal(got, before) {
+		t.Errorf("a refused decision changed the backup folder")
+	}
+}
+
+func TestDecisionFlagsRejectOtherFolder(t *testing.T) {
+	_, dir := withBackups(t)
+	initVault(t)
+	other := t.TempDir()
+
+	if _, _, err := runRootStreams(t, "vault", "backup", "--delete-old-key", "--to", other); !errors.Is(err, errDecisionOtherFolder) {
+		t.Errorf("--to another folder: err = %v", err)
+	}
+	var nothing *nothingUndecidedError
+	if _, _, err := runRootStreams(t, "vault", "backup", "--keep-old-key", "--to", dir); !errors.As(err, &nothing) {
+		t.Errorf("--to the variable folder: err = %v, want the nothing-waiting error", err)
+	}
+	t.Setenv(backupDirEnv, "")
+	if _, _, err := runRootStreams(t, "vault", "backup", "--delete-old-key", "--to", dir); !errors.Is(err, errDecisionOtherFolder) {
+		t.Errorf("no variable: err = %v", err)
+	}
+	if names := dirEntries(t, other); len(names) != 0 {
+		t.Errorf("a refused decision wrote %v", names)
+	}
+}
+
+func TestBackupToOtherFolderKeepsDebt(t *testing.T) {
+	path, dir := withBackups(t)
+	initVault(t)
+	day := dayFile(dir, backupDay1)
+	older := copyVault(t, path, dir, "tessera-backup-20260301.json")
+	other := t.TempDir()
+	outside := copyVault(t, path, other, "tessera-backup-20260302.json")
+	t.Setenv(backupDirEnv, "")
+	rekeyVault(t)
+	t.Setenv(backupDirEnv, dir)
+	if !backupRecord(t, path).CleanupOwed {
+		t.Fatal("setup: the rotation owes no cleanup")
+	}
+
+	if _, stderr, err := runRootStreams(t, "vault", "backup", "--to", other); err != nil {
+		t.Fatalf("backup: %v\n%s", err, stderr)
+	}
+	assertFiles(t, other, outside, dayFile(other, backupDay1))
+	assertFiles(t, dir, day, older)
+	if !backupRecord(t, path).CleanupOwed {
+		t.Fatal("a backup to another folder settled the cleanup")
+	}
+
+	if got := addAccount(t, "Alpha"); got != "" {
+		t.Errorf("warnings: %q", got)
+	}
+	assertFiles(t, dir, day)
+	assertFiles(t, other, outside, dayFile(other, backupDay1))
+	if backupRecord(t, path).CleanupOwed {
+		t.Error("the cleanup is still owed after it deleted every old-key file")
 	}
 }

@@ -34,10 +34,12 @@ struct VaultLocationSection: View {
                 .font(Typo.label(11)).foregroundStyle(Palette.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)
             if let folder = Self.grantFolder(for: location) {
-                VaultActionButton(
-                    title: "Allow folder access…",
-                    subtitle: "Choose \(displayPath(folder))."
-                ) { message = grantFolderAccess() }
+                VStack(alignment: .leading, spacing: 6) {
+                    Button("Allow Folder Access…") { message = grantFolderAccess() }
+                    Text("Choose \(displayPath(folder)).")
+                        .font(Typo.label(11)).foregroundStyle(Palette.textSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
             if let message { ErrorLine(message) }
         }

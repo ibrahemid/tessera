@@ -43,9 +43,8 @@ final class InterfaceSidebarTests: XCTestCase {
         }
     }
 
-    private func hostVault(compact: Bool) throws -> (NSWindow, UserDefaults, String) {
-        let suite = "tessera.tests.\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+    private func hostVault(compact: Bool) throws -> (NSWindow, UserDefaults) {
+        let defaults = try makeThrowawayDefaults()
         defaults.set(compact, forKey: AppModel.compactPrefKey)
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 920, height: 620),
                               styleMask: [.titled, .closable, .resizable, .fullSizeContentView],
@@ -55,7 +54,7 @@ final class InterfaceSidebarTests: XCTestCase {
             .environmentObject(AppModel(demo: .populated))
             .defaultAppStorage(defaults))
         window.orderFrontRegardless()
-        return (window, defaults, suite)
+        return (window, defaults)
     }
 
     private func columns(in window: NSWindow) -> (sidebar: CGRect, detail: CGRect)? {
@@ -67,8 +66,9 @@ final class InterfaceSidebarTests: XCTestCase {
     }
 
     private func showsSidebarAtItsIdealWidth(_ window: NSWindow) -> Bool {
-        guard let c = columns(in: window) else { return false }
-        return c.sidebar.minX == 0 && c.sidebar.width == sidebarIdealWidth && c.detail.minX >= c.sidebar.maxX
+        guard let c = columns(in: window), let content = window.contentView?.bounds else { return false }
+        return c.sidebar.minX >= content.minX && c.sidebar.maxX <= content.maxX
+            && c.sidebar.width == sidebarIdealWidth && c.detail.minX >= c.sidebar.maxX
     }
 
     private func showsDetailAcrossTheWindow(_ window: NSWindow) -> Bool {
@@ -80,49 +80,36 @@ final class InterfaceSidebarTests: XCTestCase {
         return "; scroll view frames \(frames) on \(ProcessInfo.processInfo.operatingSystemVersionString)"
     }
 
-    private func expectFailureBeforeMacOS27() {
-        if #unavailable(macOS 27) {
-            let options = XCTExpectedFailure.Options()
-            options.isStrict = false
-            XCTExpectFailure("split view column frames are verified on macOS 27 only", options: options)
-        }
-    }
-
     private func hasSidebarToggle(_ window: NSWindow) -> Bool {
         window.toolbar?.items.contains { $0.itemIdentifier.rawValue.contains(toggleIdentifier) } ?? false
     }
 
-    func testWindowLayoutShowsTheSidebarAtItsIdealWidthWithItsToggle() async throws {
-        expectFailureBeforeMacOS27()
-        let (window, _, suite) = try hostVault(compact: false)
-        defer {
-            window.close()
-            UserDefaults().removePersistentDomain(forName: suite)
-        }
+    func testColumnsFollowTheLayout() {
+        XCTAssertEqual(VaultColumns.visibility(compact: false), .all)
+        XCTAssertEqual(VaultColumns.visibility(compact: true), .detailOnly)
+    }
+
+    func testWindowLayoutShowsTheSidebarAtItsIdealWidthWithoutAToggle() async throws {
+        let (window, _) = try hostVault(compact: false)
+        defer { window.close() }
+        await waitUntil("toolbar items") { (window.toolbar?.items.count ?? 0) > 0 }
         await waitUntilSteady("sidebar at its ideal width", observed: { self.columnFrames(window) }) {
             showsSidebarAtItsIdealWidth(window)
         }
-        XCTAssertTrue(hasSidebarToggle(window))
+        XCTAssertFalse(hasSidebarToggle(window))
     }
 
     func testCompactLayoutHasNoSidebarToggle() async throws {
-        let (window, _, suite) = try hostVault(compact: true)
-        defer {
-            window.close()
-            UserDefaults().removePersistentDomain(forName: suite)
-        }
+        let (window, _) = try hostVault(compact: true)
+        defer { window.close() }
         await waitUntil("toolbar items") { (window.toolbar?.items.count ?? 0) > 0 }
         await waitUntil("detail column across the window") { showsDetailAcrossTheWindow(window) }
         XCTAssertFalse(hasSidebarToggle(window))
     }
 
-    func testLeavingCompactRightAfterLaunchShowsTheSidebarAtItsIdealWidthWithItsToggle() async throws {
-        expectFailureBeforeMacOS27()
-        let (window, defaults, suite) = try hostVault(compact: true)
-        defer {
-            window.close()
-            UserDefaults().removePersistentDomain(forName: suite)
-        }
+    func testLeavingCompactRightAfterLaunchShowsTheSidebarAtItsIdealWidthWithoutAToggle() async throws {
+        let (window, defaults) = try hostVault(compact: true)
+        defer { window.close() }
         await waitUntil("toolbar items") { (window.toolbar?.items.count ?? 0) > 0 }
         await waitUntil("detail column across the window") { showsDetailAcrossTheWindow(window) }
 
@@ -130,28 +117,24 @@ final class InterfaceSidebarTests: XCTestCase {
         await waitUntilSteady("sidebar at its ideal width beside the detail", observed: { self.columnFrames(window) }) {
             showsSidebarAtItsIdealWidth(window)
         }
-        await waitUntil("sidebar toggle back in the toolbar") { hasSidebarToggle(window) }
+        XCTAssertFalse(hasSidebarToggle(window))
     }
 
-    func testCompactRoundTripRestoresTheSidebarAndItsToggle() async throws {
-        expectFailureBeforeMacOS27()
-        let (window, defaults, suite) = try hostVault(compact: false)
-        defer {
-            window.close()
-            UserDefaults().removePersistentDomain(forName: suite)
-        }
+    func testCompactRoundTripRestoresTheSidebarWithoutAToggle() async throws {
+        let (window, defaults) = try hostVault(compact: false)
+        defer { window.close() }
         await waitUntilSteady("sidebar at its ideal width", observed: { self.columnFrames(window) }) {
             showsSidebarAtItsIdealWidth(window)
         }
 
         defaults.set(true, forKey: AppModel.compactPrefKey)
         await waitUntilSteady("detail column across the window") { showsDetailAcrossTheWindow(window) }
-        await waitUntil("sidebar toggle removed") { !hasSidebarToggle(window) }
+        XCTAssertFalse(hasSidebarToggle(window))
 
         defaults.set(false, forKey: AppModel.compactPrefKey)
         await waitUntilSteady("sidebar at its ideal width beside the detail", observed: { self.columnFrames(window) }) {
             showsSidebarAtItsIdealWidth(window)
         }
-        await waitUntil("sidebar toggle back in the toolbar") { hasSidebarToggle(window) }
+        XCTAssertFalse(hasSidebarToggle(window))
     }
 }

@@ -73,22 +73,40 @@ struct FieldBox<Content: View>: View {
             .textFieldStyle(.plain).font(Typo.label(13)).foregroundStyle(Palette.textPrimary)
             .padding(.horizontal, 11).padding(.vertical, 9)
             .background(Palette.surfaceHi, in: RoundedRectangle(cornerRadius: 9))
-            .overlay(RoundedRectangle(cornerRadius: 9).stroke(Palette.border, lineWidth: 1))
+            .overlay(RoundedRectangle(cornerRadius: 9).stroke(Palette.fieldBorder, lineWidth: 1))
     }
 }
 
-/// Native prominent action button — the default (Return) action in a dialog.
+/// A field with its name above it.
+struct LabeledField<Content: View>: View {
+    let label: String
+    @ViewBuilder var content: Content
+
+    init(_ label: String, @ViewBuilder content: () -> Content) {
+        self.label = label
+        self.content = content()
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(label).font(Typo.label(11, .medium)).foregroundStyle(Palette.textSecondary)
+            FieldBox { content }
+        }
+    }
+}
+
+/// Native prominent action button: the default (Return) action in a dialog.
 /// Replaces the custom fixed-size gold pill, which rendered cramped.
 struct ActionButton: View {
-    let title: String; var enabled: Bool; var action: () -> Void
-    init(_ title: String, enabled: Bool = true, action: @escaping () -> Void) {
-        self.title = title; self.enabled = enabled; self.action = action
+    let title: String; var enabled: Bool; var isDefault: Bool; var action: () -> Void
+    init(_ title: String, enabled: Bool = true, isDefault: Bool = true, action: @escaping () -> Void) {
+        self.title = title; self.enabled = enabled; self.isDefault = isDefault; self.action = action
     }
     var body: some View {
         Button(title, action: action)
             .buttonStyle(.borderedProminent)
             .tint(Palette.accentFill)
-            .keyboardShortcut(.defaultAction)
+            .keyboardShortcut(isDefault ? .defaultAction : nil)
             .disabled(!enabled)
     }
 }
@@ -112,7 +130,7 @@ struct PrimaryButton: View {
     }
 }
 
-/// A Settings row action carrying a subtitle that spells out what it does — used
+/// A Settings row action carrying a subtitle that spells out what it does, used
 /// to separate switching the active vault from restoring a backup, two flows that
 /// otherwise look identical.
 struct VaultActionButton: View {
@@ -149,6 +167,7 @@ struct FilterPill: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }
 
@@ -186,6 +205,27 @@ struct NoticeLine: View {
         switch notice {
         case .info(let text): StatusLine(text)
         case .failure(let text): ErrorLine(text)
+        case .failureDetail(let text, let detail):
+            VStack(alignment: .leading, spacing: 4) {
+                ErrorLine(text)
+                DisclosureGroup("Details") {
+                    VStack(alignment: .leading, spacing: 2) {
+                        ForEach(detail, id: \.self) { line in
+                            Text(line).font(Typo.label(12)).foregroundStyle(Palette.textSecondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.top, 2)
+                }
+                .font(Typo.label(12))
+            }
+        case .undoable(let text, let action):
+            HStack(spacing: 10) {
+                StatusLine(text)
+                ActionButton(action.title, isDefault: false) { action.perform() }
+                    .controlSize(.small)
+            }
         }
     }
 }
@@ -197,15 +237,12 @@ struct EmptyState: View {
         VStack(spacing: 12) {
             MosaicMark(side: 44)
             Text("No accounts yet").font(Typo.display(16)).foregroundStyle(Palette.textPrimary)
-            Text("Add your first account from an otpauth link or a QR code on screen.")
+            Text("Add your first account from a setup link or a QR code on screen.")
                 .multilineTextAlignment(.center).font(Typo.label(12)).foregroundStyle(Palette.textSecondary).frame(maxWidth: 320)
-            Button(action: add) {
-                Label("Add account", systemImage: "plus").font(Typo.label(12, .semibold)).foregroundStyle(Palette.accentInk)
-            }.buttonStyle(.plain).padding(.top, 2)
+            Button(action: add) { Label("Add Account", systemImage: "plus") }
+                .buttonStyle(.borderedProminent).tint(Palette.accentFill).padding(.top, 2)
             if let openExisting {
-                Button(action: openExisting) {
-                    Text("Use a vault created by the tess CLI").font(Typo.label(12)).foregroundStyle(Palette.textSecondary)
-                }.buttonStyle(.plain)
+                Button("Use a Vault Created by tess…", action: openExisting).buttonStyle(.bordered)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -214,9 +251,9 @@ struct EmptyState: View {
 
 // MARK: Window chrome
 
-/// Reaches the hosting NSWindow to give Tessera one seamless titlebar — the
+/// Reaches the hosting NSWindow to give Tessera one seamless titlebar: the
 /// content background runs continuously under the traffic lights instead of
-/// leaving a detached strip — and narrows the window when Compact is on.
+/// leaving a detached strip, and narrows the window when Compact is on.
 ///
 /// Xcode-gated: titlebar appearance and window resizing only render under a real
 /// AppKit window, so this is verified by building the app, not in a preview.

@@ -74,7 +74,8 @@ final class InMemoryVaultFile: VaultTransaction {
             s.envelope = commit.envelope
             s.revision += 1
             return CommittedVault(envelope: commit.envelope, accounts: commit.accounts, dek: commit.dek,
-                                  bytes: try commit.envelope.encoded(), modifiedAt: Self.modified(s.revision))
+                                  bytes: try commit.envelope.encoded(), modifiedAt: Self.modified(s.revision),
+                                  isRotation: commit.isRotation, appKeyWrapSalt: commit.appKeyWrapSalt)
         }
     }
 
@@ -83,13 +84,9 @@ final class InMemoryVaultFile: VaultTransaction {
             s.envelope = commit.envelope
             s.revision += 1
             return CommittedVault(envelope: commit.envelope, accounts: commit.accounts, dek: commit.dek,
-                                  bytes: try commit.envelope.encoded(), modifiedAt: Self.modified(s.revision))
+                                  bytes: try commit.envelope.encoded(), modifiedAt: Self.modified(s.revision),
+                                  isRotation: commit.isRotation, appKeyWrapSalt: commit.appKeyWrapSalt)
         }
-    }
-
-    func restore(verbatim bytes: Data) async throws {
-        let envelope = try Envelope.decode(bytes)
-        replace(with: envelope)
     }
 
     func restore(verbatim bytes: Data, ifStill committed: Data) async throws -> RestoreOutcome {
@@ -131,7 +128,8 @@ final class InMemoryVaultFile: VaultTransaction {
 
 @MainActor
 final class PersistHost: VaultPersisting {
-    var accounts: [Account] = [] { didSet { history.append(accounts) } }
+    var vaultAccounts: [Account] = [] { didSet { history.append(vaultAccounts) } }
+    var accounts: [Account] { vaultAccounts }
     var envelope: Envelope?
     var dek: Data?
     var lastVaultModified: Date?
@@ -143,22 +141,31 @@ final class PersistHost: VaultPersisting {
     private(set) var lockReasons: [LockReason] = []
     private(set) var copied: [String] = []
     var copySucceeds = true
+    var hasPendingBackups = false
+    var backupGate: TestGate?
+    private(set) var backupsSettled = 0
     let file: InMemoryVaultFile
 
     init(file: InMemoryVaultFile, dek: Data) throws {
         self.file = file
         self.dek = dek
         envelope = file.envelope
-        accounts = try file.accounts(dek: dek)
+        vaultAccounts = try file.accounts(dek: dek)
     }
 
     func makeVaultTransaction() -> any VaultTransaction { file }
+
+    func settlePendingBackups() async {
+        if let backupGate { await backupGate.wait() }
+        hasPendingBackups = false
+        backupsSettled += 1
+    }
 
     func lock(reason: LockReason) {
         lockGeneration &+= 1
         lockReasons.append(reason)
         isLocked = true
-        accounts = []
+        vaultAccounts = []
         envelope = nil
         dek = nil
     }
@@ -167,7 +174,7 @@ final class PersistHost: VaultPersisting {
         isLocked = false
         self.dek = dek
         envelope = file.envelope
-        accounts = (try? file.accounts(dek: dek)) ?? []
+        vaultAccounts = (try? file.accounts(dek: dek)) ?? []
     }
 
     func rotateKey() async -> Data? {
@@ -187,7 +194,9 @@ final class PersistHost: VaultPersisting {
         return true
     }
 
-    func announce(_ text: String) { notice = .info(text) }
+    func present(_ notice: AppModel.Notice, source: NoticeSource) { self.notice = notice }
+
+    func announce(_ text: String) { present(.info(text), source: .action) }
 }
 
 @MainActor

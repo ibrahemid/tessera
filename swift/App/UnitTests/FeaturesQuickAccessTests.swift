@@ -76,9 +76,17 @@ final class FeaturesQuickAccessListTests: XCTestCase {
     func testVisibleAccountsFollowTheQuery() {
         let accounts = [VaultFixture.account("1", issuer: "GitHub"), VaultFixture.account("2", issuer: "AWS")]
         var list = QuickAccessList()
-        XCTAssertEqual(VaultFixture.ids(list.visible(accounts)), ["1", "2"])
+        XCTAssertEqual(VaultFixture.ids(list.visible(accounts)), ["2", "1"])
         list.query = "git"
         XCTAssertEqual(VaultFixture.ids(list.visible(accounts)), ["1"])
+    }
+
+    func testTheCopiedRowHoldsBeforeThePanelCloses() {
+        XCTAssertEqual(QuickAccessList.copiedFlagHold(reduceMotion: false), .milliseconds(300))
+    }
+
+    func testReduceMotionClosesThePanelWithoutTheCopiedFlag() {
+        XCTAssertNil(QuickAccessList.copiedFlagHold(reduceMotion: true))
     }
 }
 
@@ -108,7 +116,7 @@ final class FeaturesQuickAccessModelTests: XCTestCase {
     private let time = Date(timeIntervalSince1970: 1_800_000_012)
 
     private func pasteboard() -> NSPasteboard {
-        let board = NSPasteboard(name: NSPasteboard.Name("tessera.tests.\(UUID().uuidString)"))
+        let board = NSPasteboard(name: NSPasteboard.Name("tessera.test-pasteboard.\(UUID().uuidString)"))
         addTeardownBlock { @MainActor in board.releaseGlobally() }
         return board
     }
@@ -157,5 +165,94 @@ final class FeaturesQuickAccessModelTests: XCTestCase {
         model.isLocked = true
         XCTAssertFalse(model.copyFromQuickAccess(account, at: time, to: board))
         XCTAssertNil(board.string(forType: .string))
+    }
+}
+
+@MainActor
+private final class QuickAccessListProbe {
+    var list = QuickAccessList()
+}
+
+@MainActor
+final class FeaturesQuickAccessKeyboardTests: XCTestCase {
+    @MainActor private struct Panel {
+        let window: KeyRecordingWindow
+        let probe: QuickAccessListProbe
+        let accounts: [Account]
+
+        var order: [String] { probe.list.visible(accounts).map(\.id) }
+        var highlighted: String? { probe.list.target(in: order) }
+    }
+
+    private func hostPanel() async -> Panel {
+        let model = AppModel(demo: .populated)
+        let probe = QuickAccessListProbe()
+        let window = KeyRecordingWindow(contentRect: NSRect(x: 0, y: 0, width: QuickAccessView.width, height: 480),
+                                        styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = NSHostingView(rootView: QuickAccessView(clock: QuickAccessClock(), hideCodes: false,
+                                                                     onListChange: { probe.list = $0 })
+            .environmentObject(model))
+        window.orderFrontRegardless()
+        window.makeKey()
+        await HostedKeys.waitUntilSteady("quick access search focus") { window.firstResponder is NSTextView }
+        return Panel(window: window, probe: probe, accounts: model.accounts)
+    }
+
+    private func state(_ panel: Panel) -> () -> String {
+        {
+            "; highlighted \(String(describing: panel.highlighted)) in \(panel.order), "
+                + "first responder \(String(describing: panel.window.firstResponder)), "
+                + "arrows dispatched \(panel.window.arrowsDispatched) "
+                + "on \(ProcessInfo.processInfo.operatingSystemVersionString)"
+        }
+    }
+
+    func testEachArrowPressInSearchMovesTheHighlightOneRow() async throws {
+        let panel = await hostPanel()
+        defer { panel.window.close() }
+        let order = panel.order
+        XCTAssertGreaterThanOrEqual(order.count, 3)
+        XCTAssertNil(panel.highlighted)
+
+        HostedKeys.arrow(down: true, in: panel.window)
+        await HostedKeys.waitUntilSteady("first row highlighted", observed: state(panel)) {
+            panel.highlighted == order[0]
+        }
+        HostedKeys.arrow(down: true, in: panel.window)
+        await HostedKeys.waitUntilSteady("second row highlighted", observed: state(panel)) {
+            panel.highlighted == order[1]
+        }
+        HostedKeys.arrow(down: false, in: panel.window)
+        await HostedKeys.waitUntilSteady("first row highlighted again", observed: state(panel)) {
+            panel.highlighted == order[0]
+        }
+
+        XCTAssertEqual(panel.window.arrowsDispatched, 0, "search arrows also reached the window's own key dispatch")
+        XCTAssertEqual((panel.window.firstResponder as? NSTextView)?.string, "", "search arrows edited the search text")
+    }
+
+    func testArrowStaysWithTheSearchFieldWhileTextIsBeingComposed() async throws {
+        let panel = await hostPanel()
+        defer { panel.window.close() }
+        HostedKeys.arrow(down: true, in: panel.window)
+        await HostedKeys.waitUntilSteady("first row highlighted", observed: state(panel)) {
+            panel.highlighted == panel.order.first
+        }
+
+        let editor = try XCTUnwrap(panel.window.firstResponder as? NSTextView)
+        editor.setMarkedText("i", selectedRange: NSRange(location: 1, length: 0),
+                             replacementRange: NSRange(location: NSNotFound, length: 0))
+        XCTAssertTrue(editor.hasMarkedText())
+        await HostedKeys.waitUntilSteady("composition settled", observed: state(panel)) {
+            panel.order.count >= 2 && panel.highlighted == panel.order.first
+        }
+        let composing = panel.highlighted
+
+        HostedKeys.arrow(down: true, in: panel.window)
+        await HostedKeys.waitUntilSteady("composition kept the arrow", observed: state(panel)) {
+            panel.highlighted == composing
+        }
+        XCTAssertEqual(panel.window.arrowsDispatched, 1, "the arrow never reached the search field")
     }
 }

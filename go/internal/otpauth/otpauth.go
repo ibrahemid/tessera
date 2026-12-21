@@ -207,15 +207,42 @@ func escapeLabelPart(s string) string {
 	return strings.ReplaceAll(url.PathEscape(s), ":", "%3A")
 }
 
-// Format emits an otpauth:// URI for the account (secret base32, no padding).
-func Format(a account.Account) string {
-	typ := "totp"
+// UnknownTypeError reports an account whose type this build writes no link
+// for: a type from a newer Tessera, or none at all.
+type UnknownTypeError struct {
+	ID   string
+	Type account.Type
+}
+
+func (e *UnknownTypeError) Error() string {
+	return fmt.Sprintf("account %q: %s", e.ID, e.Reason())
+}
+
+// Reason is the error without the account id, for a list that names the
+// account another way.
+func (e *UnknownTypeError) Reason() string {
+	return fmt.Sprintf("unknown type %q; update Tessera to export it", string(e.Type))
+}
+
+// CheckType returns an *UnknownTypeError when the account's type is not one
+// this build writes a link for.
+func CheckType(a account.Account) error {
 	switch a.Type {
-	case account.HOTP:
-		typ = "hotp"
-	case account.Steam:
-		typ = "steam"
+	case account.TOTP, account.HOTP, account.Steam:
+		return nil
+	default:
+		return &UnknownTypeError{ID: a.ID, Type: a.Type}
 	}
+}
+
+// Format emits an otpauth:// URI for the account (secret base32, no padding).
+// An account of a type this build does not know gets no URI and an
+// *UnknownTypeError.
+func Format(a account.Account) (string, error) {
+	if err := CheckType(a); err != nil {
+		return "", err
+	}
+	typ := string(a.Type)
 	label := escapeLabelPart(a.Account)
 	if a.Issuer != "" {
 		label = escapeLabelPart(a.Issuer) + ":" + label
@@ -239,14 +266,14 @@ func Format(a account.Account) string {
 	if a.Type == account.HOTP {
 		v.Set("counter", strconv.FormatInt(a.Counter, 10))
 	}
-	return fmt.Sprintf("otpauth://%s/%s?%s", typ, label, encodeQuery(v))
+	return fmt.Sprintf("otpauth://%s/%s?%s", typ, label, encodeQuery(v)), nil
 }
 
 // encodeQuery emits the query in the form spec/otpauth.md § query encoding
 // requires: a space is %20, never '+'. url.Values.Encode writes the legacy form
 // form '+' for a space, which a parser built on URLComponents (the Swift core)
 // reads as a literal plus. Every other byte is already percent-escaped by
-// Encode — a literal '+' in a value comes out as %2B — so '+' in its output can
+// Encode (a literal '+' in a value comes out as %2B), so '+' in its output can
 // only be a space.
 func encodeQuery(v url.Values) string {
 	return strings.ReplaceAll(v.Encode(), "+", "%20")

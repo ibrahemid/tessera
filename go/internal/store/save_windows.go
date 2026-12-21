@@ -48,7 +48,7 @@ func readFile(path string) ([]byte, error) {
 	return data, err
 }
 
-func removeFile(path string) error {
+var removeFile = func(path string) error {
 	return retry("remove", path, func() error { return os.Remove(path) })
 }
 
@@ -114,12 +114,12 @@ func applyPrivateDACL(h windows.Handle, sd *windows.SECURITY_DESCRIPTOR) error {
 		windows.DACL_SECURITY_INFORMATION|windows.PROTECTED_DACL_SECURITY_INFORMATION, nil, nil, dacl, nil)
 }
 
-func createTemp(dir string) (*os.File, error) {
+func createTemp(dir, prefix string) (*os.File, error) {
 	sd, err := privateSecurityDescriptor(false)
 	if err != nil {
 		return nil, err
 	}
-	name := filepath.Join(dir, ".tess-"+rand.Text()+".tmp")
+	name := filepath.Join(dir, prefix+rand.Text()+".tmp")
 	p, err := windows.UTF16PtrFromString(name)
 	if err != nil {
 		return nil, err

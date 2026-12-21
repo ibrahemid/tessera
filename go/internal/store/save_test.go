@@ -253,6 +253,28 @@ func TestWriteSecretFileNeverWritesThroughASymlink(t *testing.T) {
 	assertNoTempFiles(t, dir)
 }
 
+func TestWriteSecretFileDoesNotWriteThroughHardLink(t *testing.T) {
+	dir := t.TempDir()
+	target := filepath.Join(dir, "target.txt")
+	if err := os.WriteFile(target, []byte("target"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "export.txt")
+	if err := os.Link(target, path); err != nil {
+		t.Skipf("hard links unavailable: %v", err)
+	}
+	if err := WriteSecretFile(path, []byte("new"), true); err != nil {
+		t.Fatal(err)
+	}
+	if got := readBytes(t, path); string(got) != "new" {
+		t.Errorf("content = %q", got)
+	}
+	if got := readBytes(t, target); string(got) != "target" {
+		t.Errorf("hard-linked file changed to %q", got)
+	}
+	assertNoTempFiles(t, dir)
+}
+
 func TestWriteSecretFileRefusesADanglingSymlink(t *testing.T) {
 	dir := t.TempDir()
 	target := filepath.Join(dir, "missing.txt")

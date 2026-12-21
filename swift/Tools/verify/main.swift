@@ -4,13 +4,16 @@ import Foundation
 // and checks the Swift core against the shared /spec vectors. Argument 1 is the
 // path to the repo's /spec directory. Optional argument 2 is the path to
 // go/internal/importers/testdata, which adds the shared importer fixture table
-// — the only importer coverage available without full Xcode.
+// (the only importer coverage available without full Xcode).
 
 var failures = 0
 func check(_ cond: Bool, _ msg: String) {
     if cond { print("ok   - \(msg)") } else { print("FAIL - \(msg)"); failures += 1 }
 }
 
+if CommandLine.arguments.count == 4, CommandLine.arguments[1] == memoryProbeFlag {
+    runMemoryProbe(CommandLine.arguments[2], CommandLine.arguments[3])
+}
 guard CommandLine.arguments.count >= 2 else {
     FileHandle.standardError.write(Data("usage: verify <spec-dir> [importer-testdata-dir]\n".utf8)); exit(2)
 }
@@ -103,7 +106,7 @@ do {
         let wantSecret = try Base32.decode(c["secret_b32"] as! String)
         if a.secret != wantSecret { allOK = false }
         // round-trip
-        let emitted = OTPAuth.format(a)
+        let emitted = try OTPAuth.format(a)
         if emitted.contains("+") && !a.issuer.contains("+") && !a.account.contains("+") {
             print("     emitted a bare '+': \(emitted)")
             allOK = false
@@ -540,6 +543,14 @@ do {
         } catch {
             if "\(error)" != vtext(c, "code_message") { unknownOK = false }
         }
+        do {
+            _ = try OTPAuth.format(a)
+            unknownOK = false
+        } catch let e as OTPAuth.UnknownTypeError {
+            if vtext(c, "link_error") != "unknown_type" || "\(e)" != vtext(c, "link_message") { unknownOK = false }
+        } catch {
+            unknownOK = false
+        }
     }
     check(unknownOK && accts.count == vnode(u, "accounts").items.count, "unknown_type keep, re-encode, refuse")
 }
@@ -593,6 +604,7 @@ runOTPChecks(V, check)
 runExportChecks(vectorRoot, check)
 runMergeChecks(vectorRoot, check)
 runEnvelopeChecks(vectorRoot, check)
+runLimitChecks(check)
 
 print("")
 if failures == 0 { print("ALL SWIFT INTEROP CHECKS PASSED") } else { print("\(failures) CHECK(S) FAILED") }

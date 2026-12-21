@@ -32,7 +32,7 @@ var badQuantum = map[int]bool{1: true, 3: true, 6: true}
 
 // Decode parses base32: whitespace, '-' and '=' padding are stripped, input is
 // uppercased, and padding is restored before decoding. Input that cannot be
-// re-encoded to itself is rejected — an empty secret, a truncated final group,
+// re-encoded to itself is rejected: an empty secret, a truncated final group,
 // or non-zero bits past the last whole byte all yield a key that does not round
 // -trip, which would silently produce wrong codes forever.
 func Decode(s string) ([]byte, error) {

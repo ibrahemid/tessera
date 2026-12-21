@@ -46,14 +46,14 @@ final class ContentKeyTests: XCTestCase {
         for vector in cases {
             for fields in vector.accounts {
                 let a = try account(fields)
-                XCTAssertEqual(VaultChange.dedupeKey(a), Merge.ContentKey(a), vector.name)
+                XCTAssertEqual(DuplicateKeys.key(a), Merge.ContentKey(a), vector.name)
             }
         }
     }
 
     func testCaseVariantsInTheMergeVectorsShareOneKey() throws {
         let duplicate = try XCTUnwrap(try mergeCases().first { $0.name == "content-duplicate-not-added" })
-        let keys = Set(try duplicate.accounts.map { VaultChange.dedupeKey(try account($0)) })
+        let keys = Set(try duplicate.accounts.map { DuplicateKeys.key(try account($0)) })
 
         XCTAssertEqual(duplicate.accounts.count, 2)
         XCTAssertEqual(keys.count, 1)
@@ -63,7 +63,7 @@ final class ContentKeyTests: XCTestCase {
         let dotted = VaultFixture.account("1", issuer: "\u{130}\u{15F} Bankas\u{131}", account: "me")
         let plain = VaultFixture.account("2", issuer: "i\u{15F} bankas\u{131}", account: "ME")
 
-        XCTAssertEqual(VaultChange.dedupeKey(dotted), VaultChange.dedupeKey(plain))
+        XCTAssertEqual(DuplicateKeys.key(dotted), DuplicateKeys.key(plain))
         XCTAssertEqual(VaultChange.droppingDuplicates([dotted, plain]).map(\.id), ["1"])
     }
 }

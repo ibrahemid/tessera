@@ -50,7 +50,7 @@ func importOrgRoundTrip(t *testing.T, format string, accts []account.Account) []
 		}
 		var out []account.Account
 		for _, code := range codes {
-			got, errs := detect.ParseText(code.URI)
+			got, errs, _ := detect.ParseText(code.URI)
 			if len(errs) > 0 {
 				t.Fatalf("parse %s: %v", code.Name, errs)
 			}

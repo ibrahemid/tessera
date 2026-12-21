@@ -135,10 +135,6 @@ final class FakeVaultDisk: Sendable {
         }
     }
 
-    func restore(_ bytes: Data) throws {
-        _ = try restore(bytes, ifStill: nil)
-    }
-
     /// Writes `bytes` only while the file holds `committed`, when it is set.
     func restore(_ bytes: Data, ifStill committed: Data?) throws -> RestoreOutcome {
         try changeIfStill(committed) { $0.vault = bytes }
@@ -207,10 +203,6 @@ struct FakeVaultFile: VaultTransaction {
         return try write(commit)
     }
 
-    func restore(verbatim bytes: Data) async throws {
-        try disk.restore(bytes)
-    }
-
     func restore(verbatim bytes: Data, ifStill committed: Data) async throws -> RestoreOutcome {
         try disk.restore(bytes, ifStill: committed)
     }
@@ -235,11 +227,14 @@ struct FakeVaultFile: VaultTransaction {
         let copyingBackup = commit.backupPolicy == .copyCurrent && location.hasDirectoryAccess
         let modifiedAt = try disk.write(bytes, copyingBackup: copyingBackup)
         return CommittedVault(envelope: commit.envelope, accounts: commit.accounts, dek: commit.dek, bytes: bytes,
-                              modifiedAt: modifiedAt)
+                              modifiedAt: modifiedAt, isRotation: commit.isRotation,
+                              appKeyWrapSalt: commit.appKeyWrapSalt)
     }
 
     private func snapshot(_ bytes: Data, modifiedAt: Date?, url: URL) throws -> VaultSnapshot {
-        guard let envelope = try? Envelope.decode(bytes) else { throw VaultWriteError.unparseable(url) }
+        guard let envelope = try? Envelope.decode(bytes) else {
+            throw Envelope.isNewerFormat(bytes) ? VaultWriteError.newerFormat(url) : VaultWriteError.unparseable(url)
+        }
         return VaultSnapshot(bytes: bytes, envelope: envelope, modifiedAt: modifiedAt)
     }
 }

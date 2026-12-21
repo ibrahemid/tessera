@@ -3,16 +3,29 @@ import AppKit
 import SwiftUI
 import TesseraCore
 
+struct AccountReveal: Equatable {
+    let ids: [String]
+    let token = UUID()
+}
+
 extension AppModel {
     static let hideCodesPrefKey = "tessera.hideCodes"
 
+    func reveal(_ ids: [String]) {
+        guard !ids.isEmpty else { return }
+        revealRequest = AccountReveal(ids: ids)
+    }
+
     /// The account's raw secret as a base32 setup key (what you type into another
-    /// app's manual-entry screen).
-    func secretBase32(for account: Account) -> String { Base32.encodeNoPad(account.secret) }
+    /// app's manual-entry screen), or nil for a type this version does not support.
+    func secretBase32(for account: Account) -> String? {
+        account.type.isRecognized ? Base32.encodeNoPad(account.secret) : nil
+    }
 
     // MARK: Account operations
 
     func addAccount(_ account: Account) {
+        guard admitsAccountChange() else { return }
         let a = stamped(account)
         mutate { $0.append(a) }
     }
@@ -22,7 +35,9 @@ extension AppModel {
     @discardableResult
     func addManual(type: OTPType, issuer: String, account: String, secretBase32: String,
                    algorithm: String, digits: Int, period: Int, counter: Int64) -> Bool {
+        var entered: Merge.ContentKey?
         do {
+            try checkAccountChange()
             // Strict decode (spec base32 rules); accepts case, spaces, dashes.
             let secret: Data
             do { secret = try Base32.decode(secretBase32) }
@@ -34,45 +49,92 @@ extension AppModel {
             if type == .hotp { a.counter = counter }
             a = stamped(a)
             try a.validate()
-            let key = VaultChange.dedupeKey(a), added = a
-            try stage { accounts in
-                if accounts.contains(where: { VaultChange.dedupeKey($0) == key }) { throw AccountEntryError.duplicate }
+            let key = DuplicateKeys.key(a), added = a
+            entered = key
+            let commit = try stage { accounts in
+                if DuplicateKeys.live(in: accounts).contains(key) { throw AccountEntryError.duplicate }
                 accounts.append(added)
             }
             errorMessage = nil
-            notice = .info("Added \(a.displayName)")   // same feedback as link / scan import
+            let generation = lockGeneration, message = UserMessage.added(a)
+            Task { [weak self] in
+                guard case .committed = await commit.value, let self,
+                      generation == self.lockGeneration, !self.isLocked else { return }
+                self.present(.info(message))
+                self.reveal([added.id])
+            }
             return true
         } catch {
+            if case AccountEntryError.duplicate = error, let entered,
+               let existing = accounts.first(where: { DuplicateKeys.key($0) == entered }) {
+                errorMessage = UserMessage.alreadyInVault(existing)
+                reveal([existing.id])
+                return false
+            }
             errorMessage = UserMessage.textUnlessCancelled(for: error, context: .add)
             return false
         }
     }
 
-    /// Remove accounts that duplicate another (same type, issuer, account, secret),
-    /// keeping the first. Returns the number removed.
-    func removeDuplicates() throws -> Int {
-        let removed = accounts.count - VaultChange.droppingDuplicates(accounts).count
-        guard removed > 0 else { return 0 }
-        try stage { $0 = VaultChange.droppingDuplicates($0) }
-        return removed
+    /// Moves live accounts that duplicate another (same type, issuer, account,
+    /// secret) to the Trash, keeping the first, and offers Undo. Only accounts
+    /// that are still later copies when the change is saved move. Returns the
+    /// number moved.
+    func removeDuplicates(undoManager: UndoManager? = nil) throws -> Int {
+        let redundant = duplicatesToRemove
+        guard !redundant.isEmpty else { return 0 }
+        try checkAccountChange()
+        let confirmed = Set(redundant.map(\.id)), stamp = Int64(Date().timeIntervalSince1970)
+        try stage { accounts in
+            let still = DuplicateScan.redundant(in: Account.live(accounts), key: DuplicateKeys.key).map(\.id)
+            VaultEdit.trash(confirmed.intersection(still), at: stamp, in: &accounts)
+        }
+        offerTrashUndo(UserMessage.movedDuplicatesToTrash(redundant.count), names: redundant.map(\.displayName),
+                       stamps: confirmed.stamped(stamp), undoManager: undoManager)
+        return redundant.count
     }
 
-    /// Persisted manual reordering of the account list (the payload array order).
-    func move(inSection ids: [String], fromOffsets: IndexSet, toOffset: Int) {
-        let next = VaultList.reorder(accounts, section: ids, fromOffsets: fromOffsets, toOffset: toOffset)
-        guard next.map(\.id) != accounts.map(\.id) else { return }
-        mutate { $0 = VaultList.reorder($0, section: ids, fromOffsets: fromOffsets, toOffset: toOffset) }
+    /// Saves a list drag of `ids` to `toOffset` inside the section showing `section`.
+    func move(_ ids: [String], toOffset: Int, section: [String]) {
+        reorder { ManualOrder.move(ids, toOffset: toOffset, section: section, in: &$0) }
     }
 
-    /// The cleartext otpauth:// URI for an account (for QR export / move to phone).
-    func otpauthURI(for account: Account) -> String { OTPAuth.format(account) }
-
-    func dedupeKey(_ a: Account) -> Merge.ContentKey { VaultChange.dedupeKey(a) }
-
-    func remove(_ account: Account) {
-        let id = account.id
-        mutate { $0.removeAll { $0.id == id } }
+    /// Moves the live accounts among `ids` `delta` steps within their group.
+    func move(_ ids: Set<String>, by delta: Int) {
+        reorder { ManualOrder.move(ids, by: delta, in: &$0) }
     }
+
+    var hasManualOrder: Bool { accounts.contains { $0.order > 0 } }
+
+    /// Clears the manual order of every live account and offers Undo, which
+    /// puts back the positions of accounts that have not been placed since.
+    func sortAutomatically(undoManager: UndoManager? = nil) {
+        var cleared = vaultAccounts
+        let previous = ManualOrder.clear(in: &cleared)
+        guard !previous.isEmpty, admitsAccountChange(), mutate({ _ = ManualOrder.clear(in: &$0) }) else { return }
+        offerUndo(UserMessage.clearedManualOrder, actionName: UserMessage.sortAutomaticallyUndoName,
+                  undoManager: undoManager) { [weak self] in
+            self?.stageReporting({ accounts in
+                let before = accounts
+                ManualOrder.reapply(previous, in: &accounts)
+                if accounts == before { throw TrashError.undoOrderStale }
+            }, done: UserMessage.restoredManualOrder)
+        }
+    }
+
+    private func reorder(_ change: @escaping @Sendable (inout [Account]) -> Void) {
+        guard listSort.allowsReorder else { return }
+        var next = vaultAccounts
+        change(&next)
+        guard next != vaultAccounts, admitsAccountChange() else { return }
+        mutate { change(&$0) }
+    }
+
+    /// The cleartext otpauth:// URI for an account (for QR export / move to phone),
+    /// or nil for a type this version does not support.
+    func otpauthURI(for account: Account) -> String? { try? OTPAuth.format(account) }
+
+    func dedupeKey(_ a: Account) -> Merge.ContentKey { DuplicateKeys.key(a) }
 
     func togglePin(_ account: Account) {
         setPinned(!account.pinned, ids: [account.id])
@@ -120,21 +182,78 @@ extension AppModel {
         }
     }
 
-    func removeFolder(_ name: String) {
-        bulkEdit { VaultEdit.removeFolder(name, in: &$0, at: $1) } notice: { _ in
-            "Removed the \(name) folder"
+    /// Takes every account out of the folder and offers Undo, which puts the
+    /// folder back on the accounts no one changed since.
+    func removeFolder(_ name: String, undoManager: UndoManager? = nil) {
+        let stamp = Int64(Date().timeIntervalSince1970)
+        let ids = Set(vaultAccounts.filter { $0.folder == name }.map(\.id))
+        guard !name.isEmpty, !ids.isEmpty, admitsAccountChange(),
+              mutate({ VaultEdit.removeFolder(name, in: &$0, at: stamp) }) else { return }
+        offerUndo(UserMessage.removedFolder(name), actionName: UserMessage.removeFolderUndoName,
+                  undoManager: undoManager) { [weak self] in
+            self?.undoRemoveFolder(name, ids: ids, removedAt: stamp)
         }
+    }
+
+    private func undoRemoveFolder(_ name: String, ids: Set<String>, removedAt: Int64) {
+        let stamp = Int64(Date().timeIntervalSince1970)
+        stageReporting({ accounts in
+            if VaultEdit.restoreFolder(name, ids: ids, removedAt: removedAt, in: &accounts, at: stamp) == 0 {
+                throw TrashError.undoFolderStale(name)
+            }
+        }, done: UserMessage.restoredFolder(name))
     }
 
     var allTags: [String] { VaultList.tags(in: accounts) }
 
+    @discardableResult
+    func renameTag(_ old: String, to raw: String, undoManager: UndoManager? = nil) -> String? {
+        guard let new = VaultEdit.normalizedTag(raw), new != old else { return nil }
+        let text = allTags.contains(new) ? UserMessage.mergedTag(old, into: new) : UserMessage.renamedTag(old, to: new)
+        let renamed = editTagEverywhere(old, notice: text, actionName: UserMessage.renameTagUndoName,
+                                        undoManager: undoManager) {
+            VaultEdit.renameTag(old, to: new, in: &$0, at: $1)
+        }
+        return renamed ? new : nil
+    }
+
+    func removeTagEverywhere(_ tag: String, undoManager: UndoManager? = nil) {
+        editTagEverywhere(tag, notice: UserMessage.removedTag(tag), actionName: UserMessage.removeTagUndoName,
+                          undoManager: undoManager) {
+            VaultEdit.removeTagEverywhere(tag, in: &$0, at: $1)
+        }
+    }
+
+    @discardableResult
+    private func editTagEverywhere(_ tag: String, notice text: String, actionName: String, undoManager: UndoManager?,
+                                   _ change: @escaping @Sendable (inout [Account], Int64) -> Int) -> Bool {
+        let stamp = Int64(Date().timeIntervalSince1970)
+        var probe = vaultAccounts
+        guard change(&probe, stamp) > 0 else { return false }
+        let edits = VaultEdit.tagEdits(from: vaultAccounts, to: probe)
+        guard admitsAccountChange(), mutate({ _ = change(&$0, stamp) }) else { return false }
+        offerUndo(text, actionName: actionName, undoManager: undoManager) { [weak self] in
+            self?.undoTagEdit(tag, edits: edits, changedAt: stamp)
+        }
+        return true
+    }
+
+    private func undoTagEdit(_ tag: String, edits: [String: VaultEdit.TagEdit], changedAt: Int64) {
+        let stamp = Int64(Date().timeIntervalSince1970)
+        stageReporting({ accounts in
+            if VaultEdit.restoreTags(edits, changedAt: changedAt, in: &accounts, at: stamp) == 0 {
+                throw TrashError.undoTagStale(tag)
+            }
+        }, done: UserMessage.restoredTag(tag))
+    }
+
     private func bulkEdit(_ change: @escaping @Sendable (inout [Account], Int64) -> Int,
                           notice text: (Int) -> String) {
         let stamp = Int64(Date().timeIntervalSince1970)
-        var probe = accounts
+        var probe = vaultAccounts
         let changed = change(&probe, stamp)
-        guard changed > 0, mutate({ _ = change(&$0, stamp) }) else { return }
-        notice = .info(text(changed))
+        guard changed > 0, admitsAccountChange(), mutate({ _ = change(&$0, stamp) }) else { return }
+        present(.info(text(changed)))
     }
 
     private func subject(count: Int, ids: Set<String>) -> String {
@@ -152,12 +271,13 @@ extension AppModel {
         guard Handles.isValid(h) else {
             return "Aliases are 1-12 characters: a lowercase letter first, then letters or digits."
         }
-        if let other = accounts.first(where: { $0.id != account.id && $0.handle == h }) {
+        if let other = vaultAccounts.first(where: { $0.id != account.id && $0.handle == h }) {
             return "\(h) is already used by \(other.displayName)."
         }
         guard accounts.contains(where: { $0.id == account.id }) else { return nil }
         let id = account.id, stamp = Int64(Date().timeIntervalSince1970)
         do {
+            try checkAccountChange()
             try stage { accounts in
                 guard let i = accounts.firstIndex(where: { $0.id == id }) else { return }
                 accounts[i].handle = h
@@ -170,7 +290,7 @@ extension AppModel {
     /// Apply the edit sheet's fields (issuer, account label, handle, folder) in a
     /// single persist. Returns nil on success or a factual reason to show inline.
     /// The handle keeps the same charset + vault-uniqueness rules as auto-assign;
-    /// crypto parameters (type, algorithm, digits, period) are never editable —
+    /// crypto parameters (type, algorithm, digits, period) are never editable:
     /// changing them would silently break the codes.
     func applyEdit(_ account: Account, issuer: String, accountLabel: String,
                    handle rawHandle: String, folder rawFolder: String) -> String? {
@@ -183,13 +303,14 @@ extension AppModel {
         guard Handles.isValid(h) else {
             return "Aliases are 1-12 characters: a lowercase letter first, then letters or digits."
         }
-        if let other = accounts.first(where: { $0.id != account.id && $0.handle == h }) {
+        if let other = vaultAccounts.first(where: { $0.id != account.id && $0.handle == h }) {
             return "\(h) is already used by \(other.displayName)."
         }
         let fold = rawFolder.trimmingCharacters(in: .whitespaces)
         guard accounts.contains(where: { $0.id == account.id }) else { return nil }
         let id = account.id, stamp = Int64(Date().timeIntervalSince1970)
         do {
+            try checkAccountChange()
             try stage { accounts in
                 guard let i = accounts.firstIndex(where: { $0.id == id }) else { return }
                 accounts[i].issuer = iss
@@ -203,8 +324,7 @@ extension AppModel {
     }
 
     func announce(_ text: String) {
-        notice = .info(text)
-        AccessibilityNotification.Announcement(text).post()
+        present(.info(text))
     }
 
     /// The account's current code. Memoized per period slot: a 1 Hz tick
@@ -221,11 +341,6 @@ extension AppModel {
 
     func remaining(for account: Account, at time: Date) -> Int {
         CodeTiming.remaining(account, at: time)
-    }
-
-    func codeUnavailableReason(for account: Account) -> String? {
-        guard case .unrecognized(let type) = account.type else { return nil }
-        return OTP.UnknownTypeError(id: account.id, type: type).description
     }
 
     private func memoizedCode(_ account: Account, key: String, at time: Date) -> String {
@@ -258,6 +373,7 @@ extension VaultPersisting {
         let id = account.id, name = account.displayName, stamp = Int64(Date().timeIntervalSince1970)
         let commit: Task<CommitOutcome, Never>
         do {
+            try checkAccountChange()
             commit = try stage({ accounts in
                 guard let i = accounts.firstIndex(where: { $0.id == id }) else { return }
                 accounts[i].counter = try Account.nextCounter(after: accounts[i].counter)
@@ -271,13 +387,14 @@ extension VaultPersisting {
         return Task { @MainActor in
             guard case .committed(let committed) = await commit.value, generation == self.lockGeneration,
                   let fresh = committed.accounts.first(where: { $0.id == id }) else { return false }
-            if let i = self.accounts.firstIndex(where: { $0.id == id }), self.accounts[i].counter < fresh.counter {
-                self.accounts[i].counter = fresh.counter
-                self.accounts[i].updatedAt = fresh.updatedAt
+            if let i = self.vaultAccounts.firstIndex(where: { $0.id == id }),
+               self.vaultAccounts[i].counter < fresh.counter {
+                self.vaultAccounts[i].counter = fresh.counter
+                self.vaultAccounts[i].updatedAt = fresh.updatedAt
             }
             guard let code = try? OTP.code(for: fresh, at: Date()) else { return false }
             guard self.copyToPasteboard(code, kind: .code, to: pasteboard) else {
-                self.notice = .failure(UserMessage.copyFailed)
+                self.present(.failure(UserMessage.copyFailed), source: .action)
                 return false
             }
             self.announce("Copied \(name)")
@@ -293,11 +410,11 @@ extension VaultPersisting {
         do {
             value = try OTP.code(for: account, at: next ? CodeTiming.windowEnd(account, at: time) : time)
         } catch {
-            notice = .failure(UserMessage.text(for: error, context: .save))
+            present(.failure(UserMessage.text(for: error, context: .save)), source: .action)
             return nil
         }
         guard copyToPasteboard(value, kind: .code, to: pasteboard) else {
-            notice = .failure(UserMessage.copyFailed)
+            present(.failure(UserMessage.copyFailed), source: .action)
             return nil
         }
         announce(next ? "Copied the next code for \(account.displayName)" : "Copied \(account.displayName)")

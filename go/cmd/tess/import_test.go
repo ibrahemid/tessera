@@ -30,7 +30,7 @@ func TestCollectImportFileOtpauth(t *testing.T) {
 	if len(b.accounts) != 2 {
 		t.Fatalf("expected 2 accounts, got %d (%v)", len(b.accounts), b.problems)
 	}
-	if len(b.problems) != 0 {
+	if b.problems.count() != 0 {
 		t.Fatalf("unexpected problems: %v", b.problems)
 	}
 	if b.accounts[0].Issuer != "GitHub" || b.accounts[1].Issuer != "AWS" {
@@ -48,13 +48,13 @@ func TestCollectImportGarbageFileZeroImported(t *testing.T) {
 	if len(b.accounts) != 0 {
 		t.Fatalf("expected 0 accounts, got %d", len(b.accounts))
 	}
-	if len(b.problems) != 2 {
-		t.Fatalf("expected 2 per-item problems, got %d", len(b.problems))
+	if b.problems.count() != 2 {
+		t.Fatalf("expected 2 per-item problems, got %d", b.problems.count())
 	}
 	// Exit is non-zero only when zero imported and there were failures.
 	s := &session{}
 	added, _, _ := mergeAccounts(s, b.accounts)
-	if !(added == 0 && len(b.problems) > 0) {
+	if !(added == 0 && b.problems.count() > 0) {
 		t.Fatalf("garbage file should map to non-zero exit (added=%d)", added)
 	}
 }
@@ -77,15 +77,15 @@ func TestCollectImportBatchImageResilient(t *testing.T) {
 	if len(b.accounts) != 2 {
 		t.Fatalf("expected 2 imported accounts, got %d (%v)", len(b.accounts), b.problems)
 	}
-	if len(b.problems) != 1 {
-		t.Fatalf("expected 1 per-item problem (the unreadable image), got %d: %v", len(b.problems), b.problems)
+	if b.problems.count() != 1 {
+		t.Fatalf("expected 1 per-item problem (the unreadable image), got %d: %v", b.problems.count(), b.problems)
 	}
 	s := &session{}
 	added, skipped, _ := mergeAccounts(s, b.accounts)
 	if added != 2 || skipped != 0 {
 		t.Fatalf("added=%d skipped=%d, want 2/0", added, skipped)
 	}
-	if added == 0 && len(b.problems) > 0 {
+	if added == 0 && b.problems.count() > 0 {
 		t.Fatal("batch with imported accounts must exit success")
 	}
 }
@@ -168,10 +168,10 @@ func TestAddFromArgReportsPerItemFailures(t *testing.T) {
 	if len(accts) != 1 || accts[0].Issuer != "GitHub" {
 		t.Fatalf("expected the one good account, got %+v", accts)
 	}
-	if len(problems) != 2 {
-		t.Fatalf("expected 2 per-item problems, got %d: %v", len(problems), problems)
+	if problems.count() != 2 {
+		t.Fatalf("expected 2 per-item problems, got %d: %v", problems.count(), problems)
 	}
-	for _, p := range problems {
+	for _, p := range problems.listed {
 		if !strings.Contains(p.source, path) || !strings.Contains(p.source, "line") {
 			t.Errorf("problem should name file and line, got %q", p.source)
 		}
@@ -390,7 +390,7 @@ func TestImportStdinAttributesFailuresToStdin(t *testing.T) {
 	if len(b.accounts) != 1 {
 		t.Fatalf("the good line should still import: %+v", b.accounts)
 	}
-	if len(b.problems) != 1 || !strings.HasPrefix(b.problems[0].source, "stdin") {
+	if b.problems.count() != 1 || !strings.HasPrefix(b.problems.listed[0].source, "stdin") {
 		t.Fatalf("problem should name stdin, got %+v", b.problems)
 	}
 }
@@ -406,7 +406,7 @@ func TestAddFromArgParsesAPastedCSVExport(t *testing.T) {
 	if err != nil {
 		t.Fatalf("addFromArg: %v", err)
 	}
-	if len(problems) != 0 {
+	if problems.count() != 0 {
 		t.Fatalf("unexpected problems: %+v", problems)
 	}
 	if len(accts) != 1 || accts[0].Issuer != "GitHub" {
@@ -424,7 +424,7 @@ func TestAddFromArgReportsAPastedEncryptedBackup(t *testing.T) {
 	if len(accts) != 0 {
 		t.Fatalf("an encrypted backup must not yield accounts, got %+v", accts)
 	}
-	if len(problems) != 1 || !strings.Contains(problems[0].reason, "Stratum") {
+	if problems.count() != 1 || !strings.Contains(problems.listed[0].reason, "Stratum") {
 		t.Fatalf("want one problem naming Stratum, got %+v", problems)
 	}
 }

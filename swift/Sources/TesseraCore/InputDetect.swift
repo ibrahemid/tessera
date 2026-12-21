@@ -75,15 +75,63 @@ public enum InputDetect {
             case unrecognizedExport
             /// An `otpauth-migration://` link that does not parse.
             case invalidMigrationLink
-            /// An `otpauth://` link that does not parse.
-            case invalidLink
+            /// An `otpauth://` link that does not parse, and why.
+            case invalidLink(LinkCause)
             /// A line that is none of the supported inputs.
             case unrecognizedInput
+            /// The input yields more than `Account.maxPerInput` accounts.
+            case tooManyAccounts
 
             init(_ error: Importers.ImporterError) {
                 switch error {
                 case .encrypted(let source, _): self = .encryptedExport(source)
+                case .malformed(.tooManyAccounts, _): self = .tooManyAccounts
                 case .malformed(let kind, _): self = .malformedExport(kind)
+                }
+            }
+        }
+
+        /// Why an `otpauth://` link does not parse.
+        public enum LinkCause: Sendable, Equatable, CaseIterable {
+            /// Not a well-formed link: its URI, scheme, label or query encoding.
+            case malformed
+            /// No `secret` parameter.
+            case missingSetupKey
+            /// A `secret` that is not valid base32.
+            case invalidSetupKey
+            /// A link type other than totp, hotp or steam.
+            case unsupportedType
+            /// An `algorithm` other than SHA1, SHA256 or SHA512.
+            case unsupportedAlgorithm
+            /// A `digits` value outside the type's range.
+            case unsupportedDigits
+            /// A `period` that is not a positive integer.
+            case unsupportedPeriod
+            /// A `counter` that is not an integer in the vault's range.
+            case unsupportedCounter
+            /// An HOTP link without a `counter`.
+            case missingCounter
+            /// A label issuer and an `issuer` parameter that differ.
+            case issuerMismatch
+
+            init(_ error: Error) {
+                guard let e = error as? AccountError else {
+                    self = .malformed
+                    return
+                }
+                switch e.kind {
+                case .missingSecret: self = .missingSetupKey
+                case .invalidSecret: self = .invalidSetupKey
+                case .unsupportedType, .unknownType: self = .unsupportedType
+                case .unsupportedAlgorithm: self = .unsupportedAlgorithm
+                case .unsupportedDigits: self = .unsupportedDigits
+                case .unsupportedPeriod: self = .unsupportedPeriod
+                case .unsupportedCounter: self = .unsupportedCounter
+                case .missingCounter: self = .missingCounter
+                case .issuerMismatch: self = .issuerMismatch
+                case .invalidLink, .invalidMigrationLink, .emptyID, .invalidHandle, .duplicateHandle,
+                     .negativeDeletedAt, .negativeOrder:
+                    self = .malformed
                 }
             }
         }
@@ -91,19 +139,27 @@ public enum InputDetect {
 
     private static let minSetupKeyLen = 16
 
+    /// How many per-item errors `parseTextReport` keeps, the first ones in
+    /// input order; it counts the rest (`/spec/otpauth.md`, input limits).
+    public static let maxItemErrors = 100
+
+    private static let migrationScheme = "otpauth-migration://"
+
     /// Classify a single payload by the first matching rule (see spec).
     public static func classify(_ input: String) -> InputKind {
         let trimmed = GoText.trimSpace(input)
         guard let first = trimmed.utf8.first else { return .invalid }
-        let lower = GoText.toLower(trimmed)
-        if GoText.hasPrefix(lower, "otpauth-migration://") { return .migration }
+        // Lowering maps scalar by scalar, so the prefix decides a scheme check
+        // the same as the whole input.
+        let prefix = trimmed.unicodeScalars.prefix(migrationScheme.utf8.count)
+        let lower = GoText.toLower(String(String.UnicodeScalarView(prefix)))
+        if GoText.hasPrefix(lower, migrationScheme) { return .migration }
         if GoText.hasPrefix(lower, "otpauth://") { return .otpauth }
         if first == UInt8(ascii: "[") || first == UInt8(ascii: "{") { return .exportJSON }
-        let bytes = Array(trimmed.utf8)
-        if Importers.matchCSVHeader(bytes) != nil { return .exportCSV }
+        if Importers.matchCSVHeader(trimmed.utf8.prefix { $0 != 0x0A }) != nil { return .exportCSV }
         // The binary magics must be checked before the setup-key guardrail: both
         // spellings of the Stratum header are 16 letters that decode as base32.
-        if Importers.isZip(bytes) || Importers.isStratumEncrypted(bytes) { return .exportBinary }
+        if Importers.isZip(trimmed.utf8) || Importers.isStratumEncrypted(trimmed.utf8) { return .exportBinary }
         if isLikelyBase32Secret(trimmed) { return .setupKey }
         return .invalid
     }
@@ -113,37 +169,60 @@ public enum InputDetect {
     /// `^[A-Za-z2-7]+$` (case-insensitive), at least 16 bytes, that decodes
     /// cleanly under the lenient base32 rules.
     public static func isLikelyBase32Secret(_ input: String) -> Bool {
-        let clean = stripSpacesDashes(input)
-        if clean.utf8.count < minSetupKeyLen { return false }
-        for v in clean.unicodeScalars.map(\.value) {
-            let isBase32 = (v >= 0x41 && v <= 0x5A) || (v >= 0x61 && v <= 0x7A) || (v >= 0x32 && v <= 0x37)
-            if !isBase32 { return false }
+        var length = 0
+        for u in input.unicodeScalars {
+            switch u.value {
+            case 0x41...0x5A, 0x61...0x7A, 0x32...0x37: length += 1
+            case 0x20, 0x2D: continue
+            default: return false
+            }
         }
-        return (try? Base32.decode(clean)) != nil
+        if length < minSetupKeyLen { return false }
+        return (try? Base32.decode(stripSpacesDashes(input))) != nil
     }
 
     /// Parse a (possibly multiline) text payload into accounts, recording a
     /// per-item `ItemError` for anything that does not parse. Never throws;
     /// never aborts the batch. A blob that classifies as a whole-blob export
     /// is parsed as one export; otherwise each non-empty line is classified
-    /// independently by the same precedence as `classify`.
+    /// independently by the same precedence as `classify`. Keeps the first
+    /// `maxItemErrors` errors; `parseTextReport` also counts the rest. A text
+    /// that yields more than `Account.maxPerInput` accounts yields none, and
+    /// one `tooManyAccounts` error at the line of the first account past it.
     public static func parseText(_ input: String) -> (accounts: [Account], errors: [ItemError]) {
+        let report = parseTextReport(input)
+        return (report.accounts, report.errors)
+    }
+
+    /// `parseText` with `omittedErrors`, the number of per-item errors past
+    /// the first `maxItemErrors`, which are counted instead of kept.
+    public static func parseTextReport(_ input: String)
+        -> (accounts: [Account], errors: [ItemError], omittedErrors: Int) {
+        parseTextReport(input, limit: Account.maxPerInput)
+    }
+
+    /// `parseTextReport` for a text that may yield at most `limit` accounts,
+    /// for a caller that already holds accounts from the same input or run.
+    /// Past `limit` it reports as past `Account.maxPerInput`: no accounts and
+    /// one `tooManyAccounts` error.
+    public static func parseTextReport(_ input: String, limit: Int)
+        -> (accounts: [Account], errors: [ItemError], omittedErrors: Int) {
         if input.utf8.count > Importers.maxInputBytes {
-            return ([], [ItemError(line: 1, display: "", reason: Importers.inputTooLarge, kind: .tooLarge)])
+            return ([], [ItemError(line: 1, display: "", reason: Importers.inputTooLarge, kind: .tooLarge)], 0)
         }
         let trimmed = GoText.trimSpace(input)
-        if trimmed.isEmpty { return ([], [ItemError(line: 1, display: "", reason: "no input", kind: .noInput)]) }
+        if trimmed.isEmpty { return ([], [ItemError(line: 1, display: "", reason: "no input", kind: .noInput)], 0) }
         let blobKind = classify(trimmed)
         if blobKind.isExport {
-            switch Importers.detect(Array(input.utf8)) {
+            switch Importers.detect(Array(input.utf8), limit: limit) {
             case .success(let found)?:
-                return (found.accounts, [])
+                return (found.accounts, [], 0)
             case .failure(let source, let error)?:
                 return ([], [ItemError(line: 1, display: redact(blobKind, source), reason: error.description,
-                                      kind: ItemError.Kind(error))])
+                                      kind: ItemError.Kind(error))], 0)
             case nil:
                 return ([], [ItemError(line: 1, display: redact(.invalid, trimmed), reason: "unrecognized export",
-                                      kind: .unrecognizedExport)])
+                                      kind: .unrecognizedExport)], 0)
             }
         }
 
@@ -159,56 +238,125 @@ public enum InputDetect {
             let end = scalars.firstIndex { $0 == "\n" || $0 == "\r" } ?? scalars.endIndex
             let firstLine = GoText.trimSpace(String(scalars[..<end]))
             let joined = String(String.UnicodeScalarView(scalars.filter { !GoText.isSpace($0.value) }))
-            if blobKind == .migration, (try? Migration.parse(firstLine)) == nil,
-               let parsed = try? Migration.parse(joined) {
-                return (parsed, [])
+            if blobKind == .migration, (try? Migration.parse(firstLine)) == nil {
+                do { return (try Migration.parse(joined, limit: limit), [], 0) }
+                catch is TooManyAccountsError { return tooMany(firstLineNumber(input), blobKind, joined) }
+                catch {}
             }
             if blobKind == .otpauth, (try? OTPAuth.parse(firstLine)) == nil,
                let parsed = try? OTPAuth.parse(joined) {
-                return ([parsed], [])
+                if limit < 1 { return tooMany(firstLineNumber(input), blobKind, joined) }
+                return ([parsed], [], 0)
             }
         }
 
         var accounts: [Account] = []
-        var errors: [ItemError] = []
-        let lines = Array(input.utf8).split(separator: 0x0A, omittingEmptySubsequences: false)
-        for (i, raw) in lines.enumerated() {
-            let line = GoText.trimSpace(GoText.string(raw))
+        var failed = ItemErrors()
+        let scalars = input.unicodeScalars
+        var next: String.UnicodeScalarView.Index? = scalars.startIndex
+        var lineNo = 0
+        while let start = next {
+            let end = scalars[start...].firstIndex(of: "\n") ?? scalars.endIndex
+            next = end == scalars.endIndex ? nil : scalars.index(after: end)
+            lineNo += 1
+            let line = trimmedLine(scalars[start..<end])
             if line.isEmpty { continue }
-            let lineNo = i + 1
             let kind = classify(line)
+            let remaining = limit - accounts.count
             switch kind {
             case .migration:
-                do { accounts.append(contentsOf: try Migration.parse(line)) }
+                do {
+                    let parsed = try Migration.parse(line, limit: remaining)
+                    reserveLines(&accounts, input.utf8[start...], remaining)
+                    accounts.append(contentsOf: parsed)
+                } catch is TooManyAccountsError { return tooMany(lineNo, kind, line) }
                 catch {
-                    errors.append(ItemError(line: lineNo, display: redact(kind, line), reason: Importers.message(error),
-                                            kind: .invalidMigrationLink))
+                    failed.add(ItemError(line: lineNo, display: redact(kind, line), reason: Importers.message(error),
+                                         kind: .invalidMigrationLink))
                 }
             case .otpauth:
-                do { accounts.append(try OTPAuth.parse(line)) }
+                let parsed: Account
+                do { parsed = try OTPAuth.parse(line) }
                 catch {
-                    errors.append(ItemError(line: lineNo, display: redact(kind, line), reason: Importers.message(error),
-                                            kind: .invalidLink))
+                    failed.add(ItemError(line: lineNo, display: redact(kind, line), reason: Importers.message(error),
+                                         kind: .invalidLink(ItemError.LinkCause(error))))
+                    continue
                 }
+                if remaining < 1 { return tooMany(lineNo, kind, line) }
+                reserveLines(&accounts, input.utf8[start...], remaining)
+                accounts.append(parsed)
             case .exportJSON, .exportCSV, .exportBinary:
-                switch Importers.detect(Array(line.utf8)) {
+                switch Importers.detect(Array(line.utf8), limit: remaining) {
                 case .success(let found)?:
+                    reserveLines(&accounts, input.utf8[start...], remaining)
                     accounts.append(contentsOf: found.accounts)
+                case .failure(let source, let error)? where error.kind == .tooManyAccounts:
+                    return tooMany(lineNo, kind, source)
                 case .failure(let source, let error)?:
-                    errors.append(ItemError(line: lineNo, display: redact(kind, source), reason: error.description,
-                                            kind: ItemError.Kind(error)))
+                    failed.add(ItemError(line: lineNo, display: redact(kind, source), reason: error.description,
+                                         kind: ItemError.Kind(error)))
                 case nil:
-                    errors.append(ItemError(line: lineNo, display: redact(.invalid, line), reason: "unrecognized export",
-                                            kind: .unrecognizedExport))
+                    failed.add(ItemError(line: lineNo, display: redact(.invalid, line), reason: "unrecognized export",
+                                         kind: .unrecognizedExport))
                 }
             case .setupKey:
+                if remaining < 1 { return tooMany(lineNo, kind, line) }
+                reserveLines(&accounts, input.utf8[start...], remaining)
                 accounts.append(setupKeyAccount(line))
             case .invalid:
-                errors.append(ItemError(line: lineNo, display: redact(.invalid, line), reason: "unrecognized input",
-                                        kind: .unrecognizedInput))
+                failed.add(ItemError(line: lineNo, display: redact(.invalid, line), reason: "unrecognized input",
+                                     kind: .unrecognizedInput))
             }
         }
-        return (accounts, errors)
+        return (accounts, failed.kept, failed.omitted)
+    }
+
+    /// Sizes a list that has no room yet for one account per line of `rest`,
+    /// at most `limit` of them.
+    private static func reserveLines(_ accounts: inout [Account], _ rest: Substring.UTF8View, _ limit: Int) {
+        guard accounts.capacity == 0 else { return }
+        accounts.reserveCapacity(max(0, min(rest.lazy.filter { $0 == 0x0A }.count + 1, limit)))
+    }
+
+    /// The report of an input that yields more than `Account.maxPerInput`
+    /// accounts: one error, at the line of the first account past the cap.
+    private static func tooMany(_ line: Int, _ kind: InputKind, _ input: String)
+        -> (accounts: [Account], errors: [ItemError], omittedErrors: Int) {
+        ([], [ItemError(line: line, display: redact(kind, input), reason: TooManyAccountsError().description,
+                        kind: .tooManyAccounts)], 0)
+    }
+
+    /// The number of the first line of `text` that holds more than white space.
+    private static func firstLineNumber(_ text: String) -> Int {
+        var line = 1
+        for u in text.unicodeScalars {
+            guard GoText.isSpace(u.value) else { break }
+            if u == "\n" { line += 1 }
+        }
+        return line
+    }
+
+    /// Go `strings.TrimSpace` of one line of the input, copying only the
+    /// trimmed text.
+    private static func trimmedLine(_ line: Substring.UnicodeScalarView) -> String {
+        guard let first = line.firstIndex(where: { !GoText.isSpace($0.value) }) else { return "" }
+        let last = line.lastIndex(where: { !GoText.isSpace($0.value) })!
+        return String(line[first...last])
+    }
+
+    /// Keeps the first `maxItemErrors` item errors and counts the rest,
+    /// building (and redacting) only the ones it keeps.
+    private struct ItemErrors {
+        var kept: [ItemError] = []
+        var omitted = 0
+
+        mutating func add(_ error: @autoclosure () -> ItemError) {
+            if kept.count >= InputDetect.maxItemErrors {
+                omitted += 1
+                return
+            }
+            kept.append(error())
+        }
     }
 
     // MARK: - Helpers
@@ -220,26 +368,26 @@ public enum InputDetect {
     /// kind and first four characters.
     static func redact(_ kind: InputKind, _ raw: String) -> String {
         let trimmed = GoText.trimSpace(raw)
-        let scalars = Array(trimmed.unicodeScalars)
+        let scalars = trimmed.unicodeScalars
         if scalars.isEmpty { return kind.name }
         if kind == .migration || kind == .otpauth || kind == .setupKey || (kind == .invalid && looksSecret(trimmed)) {
-            return "\(kind.name) (\(scalars.count) \(scalars.count == 1 ? "character" : "characters"))"
+            let count = scalars.count
+            return "\(kind.name) (\(count) \(count == 1 ? "character" : "characters"))"
         }
         var prefix = String(String.UnicodeScalarView(scalars.prefix(4)))
-        if scalars.count > 4 { prefix += "…" }
+        if scalars.dropFirst(4).first != nil { prefix += "…" }
         return kind.name + " " + prefix
     }
 
     private static func looksSecret(_ text: String) -> Bool {
-        let bytes = Array(text.utf8)
-        if bytes.count >= 3 {
-            for i in 0...(bytes.count - 3)
-            where bytes[i] == UInt8(ascii: ":") && bytes[i + 1] == UInt8(ascii: "/") && bytes[i + 2] == UInt8(ascii: "/") {
-                return true
-            }
+        var last2: UInt8 = 0
+        var last1: UInt8 = 0
+        for c in text.utf8 {
+            if last2 == UInt8(ascii: ":"), last1 == UInt8(ascii: "/"), c == UInt8(ascii: "/") { return true }
+            (last2, last1) = (last1, c)
         }
         var hasAlnum = false
-        for c in bytes {
+        for c in text.utf8 {
             switch c {
             case UInt8(ascii: "A")...UInt8(ascii: "Z"), UInt8(ascii: "a")...UInt8(ascii: "z"),
                  UInt8(ascii: "0")...UInt8(ascii: "9"):

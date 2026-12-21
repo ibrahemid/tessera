@@ -92,11 +92,31 @@ final class ImportersOrgTests: XCTestCase {
         }
     }
 
-    func testPlaceGroupsKeepsLongNames() {
+    func testGroupTablePlacesEachAccountsGroups() throws {
         let long = String(repeating: "n", count: 10000)
-        let placed = Importers.placeGroups(["", "  ", long, long, "b"])
-        XCTAssertEqual(placed.folder, long)
-        XCTAssertEqual(placed.tags, ["b"])
+        let groups = #"[{"id":"l","name":""# + long + #""},{"id":"b","name":" b "},{"id":"e","name":"x"},"#
+            + #"{"id":"e","name":"\u0007"},{"id":"l2","name":""# + long + #""}]"#
+        let cases: [(ids: String, legacy: String, folder: String, tags: [String])] = [
+            (#"["e","l","l2","b","l"]"#, "", long, ["b"]),
+            (#"["b","nope"]"#, long, "b", [long]),
+            (#"["e"]"#, "", "", []),
+            (#"["l"]"#, "", long, []),
+            ("[]", "b", "b", []),
+            (#"["b"]"#, "c", "b", ["c"]),
+        ]
+        let doc = try XCTUnwrap(GoJSON(Array(("[" + groups + "," + cases.map(\.ids).joined(separator: ",") + "]").utf8)))
+        let nodes = Array(doc.elements(ifArray: doc.root))
+        var table = Importers.GroupTable()
+        let idx = Importers.indexGroups(doc, nodes[0], idKey: "id", into: &table)
+        XCTAssertEqual(table.names.count, 3)
+        for (i, c) in cases.enumerated() {
+            table.begin()
+            table.pickIDs(idx, doc, nodes[i + 1])
+            table.pickName(c.legacy)
+            let placed = table.place()
+            XCTAssertEqual(placed.folder, c.folder, "case \(i)")
+            XCTAssertEqual(placed.tags, c.tags, "case \(i)")
+        }
     }
 
     func testCleanTagsLargeInputIsLinear() {

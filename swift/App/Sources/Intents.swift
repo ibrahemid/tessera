@@ -9,6 +9,7 @@ enum CopyCodeError: Error, Equatable, CustomLocalizedStringResourceConvertible {
     case notAuthenticated
     case vaultUnavailable
     case accountMissing
+    case noCode
     case copyFailed
 
     var text: String {
@@ -17,6 +18,7 @@ enum CopyCodeError: Error, Equatable, CustomLocalizedStringResourceConvertible {
         case .notAuthenticated: return "Tessera didn’t copy the code because authentication didn’t finish."
         case .vaultUnavailable: return "Tessera can’t open the vault. Open Tessera to unlock it."
         case .accountMissing: return "That account isn’t in your vault."
+        case .noCode: return UserMessage.unknownTypeHasNoCode
         case .copyFailed: return "Tessera couldn’t copy the code."
         }
     }
@@ -65,6 +67,7 @@ enum CopyCodeGate {
             guard await target.openForIntent(), !target.isLocked else { throw CopyCodeError.vaultUnavailable }
         }
         guard let account = target.account(withID: accountID) else { throw CopyCodeError.accountMissing }
+        guard RowCode(account).hasCode else { throw CopyCodeError.noCode }
         guard await target.copyCodeForIntent(account) else { throw CopyCodeError.copyFailed }
         return account.displayName
     }
@@ -77,7 +80,7 @@ extension AppModel: CodeCopyTarget {
         if isOpening, AppSession.shared?.isMainWindowVisible == true {
             await waitUntilOpened()
         } else {
-            await open(reason: "Unlock your Tessera vault")
+            await open(reason: AppModel.unlockReason, isOwnerConfirmed: true)
         }
         return !isLocked
     }
@@ -123,7 +126,11 @@ struct AccountQuery: EntityQuery {
     @MainActor
     func suggestedEntities() async throws -> [AccountEntity] {
         guard let model = AppSession.shared?.model, !model.isLocked else { return [] }
-        return model.accounts.map { AccountEntity(id: $0.id, name: $0.displayName) }
+        return Self.suggestions(from: model.accounts)
+    }
+
+    static func suggestions(from accounts: [Account]) -> [AccountEntity] {
+        accounts.filter { RowCode($0).hasCode }.map { AccountEntity(id: $0.id, name: $0.displayName) }
     }
 }
 

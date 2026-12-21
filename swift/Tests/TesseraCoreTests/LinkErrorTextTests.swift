@@ -8,7 +8,7 @@ final class LinkErrorTextTests: XCTestCase {
         do {
             _ = try OTPAuth.parse(uri)
             return nil
-        } catch AccountError.invalid(let m) {
+        } catch AccountError.invalid(_, let m) {
             return m
         } catch {
             XCTFail("\(error) is not AccountError.invalid", file: file, line: line)
@@ -20,7 +20,7 @@ final class LinkErrorTextTests: XCTestCase {
         do {
             _ = try Migration.parse(uri)
             return nil
-        } catch AccountError.invalid(let m) {
+        } catch AccountError.invalid(_, let m) {
             return m
         } catch {
             XCTFail("\(error) is not AccountError.invalid", file: file, line: line)
@@ -40,11 +40,31 @@ final class LinkErrorTextTests: XCTestCase {
             ([UInt8](repeating: 0xff, count: 20), "\"" + String(repeating: "\\xff", count: 16) + "\"… (20 bytes)"),
             (Array("a\"b\\c\n".utf8), "\"a\\\"b\\\\c\\n\""),
             ([0xef, 0xbf, 0xbd, 0xed, 0xa0, 0x80], "\"\u{FFFD}\\xed\\xa0\\x80\""),
+            ([UInt8](repeating: 0x1b, count: 20), "\"" + String(repeating: "\\x1b", count: 16) + "\"\u{2026} (20 bytes)"),
         ]
         for (b, want) in cases {
             XCTAssertEqual(GoText.quoteValue(bytes: b), want, "\(b)")
+            if let s = String(bytes: b, encoding: .utf8) {
+                XCTAssertEqual(GoText.quoteValue(s), want, s)
+            }
         }
         XCTAssertEqual(GoText.quote(bytes: [0x61, 0x80, 0x62]), "\"a\\x80b\"")
+    }
+
+    func testQuoteValueCutCountsEachInvalidByte() {
+        let a13 = Array(String(repeating: "a", count: 13).utf8)
+        let a15 = Array(String(repeating: "a", count: 15).utf8)
+        let cases: [([UInt8], String)] = [
+            (a13 + [0x80, 0x80, 0x80, 0x80] + Array("zzzz".utf8), "\"aaaaaaaaaaaaa\\x80\\x80\\x80\"\u{2026} (21 bytes)"),
+            (a15 + [0xf8, 0x88, 0x80, 0x80, 0x80], "\"aaaaaaaaaaaaaaa\\xf8\"\u{2026} (20 bytes)"),
+            (a13 + Array("\u{1F600}b".utf8), "\"aaaaaaaaaaaaa\"\u{2026} (18 bytes)"),
+        ]
+        for (b, want) in cases {
+            XCTAssertEqual(GoText.quoteValue(bytes: b), want, "\(b)")
+            if let s = String(bytes: b, encoding: .utf8) {
+                XCTAssertEqual(GoText.quoteValue(s), want, s)
+            }
+        }
     }
 
     func testOTPAuthErrorQuotesNoLongValueAndNoSecret() {
@@ -86,21 +106,43 @@ final class LinkErrorTextTests: XCTestCase {
                        "otpauth: invalid period \"\\xff\"")
     }
 
-    func testOTPAuthQueryParsesInLinearTime() throws {
-        let uri = "otpauth://totp/A:b?" + String(repeating: "&", count: 1_000_000) + "secret=JBSWY3DPEHPK3PXP"
-        let start = Date()
-        let a = try OTPAuth.parse(uri)
-        XCTAssertLessThan(Date().timeIntervalSince(start), 1.0)
-        XCTAssertEqual(a.account, "b")
+    func testOTPAuthQueryParseTimeGrowsSubquadratically() throws {
+        func link(_ separators: Int) -> String {
+            "otpauth://totp/A:b?" + String(repeating: "&", count: separators) + "secret=JBSWY3DPEHPK3PXP"
+        }
+        let smallCount = 50_000, largeCount = 8 * smallCount
+        let small = link(smallCount), large = link(largeCount)
+        XCTAssertEqual(try OTPAuth.parse(large).account, "b")
+        assertSubquadratic(smallCount, largeCount, "separators") { isLarge in
+            _ = try? OTPAuth.parse(isLarge ? large : small)
+        }
     }
 
-    func testMigrationQueryParsesInLinearTime() throws {
-        let uri = "otpauth-migration://offline?" + String(repeating: "&", count: 1_000_000)
-            + "data=Ch8KCkhlbGxvId6tvu8SBWFsaWNlGgRBQ01FIAEoATACEAEYASAAKLlg"
-        let start = Date()
-        let accounts = try Migration.parse(uri)
-        XCTAssertLessThan(Date().timeIntervalSince(start), 1.0)
-        XCTAssertEqual(accounts.count, 1)
+    func testMigrationQueryParseTimeGrowsSubquadratically() throws {
+        func link(_ separators: Int) -> String {
+            "otpauth-migration://offline?" + String(repeating: "&", count: separators)
+                + "data=Ch8KCkhlbGxvId6tvu8SBWFsaWNlGgRBQ01FIAEoATACEAEYASAAKLlg"
+        }
+        let smallCount = 50_000, largeCount = 8 * smallCount
+        let small = link(smallCount), large = link(largeCount)
+        XCTAssertEqual(try Migration.parse(large).count, 1)
+        assertSubquadratic(smallCount, largeCount, "separators") { isLarge in
+            _ = try? Migration.parse(isLarge ? large : small)
+        }
+    }
+
+    private func assertSubquadratic(_ smallCount: Int, _ largeCount: Int, _ unit: String,
+                                    file: StaticString = #filePath, line: UInt = #line,
+                                    _ run: (_ isLarge: Bool) -> Void) {
+        var fastestSmall = Duration.seconds(Int64.max), fastestLarge = Duration.seconds(Int64.max)
+        let clock = ContinuousClock()
+        for _ in 0..<7 {
+            fastestSmall = min(fastestSmall, clock.measure { run(false) })
+            fastestLarge = min(fastestLarge, clock.measure { run(true) })
+        }
+        let ratio = fastestLarge / fastestSmall, bound = 24.0
+        XCTAssertLessThan(ratio, bound, "\(largeCount) \(unit) took \(fastestLarge), \(smallCount) took \(fastestSmall): "
+                          + "ratio \(ratio), bound \(bound); linear gives about 8, n squared 64", file: file, line: line)
     }
 
     func testUnexpectedHostErrorQuotesNoPartOfTheLink() {

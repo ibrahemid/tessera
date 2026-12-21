@@ -15,7 +15,7 @@ final class ExportModeTests: XCTestCase {
     }
 
     private func exportQR(to url: URL) throws {
-        let image = try XCTUnwrap(QRImage.generate(from: OTPAuth.format(accounts[0])))
+        let image = try XCTUnwrap(QRImage.generate(from: try OTPAuth.format(accounts[0])))
         try QRImage.writePNG(image, to: url)
     }
 
@@ -32,6 +32,20 @@ final class ExportModeTests: XCTestCase {
         XCTAssertEqual(VaultFiles.mode(of: url), 0o600)
         let restored = try Envelope.decode(Data(contentsOf: url)).open(passphrase: password, argon2: Argon2Reference())
         XCTAssertEqual(restored.map(\.id), ["a"])
+    }
+
+    func testABackupExportOverTheVaultSizeLimitWritesNoFile() throws {
+        let fits = try makeScratchDirectory().appendingPathComponent("backup.json")
+        try exportBackup(to: fits)
+        let size = try Data(contentsOf: fits).count
+        let dir = try makeScratchDirectory()
+        let url = dir.appendingPathComponent("backup.json")
+        lowerVaultSizeLimit(to: size - 1)
+
+        XCTAssertThrowsError(try exportBackup(to: url)) { error in
+            XCTAssertEqual(error as? VaultWriteError, .tooLarge(url, size: size, limit: size - 1))
+        }
+        XCTAssertEqual(folderNames(dir), [])
     }
 
     func testQRImageIsOwnerOnly() throws {

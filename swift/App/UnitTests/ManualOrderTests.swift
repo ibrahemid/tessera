@@ -267,3 +267,113 @@ final class ManualOrderTests: XCTestCase {
         XCTAssertEqual(shown(decoded), ["b", "d", "a", "c"])
     }
 }
+
+@MainActor
+final class ManualOrderModelTests: XCTestCase {
+    private func seeded(_ rig: ModelRig, orders: [String: Int] = [:]) async throws -> AppModel {
+        let model = try await rig.openedModel()
+        var accounts = [VaultFixture.account("a", issuer: "Alpha", handle: "al", updatedAt: 1),
+                        VaultFixture.account("b", issuer: "Bravo", handle: "br", updatedAt: 1),
+                        VaultFixture.account("c", issuer: "Charlie", handle: "ch", pinned: true, updatedAt: 1)]
+        for i in accounts.indices { accounts[i].order = orders[accounts[i].id] ?? 0 }
+        let seeded = accounts
+        try model.stage { $0 = seeded }
+        await model.settlePendingCommits()
+        return model
+    }
+
+    private func shown(_ model: AppModel) -> [String] {
+        VaultFixture.ids(VaultList.visible(model.vaultAccounts, scope: .all, query: ""))
+    }
+
+    private func orders(_ accounts: [Account]) -> [String: Int] {
+        Dictionary(uniqueKeysWithValues: accounts.map { ($0.id, $0.order) })
+    }
+
+    private func manualUndo() -> UndoManager {
+        let undo = UndoManager()
+        undo.groupsByEvent = false
+        return undo
+    }
+
+    func testDragSavesTheNewOrder() async throws {
+        let rig = try makeModelRig()
+        let model = try await seeded(rig)
+        XCTAssertFalse(model.hasManualOrder)
+        model.move(["b"], toOffset: 0, section: ["a", "b"])
+        await model.settlePendingCommits()
+        XCTAssertEqual(shown(model), ["c", "b", "a"])
+        XCTAssertTrue(model.hasManualOrder)
+        XCTAssertEqual(model.vaultAccounts.map(\.updatedAt), [1, 1, 1])
+        let reopened = try await rig.openedModel()
+        XCTAssertEqual(orders(reopened.vaultAccounts), ["c": 1, "b": 2, "a": 3])
+    }
+
+    func testDragOfAStaleSectionSavesNothing() async throws {
+        let rig = try makeModelRig()
+        let model = try await seeded(rig)
+        model.move(["b"], toOffset: 0, section: ["a", "b", "c"])
+        await model.settlePendingCommits()
+        XCTAssertFalse(model.hasManualOrder)
+        XCTAssertNil(model.notice)
+    }
+
+    func testMoveStepsASelectionWithinItsGroup() async throws {
+        let rig = try makeModelRig()
+        let model = try await seeded(rig)
+        model.move(["b"], by: -1)
+        await model.settlePendingCommits()
+        XCTAssertEqual(shown(model), ["c", "b", "a"])
+        model.move(["b"], by: -1)
+        await model.settlePendingCommits()
+        XCTAssertEqual(shown(model), ["c", "b", "a"])
+        model.move(["c"], by: 1)
+        await model.settlePendingCommits()
+        XCTAssertEqual(shown(model), ["c", "b", "a"])
+        let reopened = try await rig.openedModel()
+        XCTAssertEqual(orders(reopened.vaultAccounts), ["c": 1, "b": 2, "a": 3])
+    }
+
+    func testSortAutomaticallyClearsTheOrderAndUndoPutsItBack() async throws {
+        let rig = try makeModelRig()
+        let model = try await seeded(rig, orders: ["c": 1, "b": 2, "a": 3])
+        let undo = manualUndo()
+        undo.beginUndoGrouping()
+        model.sortAutomatically(undoManager: undo)
+        undo.endUndoGrouping()
+        await model.settlePendingCommits()
+        XCTAssertEqual(shown(model), ["c", "a", "b"])
+        XCTAssertFalse(model.hasManualOrder)
+        guard case .undoable(let text, let action)? = model.notice else { return XCTFail("no undoable notice") }
+        XCTAssertEqual(text, "Sorted by name")
+        XCTAssertEqual(undo.undoActionName, "Sort Automatically")
+        action.perform()
+        await model.settlePendingCommits()
+        XCTAssertEqual(shown(model), ["c", "b", "a"])
+        XCTAssertEqual(model.notice, .info("Restored your order"))
+        XCTAssertFalse(undo.canUndo)
+        let reopened = try await rig.openedModel()
+        XCTAssertEqual(orders(reopened.vaultAccounts), ["c": 1, "b": 2, "a": 3])
+    }
+
+    func testSortAutomaticallyWithoutAnOrderDoesNothing() async throws {
+        let rig = try makeModelRig()
+        let model = try await seeded(rig)
+        model.sortAutomatically()
+        XCTAssertNil(model.notice)
+    }
+
+    func testUndoAfterEveryAccountWasPlacedAgainSaysSo() async throws {
+        let rig = try makeModelRig()
+        let model = try await seeded(rig, orders: ["c": 1, "b": 2, "a": 3])
+        model.sortAutomatically()
+        await model.settlePendingCommits()
+        guard case .undoable(_, let action)? = model.notice else { return XCTFail("no undoable notice") }
+        model.move(["a"], toOffset: 0, section: ["a", "b"])
+        await model.settlePendingCommits()
+        action.perform()
+        await model.settlePendingCommits()
+        XCTAssertEqual(model.notice, .failure("Couldn’t restore your order: the list changed after sorting."))
+        XCTAssertEqual(shown(model), ["c", "a", "b"])
+    }
+}

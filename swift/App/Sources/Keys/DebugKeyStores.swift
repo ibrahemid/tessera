@@ -82,4 +82,41 @@ struct SoftwareEnclaveKeyFactory: EnclaveKeyFactory {
 struct UITestOwnerAuthenticator: OwnerAuthenticating {
     func authenticate(reason: String) async throws {}
 }
+
+/// An app key held in memory, for `-uitest` runs and unit tests.
+final class InMemoryAppKeyStore: AppKeyStoring, Sendable {
+    private struct Entry: Sendable {
+        let key: Data
+        let requiresBiometrics: Bool
+    }
+
+    let biometricsAvailable: Bool
+    private let entry = OSAllocatedUnfairLock<Entry?>(initialState: nil)
+
+    init(biometricsAvailable: Bool = true) {
+        self.biometricsAvailable = biometricsAvailable
+    }
+
+    var exists: Bool { entry.withLock { $0 != nil } }
+    var requiresBiometrics: Bool? { entry.withLock { $0?.requiresBiometrics } }
+
+    func create(requireBiometrics: Bool) throws -> Data {
+        let key = AppKey.randomBytes(32)
+        try store(key, requireBiometrics: requireBiometrics)
+        return key
+    }
+
+    func read(reason: String, context: LAContext?) throws -> Data {
+        guard let key = entry.withLock({ $0?.key }) else { throw AppKey.AppKeyError.missing }
+        return key
+    }
+
+    func store(_ key: Data, requireBiometrics: Bool) throws {
+        entry.withLock { $0 = Entry(key: key, requiresBiometrics: requireBiometrics) }
+    }
+
+    func delete() {
+        entry.withLock { $0 = nil }
+    }
+}
 #endif

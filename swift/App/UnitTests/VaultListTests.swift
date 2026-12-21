@@ -42,28 +42,39 @@ final class VaultListTests: XCTestCase {
         XCTAssertTrue(VaultList.matches(cafe, query: "cafe"))
     }
 
-    func testAllScopeListsPinnedFirstThenOthersInSavedOrder() {
-        let accounts = [VaultFixture.account("a"), VaultFixture.account("b", pinned: true),
-                        VaultFixture.account("c"), VaultFixture.account("d", pinned: true)]
+    func testAllScopeListsPinnedFirstThenOthersInDisplayOrder() {
+        let accounts = [VaultFixture.account("a", issuer: "Zoom"), VaultFixture.account("b", issuer: "Slack", pinned: true),
+                        VaultFixture.account("c", issuer: "Acme"), VaultFixture.account("d", issuer: "Bank", pinned: true)]
         let sections = VaultList.sections(accounts, scope: .all, query: "")
         XCTAssertEqual(sections.map(\.kind), [.pinned, .others])
-        XCTAssertEqual(VaultFixture.ids(sections[0].accounts), ["b", "d"])
-        XCTAssertEqual(VaultFixture.ids(sections[1].accounts), ["a", "c"])
+        XCTAssertEqual(VaultFixture.ids(sections[0].accounts), ["d", "b"])
+        XCTAssertEqual(VaultFixture.ids(sections[1].accounts), ["c", "a"])
+        XCTAssertEqual(VaultFixture.ids(VaultList.visible(accounts, scope: .all, query: "")), ["d", "b", "c", "a"])
+    }
+
+    func testAllScopeFollowsAManualOrder() {
+        var accounts = [VaultFixture.account("a", issuer: "Zoom"), VaultFixture.account("b", issuer: "Slack", pinned: true),
+                        VaultFixture.account("c", issuer: "Acme"), VaultFixture.account("d", issuer: "Bank", pinned: true)]
+        accounts[0].order = 1
+        accounts[1].order = 2
+        accounts[2].order = 3
+        accounts[3].order = 4
         XCTAssertEqual(VaultFixture.ids(VaultList.visible(accounts, scope: .all, query: "")), ["b", "d", "a", "c"])
     }
 
     func testAllScopeWithoutPinsIsOneSection() {
-        let accounts = [VaultFixture.account("a"), VaultFixture.account("b")]
+        let accounts = [VaultFixture.account("a", issuer: "Bank"), VaultFixture.account("b", issuer: "Acme")]
         let sections = VaultList.sections(accounts, scope: .all, query: "")
         XCTAssertEqual(sections.map(\.kind), [.single])
-        XCTAssertEqual(VaultFixture.ids(sections[0].accounts), ["a", "b"])
+        XCTAssertEqual(VaultFixture.ids(sections[0].accounts), ["b", "a"])
     }
 
-    func testFolderAndPinnedScopesKeepSavedOrder() {
-        let accounts = [VaultFixture.account("a", folder: "Work"), VaultFixture.account("b", folder: "Home", pinned: true),
-                        VaultFixture.account("c", folder: "Work", pinned: true)]
-        XCTAssertEqual(VaultFixture.ids(VaultList.visible(accounts, scope: .folder("Work"), query: "")), ["a", "c"])
-        XCTAssertEqual(VaultFixture.ids(VaultList.visible(accounts, scope: .pinned, query: "")), ["b", "c"])
+    func testFolderAndPinnedScopesFollowDisplayOrder() {
+        let accounts = [VaultFixture.account("a", issuer: "Acme", folder: "Work"),
+                        VaultFixture.account("b", issuer: "Zoom", folder: "Home", pinned: true),
+                        VaultFixture.account("c", issuer: "Slack", folder: "Work", pinned: true)]
+        XCTAssertEqual(VaultFixture.ids(VaultList.visible(accounts, scope: .folder("Work"), query: "")), ["c", "a"])
+        XCTAssertEqual(VaultFixture.ids(VaultList.visible(accounts, scope: .pinned, query: "")), ["c", "b"])
         XCTAssertEqual(VaultList.sections(accounts, scope: .folder("Work"), query: "").map(\.kind), [.single])
     }
 
@@ -78,23 +89,6 @@ final class VaultListTests: XCTestCase {
         XCTAssertFalse(VaultList.isReorderable(scope: .all, query: "git"))
         XCTAssertFalse(VaultList.isReorderable(scope: .pinned, query: ""))
         XCTAssertFalse(VaultList.isReorderable(scope: .folder("Work"), query: ""))
-    }
-
-    func testReorderWithinSectionKeepsOtherAccountsInPlace() {
-        let payload = [VaultFixture.account("a"), VaultFixture.account("b", pinned: true),
-                       VaultFixture.account("c"), VaultFixture.account("d", pinned: true)]
-        let out = VaultList.reorder(payload, section: ["a", "c"], fromOffsets: IndexSet(integer: 1), toOffset: 0)
-        XCTAssertEqual(VaultFixture.ids(out), ["c", "b", "a", "d"])
-    }
-
-    func testReorderRejectsOffsetsOutsideTheSection() {
-        let payload = [VaultFixture.account("a"), VaultFixture.account("b")]
-        XCTAssertEqual(VaultFixture.ids(VaultList.reorder(payload, section: ["a", "b"],
-                                                          fromOffsets: IndexSet(integer: 5), toOffset: 0)), ["a", "b"])
-        XCTAssertEqual(VaultFixture.ids(VaultList.reorder(payload, section: ["a", "b"],
-                                                          fromOffsets: IndexSet(integer: 0), toOffset: 9)), ["a", "b"])
-        XCTAssertEqual(VaultFixture.ids(VaultList.reorder(payload, section: ["a", "x"],
-                                                          fromOffsets: IndexSet(integer: 0), toOffset: 2)), ["a", "b"])
     }
 
     func testCountsCoverAllPinnedAndEachFolder() {
@@ -161,5 +155,54 @@ final class VaultListTests: XCTestCase {
                        .type("g"))
         XCTAssertNil(VaultKeyRoute.route(key: KeyEquivalent("g"), characters: "g", modifiers: [], searchFocused: true))
         XCTAssertNil(VaultKeyRoute.route(key: KeyEquivalent("c"), characters: "c", modifiers: .command, searchFocused: false))
+    }
+
+    private func listRoute(_ key: KeyEquivalent, _ characters: String = "", _ modifiers: EventModifiers = [],
+                           search: Bool = false, list: Bool = true) -> VaultKeyRoute? {
+        VaultKeyRoute.route(key: key, characters: characters, modifiers: modifiers, searchFocused: search, listFocused: list)
+    }
+
+    func testKeyRouteMovesOneStepWithArrowsWhileTheListHasFocus() {
+        XCTAssertEqual(listRoute(.downArrow, "", .numericPad), .move(by: 1, extending: false))
+        XCTAssertEqual(listRoute(.upArrow), .move(by: -1, extending: false))
+        XCTAssertEqual(listRoute(.downArrow, "", [.shift, .numericPad]), .move(by: 1, extending: true))
+        XCTAssertNil(listRoute(.leftArrow))
+        XCTAssertNil(listRoute(.downArrow, list: false))
+    }
+
+    func testKeyRouteDeletesOnlyWhileTheListHasFocus() {
+        XCTAssertEqual(listRoute(.delete, "\u{7F}"), .delete)
+        XCTAssertEqual(listRoute(KeyEquivalent("\u{7F}"), "\u{7F}"), .delete)
+        XCTAssertNil(listRoute(KeyEquivalent("\u{7F}"), "\u{7F}", search: true, list: false))
+        XCTAssertNil(listRoute(.delete, "\u{7F}", search: true, list: false))
+        XCTAssertNil(listRoute(.delete, "\u{7F}", search: true))
+        XCTAssertNil(listRoute(.delete, "\u{7F}", list: false))
+        XCTAssertNil(listRoute(.delete, "\u{7F}", .command))
+        XCTAssertNil(listRoute(.delete, "\u{7F}", .shift))
+    }
+
+    func testKeyRouteReordersWithOptionCommandArrows() {
+        XCTAssertEqual(listRoute(.upArrow, "", [.option, .command, .numericPad]), .reorder(by: -1))
+        XCTAssertEqual(listRoute(.downArrow, "", [.option, .command]), .reorder(by: 1))
+        XCTAssertEqual(listRoute(.downArrow, "", [.option, .command], search: true, list: false), .reorder(by: 1))
+        XCTAssertNil(listRoute(.downArrow, "", [.option, .command], list: false))
+        XCTAssertNil(listRoute(.downArrow, "", [.option, .command, .shift]))
+        XCTAssertNil(listRoute(.downArrow, "", [.option, .command, .control]))
+        XCTAssertNil(listRoute(.downArrow, "", .option))
+    }
+
+    func testKeyRouteSendsCommandArrowsNowhere() {
+        XCTAssertNil(listRoute(.upArrow, "", .command))
+        XCTAssertNil(listRoute(.downArrow, "", [.command, .shift]))
+        XCTAssertNil(listRoute(.upArrow, "", .command, search: true, list: false))
+    }
+
+    func testKeyRouteActsOnTheSelectionAndKeepsTypeToSearchFromTheList() {
+        XCTAssertEqual(listRoute(.return, "\r"), .activate)
+        XCTAssertEqual(listRoute(.escape, "\u{1B}"), .escape)
+        XCTAssertEqual(listRoute(KeyEquivalent("g"), "g"), .type("g"))
+        XCTAssertNil(listRoute(.return, "\r", search: true, list: false))
+        XCTAssertNil(listRoute(.escape, "\u{1B}", search: true, list: false))
+        XCTAssertNil(listRoute(.return, "\r", .command))
     }
 }

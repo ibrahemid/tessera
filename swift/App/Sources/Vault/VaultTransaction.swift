@@ -33,6 +33,8 @@ struct VaultCommit: Sendable {
     let accounts: [Account]
     let dek: Data
     let backupPolicy: BackupPolicy
+    var isRotation: Bool = false
+    var appKeyWrapSalt: String? = nil
 }
 
 struct CommittedVault: Sendable {
@@ -41,6 +43,8 @@ struct CommittedVault: Sendable {
     let dek: Data
     let bytes: Data
     let modifiedAt: Date?
+    var isRotation: Bool = false
+    var appKeyWrapSalt: String? = nil
 }
 
 struct DamagedVaultInfo: Sendable, Equatable {
@@ -62,7 +66,6 @@ protocol VaultTransaction: Sendable {
     func read() async throws -> VaultSnapshot
     func commit(heldDEK: Data, _ transform: @escaping @Sendable (OpenedVault) throws -> VaultCommit) async throws -> CommittedVault
     func create(_ commit: VaultCommit) async throws -> CommittedVault
-    func restore(verbatim bytes: Data) async throws
     /// Writes `bytes` over the file only while it still holds exactly `committed`.
     func restore(verbatim bytes: Data, ifStill committed: Data) async throws -> RestoreOutcome
     /// Removes the file only while it still holds exactly `committed`; a link
@@ -70,6 +73,13 @@ protocol VaultTransaction: Sendable {
     func removeCreated(ifStill committed: Data) async throws -> RestoreOutcome
     func readBackup() async throws -> VaultSnapshot?
     func deleteBackup() async throws
+    func committedIsFinal(_ committed: CommittedVault) async
+    func prepareRotation(opened: OpenedVault, heldDEK: Data) async
+}
+
+extension VaultTransaction {
+    func committedIsFinal(_ committed: CommittedVault) async {}
+    func prepareRotation(opened: OpenedVault, heldDEK: Data) async {}
 }
 
 enum VaultLockError: Error, Equatable {
@@ -77,6 +87,7 @@ enum VaultLockError: Error, Equatable {
 }
 
 enum VaultWriteError: Error, Equatable {
-    case keyChanged, missingFile(URL), alreadyExists(URL), unparseable(URL), noWraps
+    case keyChanged, missingFile(URL), alreadyExists(URL), unparseable(URL), newerFormat(URL), noWraps
     case concurrentChange(URL), lock(VaultLockError), io(operation: String, url: URL, errno: Int32)
+    case tooLarge(URL, size: Int, limit: Int)
 }

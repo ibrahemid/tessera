@@ -21,7 +21,7 @@ let package = Package(
             ]
         ),
         // Vendored PHC reference argon2 (CC0/Apache-2.0). Portable ref.c only,
-        // threads disabled — builds clean on Apple Silicon, unlike SIMD opt.c.
+        // threads disabled, builds clean on Apple Silicon, unlike SIMD opt.c.
         .target(
             name: "CArgon2",
             cSettings: [

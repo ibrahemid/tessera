@@ -5,6 +5,7 @@ import (
 	"fmt"
 
 	"github.com/ibrahemid/tessera/go/internal/account"
+	"github.com/ibrahemid/tessera/go/internal/otpauth"
 )
 
 type andOTPEntry struct {
@@ -19,20 +20,24 @@ type andOTPEntry struct {
 	Tags      json.RawMessage `json:"tags"`
 }
 
-func parseAndOTP(data []byte) ([]account.Account, error) {
+func parseAndOTP(data []byte, limit int) ([]account.Account, error) {
 	var entries []andOTPEntry
-	if err := json.Unmarshal(data, &entries); err != nil {
+	sd, err := decodeStream(data, "", &entries, streamSlice[andOTPEntry]())
+	if err != nil {
 		return nil, fmt.Errorf("andotp: %w", err)
 	}
-	out := make([]account.Account, 0, len(entries))
-	for _, e := range entries {
+	out := newAccountList(limit, streamLen(sd, &entries))
+	err = streamEach(sd, &entries, func(e *andOTPEntry) error {
 		a, err := buildAccount(e.Type, e.Issuer, e.Label, e.Secret,
 			e.Algorithm, e.Digits, e.Period, e.Counter)
 		if err != nil {
-			return nil, fmt.Errorf("andotp entry %s: %w", quoteBounded(e.Issuer), err)
+			return fmt.Errorf("andotp entry %s: %w", otpauth.QuoteValue(e.Issuer), err)
 		}
 		a.Tags = cleanTags(rawStrings(e.Tags))
-		out = append(out, a)
+		return out.add(a)
+	})
+	if err != nil {
+		return nil, err
 	}
-	return out, nil
+	return out.accts, nil
 }

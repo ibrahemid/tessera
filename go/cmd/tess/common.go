@@ -389,7 +389,7 @@ func (s *session) reload(seen []byte) error {
 func (s *session) migrate() {
 	if account.AssignHandles(s.accounts) || s.env.NeedsPersist() {
 		if err := s.env.UpdateAccountsWithDEK(s.dek, s.accounts); err == nil {
-			_, _ = saveVault(warnOut, s.notifier(), s.path, s.env, false)
+			_, _ = saveVault(warnOut, s.notifier(), s.path, s.env, writeInfo{Kind: writeUpgrade})
 		}
 	}
 }
@@ -471,14 +471,25 @@ func (s *session) mutateHeld(fn func(*session) error) error {
 // save assigns handles to any new accounts, then re-seals the (possibly mutated)
 // account list and persists the vault. The caller must hold the vault lock.
 func (s *session) save() error {
+	if err := s.seal(); err != nil {
+		return err
+	}
+	return s.write()
+}
+
+// seal assigns handles to any new accounts and re-seals the account list into
+// the envelope without writing it.
+func (s *session) seal() error {
 	account.AssignHandles(s.accounts)
 	if err := account.CheckHandleUniqueness(s.accounts); err != nil {
 		return err
 	}
-	if err := s.env.UpdateAccountsWithDEK(s.dek, s.accounts); err != nil {
-		return err
-	}
-	_, err := saveVault(warnOut, s.notifier(), s.path, s.env, false)
+	return s.env.UpdateAccountsWithDEK(s.dek, s.accounts)
+}
+
+// write persists the sealed envelope. The caller must hold the vault lock.
+func (s *session) write() error {
+	_, err := saveVault(warnOut, s.notifier(), s.path, s.env, writeInfo{Kind: writeEdit, DEK: s.dek})
 	return err
 }
 
@@ -490,6 +501,26 @@ func indexByID(accts []account.Account, id string) int {
 		}
 	}
 	return -1
+}
+
+// indexByIDs is indexByID for many ids in one pass: it maps each id to the
+// position of the first account holding it, or -1.
+func indexByIDs(accts []account.Account, ids []string) map[string]int {
+	pos := make(map[string]int, len(ids))
+	for _, id := range ids {
+		pos[id] = -1
+	}
+	left := len(pos)
+	for i := range accts {
+		if left == 0 {
+			break
+		}
+		if p, ok := pos[accts[i].ID]; ok && p < 0 {
+			pos[accts[i].ID] = i
+			left--
+		}
+	}
+	return pos
 }
 
 // resolveMatches resolves query among live accounts. Trashed accounts are
@@ -505,11 +536,24 @@ func (s *session) resolveMatches(query string) ([]int, error) {
 // A single index is a unique resolution; more than one means the caller must
 // disambiguate. Zero total matches is an error.
 func (s *session) resolveIn(query string, trashed bool) ([]int, error) {
+	return s.resolveWith(s.scanMatches, query, trashed)
+}
+
+// matcher returns what matchStages returns for the session's accounts.
+type matcher func(query string, trashed bool) []int
+
+// scanMatches is matchStages over the session's accounts.
+func (s *session) scanMatches(query string, trashed bool) []int {
+	return matchStages(s.accounts, query, trashed)
+}
+
+// resolveWith is resolveIn with the stages answered by match.
+func (s *session) resolveWith(match matcher, query string, trashed bool) ([]int, error) {
 	q := strings.TrimSpace(query)
 	if q == "" {
 		return nil, fmt.Errorf("empty query")
 	}
-	if idxs := matchStages(s.accounts, q, trashed); len(idxs) > 0 {
+	if idxs := match(q, trashed); len(idxs) > 0 {
 		return idxs, nil
 	}
 	if looksLikeSecret(query) {
@@ -518,7 +562,7 @@ func (s *session) resolveIn(query string, trashed bool) ([]int, error) {
 	if trashed {
 		return nil, fmt.Errorf("nothing in the Trash matches %q; `tess trash` lists the Trash", query)
 	}
-	switch inTrash := matchStages(s.accounts, q, true); len(inTrash) {
+	switch inTrash := match(q, true); len(inTrash) {
 	case 0:
 		return nil, fmt.Errorf("no account matches %q", query)
 	case 1:
@@ -579,7 +623,12 @@ func (s *session) single(cmd *cobra.Command, query string) (int, error) {
 // singleIn is single over the live accounts, or the trashed ones when trashed
 // is set.
 func (s *session) singleIn(cmd *cobra.Command, query string, trashed bool) (int, error) {
-	idxs, err := s.resolveIn(query, trashed)
+	return s.singleWith(s.scanMatches, cmd, query, trashed)
+}
+
+// singleWith is singleIn with the stages answered by match.
+func (s *session) singleWith(match matcher, cmd *cobra.Command, query string, trashed bool) (int, error) {
+	idxs, err := s.resolveWith(match, query, trashed)
 	if err != nil {
 		return -1, err
 	}
@@ -607,26 +656,35 @@ const (
 
 // singleScoped is single over the accounts in sc.
 func (s *session) singleScoped(cmd *cobra.Command, query string, sc resolveScope) (int, error) {
+	return s.singleScopedWith(s.scanMatches, cmd, query, sc)
+}
+
+// singleScopedWith is singleScoped with the stages answered by match.
+func (s *session) singleScopedWith(match matcher, cmd *cobra.Command, query string, sc resolveScope) (int, error) {
 	switch sc {
 	case trashScope:
-		return s.singleIn(cmd, query, true)
+		return s.singleWith(match, cmd, query, true)
 	case liveThenTrashScope:
 		q := strings.TrimSpace(query)
-		if q != "" && len(matchStages(s.accounts, q, false)) == 0 && len(matchStages(s.accounts, q, true)) > 0 {
-			return s.singleIn(cmd, query, true)
+		if q != "" && len(match(q, false)) == 0 && len(match(q, true)) > 0 {
+			return s.singleWith(match, cmd, query, true)
 		}
 	}
-	return s.singleIn(cmd, query, false)
+	return s.singleWith(match, cmd, query, false)
 }
 
 // resolveEach resolves every query to one account before anything changes, so
 // a query that matches nothing or several accounts leaves the vault untouched.
 // It returns indices in query order, each account once.
 func (s *session) resolveEach(cmd *cobra.Command, queries []string, sc resolveScope) ([]int, error) {
+	match := s.scanMatches
+	if len(queries) > 1 {
+		match = newMatchIndex(s.accounts).match
+	}
 	idxs := make([]int, 0, len(queries))
 	seen := make(map[int]bool, len(queries))
 	for _, q := range queries {
-		i, err := s.singleScoped(cmd, q, sc)
+		i, err := s.singleScopedWith(match, cmd, q, sc)
 		if err != nil {
 			return nil, err
 		}

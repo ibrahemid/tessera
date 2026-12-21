@@ -66,7 +66,7 @@ final class VaultCodeTests: XCTestCase {
     private func at(_ seconds: TimeInterval) -> Date { Date(timeIntervalSince1970: windowStart + seconds) }
 
     private func makeFixture() -> (AppModel, NSPasteboard) {
-        (AppModel(demo: .populated), NSPasteboard(name: NSPasteboard.Name("tessera.tests.\(UUID().uuidString)")))
+        (AppModel(demo: .populated), NSPasteboard(name: NSPasteboard.Name("tessera.test-pasteboard.\(UUID().uuidString)")))
     }
 
     private func release(_ model: AppModel, _ pasteboard: NSPasteboard) {

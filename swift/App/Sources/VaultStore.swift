@@ -37,6 +37,8 @@ final class VaultStore {
 
     var vaultURL: URL { location.fileURL }
 
+    var vaultKey: String { Self.canonicalPath(location.fileURL) }
+
     var exists: Bool { FileManager.default.fileExists(atPath: location.fileURL.path) }
 
     var modifiedAt: Date? { DurableFile.modificationDate(of: DurableFile.resolvedTarget(location.fileURL)) }
@@ -72,23 +74,6 @@ final class VaultStore {
         try Envelope.decode(try DurableFile.read(location.fileURL))
     }
 
-    func save(_ env: Envelope) throws {
-        let bytes = try env.encoded()
-        let target = DurableFile.resolvedTarget(location.fileURL)
-        guard location.hasDirectoryAccess else {
-            try DurableFile.replace(bytes, at: target, hasDirectoryAccess: false)
-            return
-        }
-        let dir = target.deletingLastPathComponent()
-        do {
-            try DurableFile.makePrivateDirectory(dir)
-        } catch {
-            throw VaultWriteError.io(operation: "create folder", url: dir, errno: error.code.rawValue)
-        }
-        try DurableFile.replace(bytes, at: target, hasDirectoryAccess: true,
-                                fileProtection: location.access == .container)
-    }
-
     static func isParentFolder(_ folder: URL, of file: URL) -> Bool {
         canonicalPath(folder) == canonicalPath(file.deletingLastPathComponent())
     }
@@ -106,6 +91,7 @@ final class VaultStore {
         if let path = environment[Self.environmentKey], !path.isEmpty {
             location = VaultLocation(fileURL: URL(fileURLWithPath: (path as NSString).expandingTildeInPath),
                                      access: .folder)
+            isExternal = true
             return
         }
         #endif
@@ -148,12 +134,19 @@ final class VaultStore {
         return try? url.bookmarkData(options: [.withSecurityScope], includingResourceValuesForKeys: nil, relativeTo: nil)
     }
 
-    private static func canonicalPath(_ url: URL) -> String {
-        let resolved = url.standardizedFileURL.resolvingSymlinksInPath().path
+    static func canonicalPath(_ url: URL) -> String {
+        var existing = url.standardizedFileURL
+        var missing: [String] = []
+        // resolvingSymlinksInPath leaves a path untouched until its last component exists.
+        while existing.pathComponents.count > 1, !FileManager.default.fileExists(atPath: existing.path) {
+            missing.insert(existing.lastPathComponent, at: 0)
+            existing.deleteLastPathComponent()
+        }
+        let resolved = missing.reduce(existing.resolvingSymlinksInPath()) { $0.appendingPathComponent($1) }.path
         return resolved.count > 1 && resolved.hasSuffix("/") ? String(resolved.dropLast()) : resolved
     }
 
-    private static func defaultContainerVaultURL() -> URL {
+    static func defaultContainerVaultURL() -> URL {
         let fm = FileManager.default
         let support = (try? fm.url(for: .applicationSupportDirectory, in: .userDomainMask,
                                    appropriateFor: nil, create: true))

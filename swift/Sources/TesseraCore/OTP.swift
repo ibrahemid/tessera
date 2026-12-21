@@ -18,7 +18,7 @@ public enum OTP {
             case [], Array("SHA1".utf8): return .sha1
             case Array("SHA256".utf8): return .sha256
             case Array("SHA512".utf8): return .sha512
-            default: throw AccountError.invalid("otp: unsupported algorithm \(GoQuote.quote(s))")
+            default: throw AccountError.invalid(.unsupportedAlgorithm, "otp: unsupported algorithm \(GoQuote.quote(s))")
             }
         }
     }
@@ -70,8 +70,8 @@ public enum OTP {
     }
 
     public static func hotp(secret: Data, counter: UInt64, digits: Int, algorithm: Algorithm) throws -> String {
-        if secret.isEmpty { throw AccountError.invalid("otp: empty secret") }
-        if digits < 6 || digits > 8 { throw AccountError.invalid("otp: digits must be 6-8, got \(digits)") }
+        if secret.isEmpty { throw AccountError.invalid(.missingSecret, "otp: empty secret") }
+        if digits < 6 || digits > 8 { throw AccountError.invalid(.unsupportedDigits, "otp: digits must be 6-8, got \(digits)") }
         let mac = hmac(secret, counterBytes(counter), algorithm)
         let bin = truncate(mac)
         let mod = UInt32(pow(10.0, Double(digits)))
@@ -79,7 +79,7 @@ public enum OTP {
     }
 
     public static func totp(secret: Data, time: Date, period: Int, digits: Int, algorithm: Algorithm) throws -> String {
-        if period <= 0 { throw AccountError.invalid("otp: period must be positive, got \(period)") }
+        if period <= 0 { throw AccountError.invalid(.unsupportedPeriod, "otp: period must be positive, got \(period)") }
         let step = try timeStep(time, period: Int64(period))
         return try hotp(secret: secret, counter: step, digits: digits, algorithm: algorithm)
     }
@@ -107,13 +107,13 @@ public enum OTP {
 
     public static func decodeSteamSecret(_ b64: String) throws -> Data {
         guard let d = Data(base64Encoded: b64.trimmingCharacters(in: .whitespacesAndNewlines)) else {
-            throw AccountError.invalid("otp: steam secret base64")
+            throw AccountError.invalid(.invalidSecret, "otp: steam secret base64")
         }
         return d
     }
 
     public static func steam(secret: Data, time: Date) throws -> String {
-        if secret.isEmpty { throw AccountError.invalid("otp: empty secret") }
+        if secret.isEmpty { throw AccountError.invalid(.missingSecret, "otp: empty secret") }
         let step = try timeStep(time, period: 30)
         var full = truncate(hmac(secret, counterBytes(step), .sha1))
         var out = ""
@@ -137,6 +137,7 @@ public enum OTP {
             let alg = try Algorithm.parse(a.algorithm)
             guard a.counter >= 0, a.counter <= Account.maxCounter else {
                 throw AccountError.invalid(
+                    .unsupportedCounter,
                     "account \(GoQuote.quote(a.id)): counter outside 0..\(Account.maxCounter), got \(a.counter)")
             }
             return try hotp(secret: a.secret, counter: UInt64(a.counter), digits: a.digits, algorithm: alg)

@@ -24,10 +24,11 @@ struct LiveAccountRow: View {
 
     var body: some View {
         let now = ticker.now
+        let hasCode = RowCode(account).hasCode
         AccountRowView(account: account,
                        remaining: model.remaining(for: account, at: now),
-                       code: model.code(for: account, at: now),
-                       nextCode: CodeTiming.showsNext(account, at: now, selected: selected)
+                       code: hasCode ? model.code(for: account, at: now) : "",
+                       nextCode: hasCode && CodeTiming.showsNext(account, at: now, selected: selected)
                            ? model.nextCode(for: account, at: now) : nil,
                        copied: copied,
                        copiedNext: copiedNextUntil.map { now < $0 } ?? false,
@@ -55,7 +56,7 @@ struct AccountRowView: View {
     var nextTemplate: String
     var onClick: (RowClick) -> Void
     @State private var hovering: Bool
-    @State private var showsNextColumn = true
+    @State private var arrangement: RowLayout.Arrangement
     @Environment(\.colorSchemeContrast) private var contrast
     @ScaledMetric(relativeTo: .title) private var glyphBase: CGFloat = 40
     @ScaledMetric(relativeTo: .title) private var ringBase: CGFloat = 30
@@ -79,9 +80,12 @@ struct AccountRowView: View {
         self.nextTemplate = nextTemplate
         self.onClick = onClick
         _hovering = State(initialValue: hovering)
+        _arrangement = State(initialValue: .full(compact: compact))
     }
 
-    private var isHOTP: Bool { account.type == .hotp }
+    private var kind: RowCode { RowCode(account) }
+    private var isHOTP: Bool { kind == .counter }
+    private var noteLine: String? { RowSpeech.noteLine(account.note) }
     private var period: Int { CodeTiming.period(of: account) }
     private var fraction: Double {
         guard !isHOTP, period > 0 else { return 1 }
@@ -112,10 +116,11 @@ struct AccountRowView: View {
                 // Measures the offered width; the content itself overflows it while the Next column is too wide.
                 Color.clear
                     .frame(height: 0)
-                    .onGeometryChange(for: Bool.self) { proxy in
-                        RowLayout.showsNext(width: proxy.size.width, compact: isCompact, template: template, scale: textScale)
-                    } action: { fits in
-                        if showsNextColumn != fits { showsNextColumn = fits }
+                    .onGeometryChange(for: RowLayout.Arrangement.self) { proxy in
+                        RowLayout.arrangement(width: proxy.size.width, compact: isCompact, template: template,
+                                              scale: textScale)
+                    } action: { measured in
+                        if arrangement != measured { arrangement = measured }
                     }
                 rowContent
                     .contentShape(Rectangle())
@@ -136,9 +141,14 @@ struct AccountRowView: View {
         .onHover { hovering = $0 }
         .accessibilityIdentifier("AccountRow")
         .accessibilityLabel(accessibilityName)
-        .accessibilityValue(accessibilityCode)
-        .accessibilityHint(isHOTP ? "Advances the counter and copies the new code" : "Copies the code")
-        .accessibilityAddTraits(selected ? [.updatesFrequently, .isSelected] : .updatesFrequently)
+        .accessibilityValue(speech.value)
+        .accessibilityHint(speech.hint)
+        .accessibilityAddTraits(traits)
+    }
+
+    private var traits: AccessibilityTraits {
+        let ticking: AccessibilityTraits = kind.hasCode ? .updatesFrequently : []
+        return selected ? ticking.union(.isSelected) : ticking
     }
 
     private var rowContent: some View {
@@ -149,32 +159,28 @@ struct AccountRowView: View {
                     Text(primaryName)
                         .font(Typo.label(compact ? 13.5 : 14.5, .semibold))
                         .foregroundStyle(Palette.textPrimary).lineLimit(1)
-                    if !account.handle.isEmpty {
-                        Text(account.handle)
-                            .font(Typo.code(compact ? 10.5 : 11.5))
-                            .foregroundStyle(Palette.accentInk)
-                            .padding(.horizontal, 5).padding(.vertical, 1)
-                            .background(RoundedRectangle(cornerRadius: 5, style: .continuous)
-                                .fill(selected ? Palette.accentSoft : Palette.accentWash))
-                            .fixedSize()
-                            .layoutPriority(1)
-                    }
+                    if arrangement.aliasInline { aliasChip }
                     if account.pinned {
                         Image(systemName: "star.fill")
-                            .font(Typo.label(compact ? 8 : 9))
+                            .font(Typo.label(11))
                             .foregroundStyle(Palette.accent)
                             .fixedSize()
                             .layoutPriority(1)
                     }
+                    if arrangement.showsNoteGlyph, let line = noteLine {
+                        Image(systemName: "note.text")
+                            .font(Typo.label(11))
+                            .foregroundStyle(Palette.textFaint)
+                            .help(line)
+                            .fixedSize()
+                            .layoutPriority(1)
+                            .accessibilityHidden(true)
+                    }
                 }
-                if !account.issuer.isEmpty || !account.tags.isEmpty {
-                    HStack(spacing: 6) {
-                        if !account.issuer.isEmpty {
-                            Text(account.account).lineLimit(1)
-                        }
-                        if !account.tags.isEmpty {
-                            Text(tagLine).lineLimit(1)
-                        }
+                if showsSubtitle {
+                    ViewThatFits(in: .horizontal) {
+                        subtitle(showsTags: true)
+                        subtitle(showsTags: false)
                     }
                     .font(Typo.label(compact ? 11 : 12))
                     .foregroundStyle(Palette.textSecondary)
@@ -182,15 +188,80 @@ struct AccountRowView: View {
             }
             .frame(minWidth: metrics.nameMinimum, alignment: .leading)
             Spacer(minLength: RowLayout.spacerMinimum)
-            HStack(spacing: metrics.spacing) {
-                codeText
-                if showsNextColumn { nextColumn }
+            if kind.hasCode {
+                HStack(spacing: metrics.spacing) {
+                    codeText
+                        .overlay(alignment: .bottomLeading) {
+                            belowCode.alignmentGuide(.bottom) { $0[.top] }
+                        }
+                    if arrangement.next == .beside { nextColumn }
+                }
+                .layoutPriority(1)
+                trailing
+            } else {
+                Text(RowSpeech.unavailable)
+                    .font(Typo.label(compact ? 11.5 : 12.5, .medium))
+                    .foregroundStyle(Palette.textSecondary)
+                    .lineLimit(1)
+                    .fixedSize()
+                    .layoutPriority(1)
+                    .help(RowSpeech.unavailableHelp)
             }
-            .layoutPriority(1)
-            trailing
         }
         .padding(.horizontal, metrics.padding)
         .padding(.vertical, compact ? 11 : 13)
+    }
+
+    private func subtitle(showsTags: Bool) -> some View {
+        HStack(spacing: 6) {
+            if !arrangement.aliasInline { aliasChip }
+            if !account.issuer.isEmpty {
+                Text(account.account).lineLimit(1).layoutPriority(1)
+            }
+            if showsTags, !account.tags.isEmpty {
+                Text(tagLine).lineLimit(1)
+            }
+        }
+    }
+
+    private var showsSubtitle: Bool {
+        !account.issuer.isEmpty || !account.tags.isEmpty || (!arrangement.aliasInline && !account.handle.isEmpty)
+    }
+
+    @ViewBuilder private var aliasChip: some View {
+        if !account.handle.isEmpty {
+            Text(account.handle)
+                .font(Typo.code(compact ? 11 : 11.5))
+                .foregroundStyle(Palette.accentInk)
+                .padding(.horizontal, 5).padding(.vertical, 1)
+                .background(RoundedRectangle(cornerRadius: 5, style: .continuous)
+                    .fill(selected ? Palette.accentSoft : Palette.accentWash))
+                .fixedSize()
+                .layoutPriority(1)
+        }
+    }
+
+    private var copiedFlag: some View {
+        Text(RowSpeech.copied)
+            .font(Typo.label(11, .medium))
+            .foregroundStyle(Palette.accentInk)
+    }
+
+    @ViewBuilder private var belowCode: some View {
+        if copied && !copiedNext {
+            copiedFlag.fixedSize()
+        } else if arrangement.next == .below, let next = shownNext {
+            HStack(spacing: 5) {
+                if copied { copiedFlag } else {
+                    Text("Next").font(Typo.label(11, .medium)).foregroundStyle(Palette.textSecondary)
+                }
+                Text(groupCode(next))
+                    .font(Typo.code(metrics.nextSize)).monospacedDigit()
+                    .foregroundStyle(copied ? Palette.accentInk : Palette.textSecondary)
+            }
+            .lineLimit(1)
+            .fixedSize()
+        }
     }
 
     private var codeText: some View {
@@ -211,9 +282,9 @@ struct AccountRowView: View {
 
     private func nextBlock(_ grouped: String) -> some View {
         VStack(alignment: .leading, spacing: 0) {
-            Text("Next")
-                .font(Typo.label(10, .medium))
-                .foregroundStyle(Palette.textSecondary)
+            Text(copied && copiedNext ? RowSpeech.copied : "Next")
+                .font(Typo.label(11, .medium))
+                .foregroundStyle(copied && copiedNext ? Palette.accentInk : Palette.textSecondary)
             Text(grouped)
                 .font(Typo.code(metrics.nextSize)).monospacedDigit()
                 .foregroundStyle(copied && copiedNext ? Palette.accentInk : Palette.textSecondary)
@@ -222,20 +293,11 @@ struct AccountRowView: View {
         .fixedSize()
     }
 
-    private var accessibilityName: String {
-        let base = account.issuer.isEmpty || account.account.isEmpty
-            ? primaryName : "\(account.issuer), \(account.account)"
-        let pinned = account.pinned ? "\(base), pinned" : base
-        return account.tags.isEmpty ? pinned : "\(pinned), tags \(account.tags.joined(separator: ", "))"
-    }
+    private var accessibilityName: String { RowSpeech.label(for: account) }
 
-    private var accessibilityCode: String {
-        if masked { return "Code hidden" }
-        let spelled = code.map(String.init).joined(separator: " ")
-        if isHOTP { return "\(spelled), counter \(account.counter)" }
-        let base = "\(spelled), \(remaining) seconds left"
-        guard showsNextColumn, let next = shownNext else { return base }
-        return "\(base), next code \(next.map(String.init).joined(separator: " "))"
+    private var speech: RowSpeech {
+        RowSpeech(kind: kind, code: code, counter: account.counter, remaining: remaining,
+                  next: shownNext, masked: masked, note: account.note)
     }
 
     @ViewBuilder private var trailing: some View {

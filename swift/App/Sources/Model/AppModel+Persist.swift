@@ -31,6 +31,8 @@ struct PersistenceState {
     var settled: UInt64 = 0
     var latestCommit: UInt64 = 0
     var tail: Task<Void, Never>?
+    var backupTail: Task<Void, Never>?
+    var queuedBackups = 0
     var shown: [ShownChange] = []
     var whenSettled: (@MainActor () -> Void)?
 
@@ -41,15 +43,17 @@ struct PersistenceState {
 protocol PendingCommitFlushing: AnyObject {
     var hasPendingCommits: Bool { get }
     func settlePendingCommits() async
+    var hasPendingBackups: Bool { get }
+    func settlePendingBackups() async
 }
 
 @MainActor
 protocol VaultPersisting: PendingCommitFlushing {
-    var accounts: [Account] { get set }
+    var vaultAccounts: [Account] { get set }
     var envelope: Envelope? { get set }
     var dek: Data? { get set }
     var lastVaultModified: Date? { get set }
-    var notice: AppModel.Notice? { get set }
+    func present(_ notice: AppModel.Notice, source: NoticeSource)
     var persistence: PersistenceState { get set }
     var lockGeneration: UInt64 { get }
     var isLocked: Bool { get }
@@ -89,18 +93,16 @@ enum VaultChange {
         return a
     }
 
-    static func dedupeKey(_ a: Account) -> Merge.ContentKey { Merge.ContentKey(a) }
-
     static func appendingNew(_ candidates: [Account]) -> AccountChange {
         { accounts in
-            var seen = Set(accounts.map(dedupeKey))
-            for a in candidates where seen.insert(dedupeKey(a)).inserted { accounts.append(a) }
+            var seen = DuplicateKeys.live(in: accounts)
+            for a in candidates where seen.insert(DuplicateKeys.key(a)).inserted { accounts.append(a) }
         }
     }
 
     static func droppingDuplicates(_ accounts: [Account]) -> [Account] {
         var seen = Set<Merge.ContentKey>()
-        return accounts.filter { seen.insert(dedupeKey($0)).inserted }
+        return accounts.filter { $0.isTrashed || seen.insert(DuplicateKeys.key($0)).inserted }
     }
 
     static func carryingEdits(from original: Account, to edited: Account, onto fresh: Account) -> Account {
@@ -139,14 +141,14 @@ extension VaultPersisting {
     func stage(_ change: @escaping AccountChange, showsBeforeCommit: Bool = true,
                onFailure policy: CommitFailurePolicy = .notify) throws -> Task<CommitOutcome, Never> {
         guard !isLocked, envelope != nil, let dek else { throw VaultEditError.vaultClosed }
-        var next = accounts
+        var next = vaultAccounts
         try VaultChange.apply(change, to: &next)
         persistence.issued += 1
         let ticket = persistence.issued
         let generation = lockGeneration
         persistence.latestCommit = ticket
         if showsBeforeCommit {
-            accounts = next
+            vaultAccounts = next
             persistence.shown.append(.init(ticket: ticket, generation: generation, change: change))
         }
         let transaction = makeVaultTransaction()
@@ -192,13 +194,13 @@ extension VaultPersisting {
             if (try? VaultChange.apply(pending.change, to: &candidate)) != nil { next = candidate }
         }
         envelope = committed.envelope
-        accounts = next
+        vaultAccounts = next
         dek = committed.dek
         lastVaultModified = committed.modifiedAt
     }
 
     func reportFailure(_ error: any Error) {
-        if let text = UserMessage.textUnlessCancelled(for: error, context: .save) { notice = .failure(text) }
+        if let text = UserMessage.textUnlessCancelled(for: error, context: .save) { present(.failure(text), source: .action) }
     }
 
     /// Migration: accounts written before handles existed gain one deterministically
@@ -208,10 +210,10 @@ extension VaultPersisting {
     /// same algorithm reproduces them on the next writable unlock.
     func migrateHandles() {
         guard !isLocked, envelope != nil, dek != nil else { return }
-        var assigned = accounts
+        var assigned = vaultAccounts
         guard Handles.assign(&assigned) else { return }
         do { try stage({ _ in }, onFailure: .keep) }
-        catch { accounts = assigned }
+        catch { vaultAccounts = assigned }
     }
 
     private func settle(_ outcome: CommitOutcome, ticket: UInt64, generation: UInt64,
@@ -264,16 +266,22 @@ extension VaultPersisting {
         guard generation == lockGeneration, ticket == persistence.latestCommit else { return }
         if let snapshot, let fresh = try? snapshot.envelope.open(dek: dek) {
             envelope = snapshot.envelope
-            accounts = fresh
+            vaultAccounts = fresh
             lastVaultModified = snapshot.modifiedAt
         } else if let held = try? envelope?.open(dek: dek) {
-            accounts = held
+            vaultAccounts = held
         }
     }
 }
 
 extension AppModel: VaultPersisting {
-    func makeVaultTransaction() -> any VaultTransaction { dependencies.makeTransaction(store.location) }
+    func makeVaultTransaction() -> any VaultTransaction {
+        let base = dependencies.makeTransaction(store.location)
+        guard !isDemo else { return base }
+        return BackupObservingTransaction(base: base, context: makeBackupContext(), sink: backupEvents) { [weak self] in
+            await self?.testBeforeRotation($0, prior: $1, oldDEK: $2)
+        }
+    }
 
     func stamped(_ a: Account) -> Account { VaultChange.stamped(a) }
 }

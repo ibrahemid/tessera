@@ -41,7 +41,11 @@ func (appleCSVExporter) Render(accts []account.Account) ([]File, []Skipped, erro
 			skipped = append(skipped, Skipped{Label: "the note of " + label(a), Reason: appleNoteFormulaReason, Kind: SkipFormulaNote})
 			note = ""
 		}
-		row := []string{a.Issuer, "", a.Account, "", note, otpauth.Format(a)}
+		link, err := otpauth.Format(a)
+		if err != nil {
+			return nil, nil, err
+		}
+		row := []string{a.Issuer, "", a.Account, "", note, link}
 		if err := w.Write(row); err != nil {
 			return nil, nil, fmt.Errorf("apple csv: %w", err)
 		}

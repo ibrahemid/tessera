@@ -49,6 +49,7 @@ goreleaser_in() {
 		-v "$GOMOD_VOLUME:/go/pkg/mod" \
 		-e GIT_CONFIG_COUNT=1 -e GIT_CONFIG_KEY_0=safe.directory -e GIT_CONFIG_VALUE_0='*' \
 		-e GOCACHE=/tmp/gocache \
+		-e GOTOOLCHAIN="go$(sed -n 's/^go //p' "$tree/go/go.mod")" \
 		-e GORELEASER_CURRENT_TAG="$CURRENT_TAG" \
 		"$GORELEASER_IMAGE" "$@"
 }

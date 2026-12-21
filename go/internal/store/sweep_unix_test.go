@@ -37,35 +37,60 @@ func writeMode(t *testing.T, path string, mode os.FileMode) {
 	}
 }
 
-func staleTempFixtures(target string) []tempFixture {
-	return []tempFixture{
-		{".tess-1001.tmp", func(t *testing.T, p string) { writeMode(t, p, 0o600); ageBy(t, p, 25*time.Hour) }, true},
-		{".tess-1002.tmp", func(t *testing.T, p string) { writeMode(t, p, 0o600); ageBy(t, p, 23*time.Hour) }, false},
-		{".tess-1003.tmp", func(t *testing.T, p string) { writeMode(t, p, 0o644); ageBy(t, p, 25*time.Hour) }, false},
-		{".tess-1004.tmp", func(t *testing.T, p string) {
-			if err := os.Symlink(target, p); err != nil {
-				t.Fatal(err)
-			}
-			ageBy(t, p, 25*time.Hour)
-		}, false},
-		{".tess-1005.tmp", func(t *testing.T, p string) {
-			if err := os.Mkdir(p, 0o700); err != nil {
-				t.Fatal(err)
-			}
-			ageBy(t, p, 25*time.Hour)
-		}, false},
-		{".tess-abc.tmp", func(t *testing.T, p string) { writeMode(t, p, 0o600); ageBy(t, p, 25*time.Hour) }, false},
-		{"notes.tmp", func(t *testing.T, p string) { writeMode(t, p, 0o600); ageBy(t, p, 25*time.Hour) }, false},
+func staleFile(mode os.FileMode, age time.Duration) func(t *testing.T, p string) {
+	return func(t *testing.T, p string) { writeMode(t, p, mode); ageBy(t, p, age) }
+}
+
+func staleLink(target string) func(t *testing.T, p string) {
+	return func(t *testing.T, p string) {
+		if err := os.Symlink(target, p); err != nil {
+			t.Fatal(err)
+		}
+		ageBy(t, p, 25*time.Hour)
 	}
 }
 
-func plantTemps(t *testing.T, dir string) []tempFixture {
+func staleDir(t *testing.T, p string) {
+	if err := os.Mkdir(p, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	ageBy(t, p, 25*time.Hour)
+}
+
+func staleTempFixtures(target string) []tempFixture {
+	return []tempFixture{
+		{".tess-1001.tmp", staleFile(0o600, 25*time.Hour), true},
+		{".tess-1002.tmp", staleFile(0o600, 23*time.Hour), false},
+		{".tess-1003.tmp", staleFile(0o644, 25*time.Hour), false},
+		{".tess-1004.tmp", staleLink(target), false},
+		{".tess-1005.tmp", staleDir, false},
+		{".tess-abc.tmp", staleFile(0o600, 25*time.Hour), false},
+		{"notes.tmp", staleFile(0o600, 25*time.Hour), false},
+		{".tessera-backup-1001.tmp", staleFile(0o600, 25*time.Hour), false},
+	}
+}
+
+func backupTempFixtures(target string) []tempFixture {
+	return []tempFixture{
+		{".tessera-backup-Ab12.tmp", staleFile(0o600, 25*time.Hour), true},
+		{".tessera-backup-1001.tmp", staleFile(0o600, 25*time.Hour), true},
+		{".tessera-backup-Ab13.tmp", staleFile(0o600, 23*time.Hour), false},
+		{".tessera-backup-Ab14.tmp", staleFile(0o644, 25*time.Hour), false},
+		{".tessera-backup-Ab15.tmp", staleLink(target), false},
+		{".tessera-backup-Ab16.tmp", staleDir, false},
+		{".tessera-backup-a_b.tmp", staleFile(0o600, 25*time.Hour), false},
+		{".tess-1001.tmp", staleFile(0o600, 25*time.Hour), false},
+		{"tessera-backup-20261120.json.tmp", staleFile(0o600, 25*time.Hour), false},
+	}
+}
+
+func plantTemps(t *testing.T, dir string, fixtures func(target string) []tempFixture) []tempFixture {
 	t.Helper()
 	target := filepath.Join(t.TempDir(), "elsewhere")
 	writeMode(t, target, 0o600)
 	ageBy(t, target, 25*time.Hour)
-	fixtures := staleTempFixtures(target)
-	for _, f := range fixtures {
+	planted := fixtures(target)
+	for _, f := range planted {
 		f.make(t, filepath.Join(dir, f.name))
 	}
 	t.Cleanup(func() {
@@ -73,7 +98,7 @@ func plantTemps(t *testing.T, dir string) []tempFixture {
 			t.Errorf("the link target outside the folder was removed: %v", err)
 		}
 	})
-	return fixtures
+	return planted
 }
 
 func checkTemps(t *testing.T, dir string, fixtures []tempFixture) {
@@ -91,22 +116,36 @@ func checkTemps(t *testing.T, dir string, fixtures []tempFixture) {
 
 func TestSaveRemovesItsOwnStaleTempFiles(t *testing.T) {
 	dir := t.TempDir()
-	fixtures := plantTemps(t, dir)
+	fixtures := plantTemps(t, dir, staleTempFixtures)
 	if err := Save(filepath.Join(dir, "vault.json"), sealOne(t, "x")); err != nil {
 		t.Fatal(err)
 	}
 	checkTemps(t, dir, fixtures)
 }
 
-func TestBackupWriteRemovesItsOwnStaleTempFiles(t *testing.T) {
+func TestSweepRemovesOnlyBackupTemps(t *testing.T) {
+	lowerArgon2(t)
 	dir := t.TempDir()
-	fixtures := plantTemps(t, dir)
-	if _, err := WriteBackup(dir, "", sealOne(t, "x"), time.Now(), false); err != nil {
+	fixtures := plantTemps(t, dir, backupTempFixtures)
+	if _, err := WriteBackup(BackupRequest{Dir: dir, Env: sealOne(t, "x"), At: time.Now()}); err != nil {
 		t.Fatal(err)
 	}
 	checkTemps(t, dir, fixtures)
-	names := dirNames(t, dir)
-	if !slices.Contains(names, BackupName(time.Now())) {
+	if names := dirNames(t, dir); !slices.Contains(names, BackupName(time.Now())) {
 		t.Errorf("no backup written: %v", names)
+	}
+}
+
+func TestSweepSparesTempsOfAnotherUser(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, ".tessera-backup-Ab12.tmp")
+	staleFile(0o600, 25*time.Hour)(t, path)
+	uid := currentUID
+	currentUID = func() int { return uid() + 1 }
+	t.Cleanup(func() { currentUID = uid })
+
+	removeStaleBackupTemps(dir, time.Now())
+	if _, err := os.Lstat(path); err != nil {
+		t.Errorf("a temp file owned by another user was removed: %v", err)
 	}
 }

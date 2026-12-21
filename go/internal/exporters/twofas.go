@@ -64,12 +64,16 @@ func (twofasExporter) Render(accts []account.Account) ([]File, []Skipped, error)
 		out.Groups = append(out.Groups, twofasGroup{ID: f.id, Name: f.name, IsExpanded: true, UpdatedAt: f.lastUpdatedAt * 1000})
 	}
 	for i, a := range accts {
+		link, err := otpauth.Format(a)
+		if err != nil {
+			return nil, nil, err
+		}
 		s := twofasService{
 			Name:      displayName(a),
 			Secret:    base32x.EncodeNoPad(a.Secret),
 			UpdatedAt: a.UpdatedAt * 1000, // 2FAS timestamps are milliseconds
 			OTP: twofasOTP{
-				Link:      otpauth.Format(a),
+				Link:      link,
 				Label:     strPtr(otpauthLabel(a)),
 				Account:   strPtr(a.Account),
 				Issuer:    strPtr(a.Issuer),

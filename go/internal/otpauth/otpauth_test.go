@@ -63,7 +63,7 @@ func TestFormatRoundTrip(t *testing.T) {
 		ID: "x", Type: account.TOTP, Issuer: "ACME Co", Account: "john@example.com",
 		Secret: []byte("12345678901234567890"), Algorithm: "SHA1", Digits: 6, Period: 30,
 	}
-	uri := Format(a)
+	uri := mustFormat(t, a)
 	back, err := Parse(uri)
 	if err != nil {
 		t.Fatalf("reparse %q: %v", uri, err)
@@ -96,7 +96,7 @@ func TestLabelRoundTrip(t *testing.T) {
 			ID: "x", Type: account.TOTP, Issuer: tc.issuer, Account: tc.account,
 			Secret: []byte("12345678901234567890"), Algorithm: "SHA1", Digits: 6, Period: 30,
 		}
-		uri := Format(a)
+		uri := mustFormat(t, a)
 		back, err := Parse(uri)
 		if err != nil {
 			t.Errorf("Parse(Format(%q/%q)) = %q: %v", tc.issuer, tc.account, uri, err)
@@ -115,7 +115,7 @@ func TestFormatEncodesColonInLabelComponents(t *testing.T) {
 		ID: "x", Type: account.TOTP, Issuer: "Acme:Prod", Account: "a:b",
 		Secret: []byte("12345678901234567890"), Algorithm: "SHA1", Digits: 6, Period: 30,
 	}
-	uri := Format(a)
+	uri := mustFormat(t, a)
 	label := strings.TrimPrefix(strings.SplitN(uri, "?", 2)[0], "otpauth://totp/")
 	if label != "Acme%3AProd:a%3Ab" {
 		t.Errorf("label = %q, want %q", label, "Acme%3AProd:a%3Ab")
@@ -156,7 +156,7 @@ func TestFormatEncodesSpaceAsPercent20(t *testing.T) {
 		ID: "x", Type: account.TOTP, Issuer: "Acme Corp", Account: "john@example.com",
 		Secret: []byte("12345678901234567890"), Algorithm: "SHA1", Digits: 6, Period: 30,
 	}
-	uri := Format(a)
+	uri := mustFormat(t, a)
 	query := strings.SplitN(uri, "?", 2)[1]
 	if !strings.Contains(query, "issuer=Acme%20Corp") {
 		t.Errorf("query = %q, want issuer=Acme%%20Corp", query)
@@ -177,7 +177,7 @@ func TestFormatEncodesLiteralPlus(t *testing.T) {
 		ID: "x", Type: account.TOTP, Issuer: "C++ Forum", Account: "dev+x@example.com",
 		Secret: []byte("12345678901234567890"), Algorithm: "SHA1", Digits: 6, Period: 30,
 	}
-	uri := Format(a)
+	uri := mustFormat(t, a)
 	query := strings.SplitN(uri, "?", 2)[1]
 	if !strings.Contains(query, "issuer=C%2B%2B%20Forum") {
 		t.Errorf("query = %q, want issuer=C%%2B%%2B%%20Forum", query)
@@ -217,7 +217,7 @@ func TestSteamRoundTrip(t *testing.T) {
 		ID: "s", Type: account.Steam, Issuer: "Steam", Account: "gabe",
 		Secret: []byte("12345678901234567890"), Algorithm: "SHA1", Digits: 5, Period: 30,
 	}
-	uri := Format(a)
+	uri := mustFormat(t, a)
 	back, err := Parse(uri)
 	if err != nil {
 		t.Fatalf("reparse %q: %v", uri, err)

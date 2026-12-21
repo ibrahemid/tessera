@@ -24,3 +24,16 @@ func DefaultPath() (string, error) {
 
 // DefaultPathHint returns the default vault path in the form shown to users.
 func DefaultPathHint() string { return "~/.local/share/tessera/vault.json" }
+
+// stateDir returns the folder for tess state: $XDG_STATE_HOME/tessera when
+// XDG_STATE_HOME is absolute, else ~/.local/state/tessera.
+func stateDir() (string, error) {
+	if x := os.Getenv("XDG_STATE_HOME"); x != "" && filepath.IsAbs(x) {
+		return filepath.Join(x, "tessera"), nil
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", fmt.Errorf("store: resolve home: %w", err)
+	}
+	return filepath.Join(home, ".local", "state", "tessera"), nil
+}

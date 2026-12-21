@@ -55,6 +55,9 @@ public enum Exporters {
         /// without its note.
         case formulaNote = "formula_note"
         case emptySecret = "empty_secret"
+        /// The account's type is one this build does not know, so every
+        /// format, link, QR code and transfer code leaves it out.
+        case unknownType = "unknown_type"
     }
 
     /// One account, or one field of it, a format cannot carry. `label` never
@@ -116,27 +119,56 @@ public enum Exporters {
 
     /// Renders `accounts`, in vault order, as `format`. `batchID` is the id
     /// every transfer batch of a google-migration export shares; the other
-    /// formats ignore it.
+    /// formats ignore it. An account of a type this build does not know is
+    /// left out and reported after the format's own skips; when every account
+    /// is, the output is empty.
     public static func render(_ format: Format, _ accounts: [Account],
                               batchID: Int32 = Int32.random(in: .min ... .max)) throws -> Rendered {
+        let (known, unknown) = leaveOutUnknownTypes(accounts)
+        if known.isEmpty && !unknown.isEmpty {
+            let empty: Output = format == .googleMigration ? .transferCodes([]) : .files([])
+            return Rendered(format: format, output: empty, skipped: unknown)
+        }
+        let (output, skipped) = try renderKnown(format, known, batchID: batchID)
+        return Rendered(format: format, output: output, skipped: skipped + unknown)
+    }
+
+    /// Splits `accounts`, keeping vault order, into the accounts whose type
+    /// this build knows and one `unknownType` skip for each other one.
+    public static func leaveOutUnknownTypes(_ accounts: [Account]) -> (known: [Account], skipped: [Skipped]) {
+        var known: [Account] = []
+        var skipped: [Skipped] = []
+        for a in accounts {
+            if case .unrecognized(let t) = a.type {
+                skipped.append(Skipped(label: label(a), reason: OTPAuth.UnknownTypeError(id: a.id, type: t).reason,
+                                       kind: .unknownType))
+            } else {
+                known.append(a)
+            }
+        }
+        return (known, skipped)
+    }
+
+    private static func renderKnown(_ format: Format, _ accounts: [Account],
+                                    batchID: Int32) throws -> (Output, [Skipped]) {
         switch format {
         case .twoFAS:
-            return Rendered(format: format, output: .files([renderTwoFAS(accounts)]), skipped: [])
+            return (.files([try renderTwoFAS(accounts)]), [])
         case .aegis:
-            return Rendered(format: format, output: .files([renderAegis(accounts)]), skipped: [])
+            return (.files([renderAegis(accounts)]), [])
         case .andOTP:
-            return Rendered(format: format, output: .files([renderAndOTP(accounts)]), skipped: [])
+            return (.files([renderAndOTP(accounts)]), [])
         case .appleCSV:
-            let (file, skipped) = renderAppleCSV(accounts)
-            return Rendered(format: format, output: .files(file.map { [$0] } ?? []), skipped: skipped)
+            let (file, skipped) = try renderAppleCSV(accounts)
+            return (.files(file.map { [$0] } ?? []), skipped)
         case .bitwarden:
-            return Rendered(format: format, output: .files([renderBitwarden(accounts)]), skipped: [])
+            return (.files([try renderBitwarden(accounts)]), [])
         case .googleMigration:
             let (codes, skipped) = renderTransferCodes(accounts, batchID: batchID)
-            return Rendered(format: format, output: .transferCodes(codes), skipped: skipped)
+            return (.transferCodes(codes), skipped)
         case .proton:
-            let (file, skipped) = renderProton(accounts)
-            return Rendered(format: format, output: .files([file]), skipped: skipped)
+            let (file, skipped) = try renderProton(accounts)
+            return (.files([file]), skipped)
         }
     }
 

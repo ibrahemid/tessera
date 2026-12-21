@@ -7,11 +7,13 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
+	"runtime"
 	"slices"
 	"testing"
 	"time"
 
-	"github.com/ibrahemid/tessera/go/internal/store/storetest"
+	"github.com/ibrahemid/tessera/go/internal/account"
 	"github.com/ibrahemid/tessera/go/internal/vault"
 )
 
@@ -19,6 +21,8 @@ const (
 	seWrap      = `{"type":"secure-enclave","se_key":"AAAA","nonce":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","ct":"AAAA"}`
 	unknownWrap = `{"type":"fido2","cred":"AAAA"}`
 )
+
+var passDay = time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC)
 
 func rewrap(t *testing.T, env *vault.Envelope, keepPassphrase bool, extra ...string) *vault.Envelope {
 	t.Helper()
@@ -55,6 +59,55 @@ func rewrap(t *testing.T, env *vault.Envelope, keepPassphrase bool, extra ...str
 	return e
 }
 
+func wrapJSON(t *testing.T, env *vault.Envelope) string {
+	t.Helper()
+	data, err := env.Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m struct {
+		Wraps []json.RawMessage `json:"wraps"`
+	}
+	if err := json.Unmarshal(data, &m); err != nil || len(m.Wraps) == 0 {
+		t.Fatalf("wraps of the envelope: %v", err)
+	}
+	return string(m.Wraps[0])
+}
+
+func withIssuer(t *testing.T, env *vault.Envelope, issuer string) *vault.Envelope {
+	t.Helper()
+	data, err := env.Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	next, err := vault.Unmarshal(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := next.UpdateAccounts("pw", []account.Account{
+		{ID: issuer, Type: account.TOTP, Issuer: issuer, Account: "a", Secret: []byte("12345678901234567890"),
+			Algorithm: "SHA1", Digits: 6, Period: 30},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return next
+}
+
+func plantBackup(t *testing.T, dir, name string, env *vault.Envelope) string {
+	t.Helper()
+	data, err := env.Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, name)
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func fingerprints(env *vault.Envelope) []string { return env.PassphraseWrapFingerprints() }
+
 func touch(t *testing.T, path string) {
 	t.Helper()
 	if err := os.WriteFile(path, []byte("{}"), 0o600); err != nil {
@@ -73,6 +126,20 @@ func dirNames(t *testing.T, dir string) []string {
 		names = append(names, e.Name())
 	}
 	return names
+}
+
+func assertExists(t *testing.T, path string) {
+	t.Helper()
+	if _, err := os.Lstat(path); err != nil {
+		t.Errorf("%s is gone: %v", filepath.Base(path), err)
+	}
+}
+
+func assertGone(t *testing.T, path string) {
+	t.Helper()
+	if _, err := os.Lstat(path); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("%s is still there: %v", filepath.Base(path), err)
+	}
 }
 
 func openIssuer(t *testing.T, path string) string {
@@ -117,14 +184,16 @@ func TestBackupDateReadsOnlyExactNames(t *testing.T) {
 }
 
 func TestWriteBackupStartsANewFileAtTheUTCDayBoundary(t *testing.T) {
+	lowerArgon2(t)
 	dir := t.TempDir()
 	env := sealOne(t, "first")
 	late := time.Date(2026, 11, 20, 23, 59, 59, 999_000_000, time.UTC)
 
-	if _, err := WriteBackup(dir, "", env, late, false); err != nil {
+	if _, err := WriteBackup(BackupRequest{Dir: dir, Env: env, At: late}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := WriteBackup(dir, "", sealOne(t, "second"), late.Add(time.Millisecond).In(time.FixedZone("west", -8*3600)), false); err != nil {
+	next := late.Add(time.Millisecond).In(time.FixedZone("west", -8*3600))
+	if _, err := WriteBackup(BackupRequest{Dir: dir, Env: withIssuer(t, env, "second"), At: next}); err != nil {
 		t.Fatal(err)
 	}
 	want := []string{"tessera-backup-20261120.json", "tessera-backup-20261121.json"}
@@ -139,32 +208,12 @@ func TestWriteBackupStartsANewFileAtTheUTCDayBoundary(t *testing.T) {
 	}
 }
 
-func TestWriteBackupReplacesTheSameDayFile(t *testing.T) {
-	dir := t.TempDir()
-	morning := time.Date(2026, 11, 20, 0, 0, 0, 0, time.UTC)
-
-	if _, err := WriteBackup(dir, "", sealOne(t, "first"), morning, false); err != nil {
-		t.Fatal(err)
-	}
-	res, err := WriteBackup(dir, "", sealOne(t, "second"), morning.Add(23*time.Hour), false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := dirNames(t, dir); !slices.Equal(got, []string{"tessera-backup-20261120.json"}) {
-		t.Fatalf("files = %v", got)
-	}
-	if got := openIssuer(t, res.Path); got != "second" {
-		t.Errorf("the day file holds %s, want the later write", got)
-	}
-	storetest.AssertOwnerOnly(t, res.Path)
-	assertNoTempFiles(t, dir)
-}
-
 func TestWriteBackupKeepsOnlyPassphraseWraps(t *testing.T) {
+	lowerArgon2(t)
 	dir := t.TempDir()
 	env := rewrap(t, sealOne(t, "x"), true, seWrap, unknownWrap)
 
-	res, err := WriteBackup(dir, "", env, time.Now(), false)
+	res, err := WriteBackup(BackupRequest{Dir: dir, Env: env, At: passDay})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -183,12 +232,62 @@ func TestWriteBackupKeepsOnlyPassphraseWraps(t *testing.T) {
 	}
 }
 
+func TestCLIKeepsEveryPassphraseWrap(t *testing.T) {
+	lowerArgon2(t)
+	dir := t.TempDir()
+	other := wrapJSON(t, sealOne(t, "other"))
+	env := rewrap(t, sealOne(t, "x"), true, other, seWrap)
+	want := fingerprints(env)
+	if len(want) != 2 {
+		t.Fatalf("fixture carries %d passphrase wraps, want 2", len(want))
+	}
+
+	res, err := WriteBackup(BackupRequest{Dir: dir, Env: env, At: passDay})
+	if err != nil {
+		t.Fatal(err)
+	}
+	backup, err := Load(res.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := backup.PassphraseWrapFingerprints(); !slices.Equal(got, want) {
+		t.Errorf("backup passphrase wraps = %v, want %v", got, want)
+	}
+	if !slices.Equal(res.Written, want) {
+		t.Errorf("Written = %v, want %v", res.Written, want)
+	}
+	if got := backup.WrapTypes(); !slices.Equal(got, []string{"passphrase", "passphrase"}) {
+		t.Errorf("backup wraps = %v", got)
+	}
+}
+
+func TestWriteBackupReportsTheDigestOfTheFullEnvelope(t *testing.T) {
+	lowerArgon2(t)
+	env := rewrap(t, sealOne(t, "x"), true, seWrap)
+	want, err := VaultDigest(env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := WriteBackup(BackupRequest{Dir: t.TempDir(), Env: env, At: passDay})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Digest != want || res.UndecidedFiles != -1 || res.CleanupCovered != nil {
+		t.Errorf("result = %+v, want digest %s, no count and no cleanup", res, want)
+	}
+}
+
 func TestWriteBackupRefusesAVaultWithoutAPassphraseWrap(t *testing.T) {
+	lowerArgon2(t)
 	dir := t.TempDir()
 	env := rewrap(t, sealOne(t, "x"), false, seWrap)
 
-	if _, err := WriteBackup(dir, "", env, time.Now(), false); !errors.Is(err, ErrBackupNeedsPassphrase) {
+	res, err := WriteBackup(BackupRequest{Dir: dir, Env: env, At: passDay})
+	if !errors.Is(err, ErrBackupNeedsPassphrase) {
 		t.Fatalf("WriteBackup = %v, want ErrBackupNeedsPassphrase", err)
+	}
+	if res == nil || res.Path != "" {
+		t.Errorf("result = %+v, want a result with nothing written", res)
 	}
 	if got := dirNames(t, dir); len(got) != 0 {
 		t.Errorf("files written: %v", got)
@@ -196,13 +295,15 @@ func TestWriteBackupRefusesAVaultWithoutAPassphraseWrap(t *testing.T) {
 }
 
 func TestWriteBackupKeepsTheThirtyNewestExactMatches(t *testing.T) {
+	lowerArgon2(t)
 	dir := t.TempDir()
+	env := sealOne(t, "x")
 	start := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
 	var dated []string
 	for i := range 35 {
 		name := BackupName(start.AddDate(0, 0, i))
 		dated = append(dated, name)
-		touch(t, filepath.Join(dir, name))
+		plantBackup(t, dir, name, env)
 	}
 	others := []string{
 		"tessera-backup-2025010.json",
@@ -213,13 +314,13 @@ func TestWriteBackupKeepsTheThirtyNewestExactMatches(t *testing.T) {
 		"notes.txt",
 	}
 	for _, name := range others {
-		touch(t, filepath.Join(dir, name))
+		plantBackup(t, dir, name, env)
 	}
 	if err := os.Mkdir(filepath.Join(dir, "tessera-backup-20240101.json"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 
-	res, err := WriteBackup(dir, "", sealOne(t, "x"), time.Date(2026, 3, 1, 9, 0, 0, 0, time.UTC), false)
+	res, err := WriteBackup(BackupRequest{Dir: dir, Env: env, At: time.Date(2026, 3, 1, 9, 0, 0, 0, time.UTC)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -239,34 +340,7 @@ func TestWriteBackupKeepsTheThirtyNewestExactMatches(t *testing.T) {
 		t.Errorf("kept = %v", names)
 	}
 	for _, name := range append(others, "tessera-backup-20240101.json") {
-		if _, err := os.Lstat(filepath.Join(dir, name)); err != nil {
-			t.Errorf("%s was touched: %v", name, err)
-		}
-	}
-}
-
-func TestWriteBackupAfterARotationDeletesEveryOtherBackup(t *testing.T) {
-	dir := t.TempDir()
-	for _, name := range []string{"tessera-backup-20261101.json", "tessera-backup-20261119.json", "tessera-backup-20991231.json", "keep-me.json"} {
-		touch(t, filepath.Join(dir, name))
-	}
-	at := time.Date(2026, 11, 20, 10, 0, 0, 0, time.UTC)
-	if _, err := WriteBackup(dir, "", sealOne(t, "old"), at, false); err != nil {
-		t.Fatal(err)
-	}
-
-	res, err := WriteBackup(dir, "", sealOne(t, "rotated"), at.Add(time.Hour), true)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := dirNames(t, dir); !slices.Equal(got, []string{"keep-me.json", "tessera-backup-20261120.json"}) {
-		t.Errorf("files = %v", got)
-	}
-	if len(res.Removed) != 3 {
-		t.Errorf("removed = %v", res.Removed)
-	}
-	if got := openIssuer(t, res.Path); got != "rotated" {
-		t.Errorf("the day file holds %s", got)
+		assertExists(t, filepath.Join(dir, name))
 	}
 }
 
@@ -295,15 +369,38 @@ func TestCheckBackupDirNamesTheProblem(t *testing.T) {
 }
 
 func TestWriteBackupToAnUnusableFolderWritesNothing(t *testing.T) {
+	lowerArgon2(t)
 	dir := t.TempDir()
 	missing := filepath.Join(dir, "missing")
-	_, err := WriteBackup(missing, "", sealOne(t, "x"), time.Now(), false)
+	res, err := WriteBackup(BackupRequest{Dir: missing, Env: sealOne(t, "x"), At: passDay})
 	var dirErr *BackupDirError
 	if !errors.As(err, &dirErr) || dirErr.Problem != BackupDirMissing {
 		t.Fatalf("WriteBackup = %v", err)
 	}
-	if _, err := os.Lstat(missing); !errors.Is(err, fs.ErrNotExist) {
-		t.Errorf("the missing folder was created: %v", err)
+	if res != nil {
+		t.Errorf("result = %+v, want nil after a failed folder check", res)
+	}
+	assertGone(t, missing)
+}
+
+func TestWriteBackupFailureIsABackupWriteError(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("needs a folder the process cannot write")
+	}
+	lowerArgon2(t)
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+
+	res, err := WriteBackup(BackupRequest{Dir: dir, Env: sealOne(t, "x"), At: passDay})
+	var writeErr *BackupWriteError
+	if !errors.As(err, &writeErr) || writeErr.Path != filepath.Join(dir, BackupName(passDay)) || !errors.Is(err, fs.ErrPermission) {
+		t.Fatalf("WriteBackup = %v, want a *BackupWriteError for the day file", err)
+	}
+	if res == nil || res.Path != "" || res.Written != nil {
+		t.Errorf("result = %+v, want nothing written", res)
 	}
 }
 
@@ -315,5 +412,53 @@ func TestBackupPruneErrorNamesEachFile(t *testing.T) {
 	two := &BackupPruneError{Paths: []string{"/b/a", "/b/c"}, Err: fs.ErrPermission}
 	if got, want := two.Error(), fmt.Sprintf("store: could not delete the older backups /b/a, /b/c (%v); delete them by hand", fs.ErrPermission); got != want {
 		t.Errorf("Error() = %q, want %q", got, want)
+	}
+}
+
+func TestBackupTempNameIsBackupSpecific(t *testing.T) {
+	dir := t.TempDir()
+	f, err := createTemp(dir, backupTempPrefix)
+	if err != nil {
+		t.Fatal(err)
+	}
+	name := filepath.Base(f.Name())
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if !regexp.MustCompile(`^\.tessera-backup-[0-9A-Za-z]+\.tmp$`).MatchString(name) {
+		t.Errorf("backup temp name %s does not match .tessera-backup-<letters and digits>.tmp", name)
+	}
+	if regexp.MustCompile(`^\.tess-`).MatchString(name) {
+		t.Errorf("backup temp name %s carries the vault temp prefix", name)
+	}
+}
+
+func TestDirSyncFailureIsNotDurableSuccess(t *testing.T) {
+	lowerArgon2(t)
+	flushErr := errors.New("flush refused")
+	sync := syncBackupDir
+	syncBackupDir = func(string) error { return flushErr }
+	t.Cleanup(func() { syncBackupDir = sync })
+
+	dir := t.TempDir()
+	env := sealOne(t, "x")
+	var old []string
+	for i := 1; i <= BackupRetention+1; i++ {
+		old = append(old, plantBackup(t, dir, BackupName(passDay.AddDate(0, 0, -i)), env))
+	}
+
+	res, err := WriteBackup(BackupRequest{Dir: dir, Env: env, At: passDay})
+	var notDurable *BackupNotDurableError
+	if !errors.As(err, &notDurable) || !errors.Is(err, flushErr) || notDurable.Path != filepath.Join(dir, BackupName(passDay)) || notDurable.Dir != dir {
+		t.Fatalf("WriteBackup = %v, want a *BackupNotDurableError for the day file", err)
+	}
+	if res == nil || !res.NotDurable || res.Path != notDurable.Path || !slices.Equal(res.Written, fingerprints(env)) {
+		t.Fatalf("result = %+v, want a written day file marked not durable", res)
+	}
+	if got := openIssuer(t, res.Path); got != "x" {
+		t.Errorf("the day file holds %s", got)
+	}
+	if want := []string{old[BackupRetention-1], old[BackupRetention]}; !slices.Equal(res.Removed, want) {
+		t.Errorf("retention after a failed flush removed %v, want %v", res.Removed, want)
 	}
 }

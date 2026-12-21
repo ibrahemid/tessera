@@ -50,3 +50,26 @@ func windowsDefaultPath(getenv func(string) string, knownFolder func() (string, 
 	}
 	return filepath.Join(base, "Tessera", "vault.json"), nil
 }
+
+// stateDir returns the folder for tess state: $XDG_STATE_HOME\tessera when
+// XDG_STATE_HOME is absolute, else <Local AppData>\Tessera\state.
+func stateDir() (string, error) {
+	return windowsStateDir(os.Getenv, localAppDataFolder)
+}
+
+func windowsStateDir(getenv func(string) string, knownFolder func() (string, error)) (string, error) {
+	if x := getenv("XDG_STATE_HOME"); x != "" && filepath.IsAbs(x) {
+		return filepath.Join(x, "tessera"), nil
+	}
+	base, err := knownFolder()
+	if err != nil || base == "" {
+		base = getenv("LOCALAPPDATA")
+	}
+	if base == "" {
+		if err == nil {
+			err = errors.New("empty path")
+		}
+		return "", fmt.Errorf("store: find the Local AppData folder: %w; set XDG_STATE_HOME to an absolute path", err)
+	}
+	return filepath.Join(base, "Tessera", "state"), nil
+}

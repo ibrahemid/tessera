@@ -20,48 +20,73 @@ public enum Migration {
     static let maxAccountsPerBatch = 10
     static let maxPayloadBytes = 800
 
+    /// Decodes an `otpauth-migration://` link into its accounts. A payload with
+    /// more than `Account.maxPerInput` parameters fails with
+    /// `TooManyAccountsError`.
     public static func parse(_ uri: String) throws -> [Account] {
+        try parse(uri, limit: Account.maxPerInput)
+    }
+
+    /// `parse` for a link that may yield at most `limit` accounts. The whole
+    /// payload is checked first; its parameters are then converted in order,
+    /// and the first one past `limit` fails the parse with
+    /// `TooManyAccountsError`.
+    static func parse(_ uri: String, limit: Int) throws -> [Account] {
         let u: GoURL
         do { u = try GoURL.parse(GoText.trimSpace(uri)) } catch {
-            throw AccountError.invalid("migration: invalid URI")
+            throw AccountError.invalid(.invalidMigrationLink, "migration: invalid URI")
         }
         guard u.scheme == "otpauth-migration" else {
             throw AccountError.invalid(
+                .invalidMigrationLink,
                 "migration: not an otpauth-migration uri (scheme \(GoText.quoteValue(u.scheme)))")
         }
         guard GoText.equalFold(GoText.string(u.host), ascii: "offline") else {
             throw AccountError.invalid(
+                .invalidMigrationLink,
                 "migration: unexpected host; the link must start with otpauth-migration://offline?")
         }
         guard let data = rawQueryValue(u.rawQuery, "data") else {
-            throw AccountError.invalid("migration: missing data query parameter")
+            throw AccountError.invalid(.invalidMigrationLink, "migration: missing data query parameter")
         }
-        if data.isEmpty { throw AccountError.invalid("migration: empty data query parameter") }
+        if data.isEmpty { throw AccountError.invalid(.invalidMigrationLink, "migration: empty data query parameter") }
 
         let raw: [UInt8]
         do { raw = try decodeBase64(data) } catch let e as Base64Error {
-            throw AccountError.invalid("migration: base64-decode data: \(e.message)")
+            throw AccountError.invalid(.invalidMigrationLink, "migration: base64-decode data: \(e.message)")
         }
-        let params = try decodePayload(raw[...])
-        if params.isEmpty {
-            throw AccountError.invalid("migration: payload contained no otp parameters")
+        var count = 0
+        try decodePayload(raw[...]) { _ in count += 1 }
+        if count == 0 {
+            throw AccountError.invalid(.invalidMigrationLink, "migration: payload contained no otp parameters")
         }
-        return try params.enumerated().map { i, p in
-            do { return try p.toAccount() } catch let ParamError.invalid(m) {
-                throw AccountError.invalid("migration: otp parameter \(i): \(m)")
+        let keep = count <= limit
+        var accounts: [Account] = []
+        if keep { accounts.reserveCapacity(count) }
+        var converted = 0
+        try decodePayload(raw[...]) { p in
+            let a: Account
+            do { a = try p.toAccount() } catch let ParamError.invalid(m) {
+                throw AccountError.invalid(.invalidMigrationLink, "migration: otp parameter \(converted): \(m)")
             }
+            if converted >= limit { throw TooManyAccountsError() }
+            converted += 1
+            if keep { accounts.append(a) }
         }
+        return accounts
     }
 
     /// Splits `accounts` into transfer batches: at most ten accounts and 800
     /// payload bytes each, every batch sharing `batchID`. Accounts the format
     /// cannot carry (Steam, MD5, a digit count other than 6 or 8, a TOTP period
-    /// other than 30 seconds, an empty secret) are listed in `skipped` instead.
+    /// other than 30 seconds, an empty secret) are listed in `skipped` instead,
+    /// followed by the accounts of a type this build does not know.
     public static func export(_ accounts: [Account],
                               batchID: Int32 = Int32.random(in: .min ... .max)) -> Export {
+        let (known, unknown) = Exporters.leaveOutUnknownTypes(accounts)
         var encoded: [[UInt8]] = []
         var skipped: [Skipped] = []
-        for a in accounts {
+        for a in known {
             switch encodeOtpParameters(a) {
             case .success(let params): encoded.append(params)
             case .failure(let reason):
@@ -77,7 +102,7 @@ public enum Migration {
             uris.append("otpauth-migration://offline?data="
                 + GoURL.escape(Data(payload).base64EncodedString(), .queryComponent))
         }
-        return Export(payloads: payloads, uris: uris, skipped: skipped)
+        return Export(payloads: payloads, uris: uris, skipped: skipped + unknown)
     }
 
     // MARK: - Reading
@@ -109,6 +134,7 @@ public enum Migration {
     /// ignored, the error offset as Go reports it.
     private static func decodeBase64(_ src: [UInt8]) throws -> [UInt8] {
         var out: [UInt8] = []
+        out.reserveCapacity(src.count / 4 * 3 + 3)
         var si = 0
         while si < src.count { si = try decodeQuantum(src, si, &out) }
         return out
@@ -130,7 +156,7 @@ public enum Migration {
     private static func decodeQuantum(_ src: [UInt8], _ start: Int, _ out: inout [UInt8]) throws -> Int {
         let pad = UInt8(ascii: "=")
         var si = start
-        var dbuf = [UInt8](repeating: 0, count: 4)
+        var val: UInt32 = 0
         var dlen = 4
         var j = 0
         while j < 4 {
@@ -141,7 +167,7 @@ public enum Migration {
             let c = src[si]
             si += 1
             if let v = base64Value(c) {
-                dbuf[j] = v
+                val |= UInt32(v) << (18 - 6 * j)
                 j += 1
                 continue
             }
@@ -158,17 +184,16 @@ public enum Migration {
             dlen = j
             break
         }
-        let val = UInt32(dbuf[0]) << 18 | UInt32(dbuf[1]) << 12 | UInt32(dbuf[2]) << 6 | UInt32(dbuf[3])
-        let bytes = [UInt8(truncatingIfNeeded: val >> 16), UInt8(truncatingIfNeeded: val >> 8),
-                     UInt8(truncatingIfNeeded: val)]
-        out.append(contentsOf: bytes[0..<(dlen - 1)])
+        out.append(UInt8(truncatingIfNeeded: val >> 16))
+        if dlen > 2 { out.append(UInt8(truncatingIfNeeded: val >> 8)) }
+        if dlen > 3 { out.append(UInt8(truncatingIfNeeded: val)) }
         return si
     }
 
     private struct OtpParams {
-        var secret: [UInt8] = []
-        var name: [UInt8] = []
-        var issuer: [UInt8] = []
+        var secret = ArraySlice<UInt8>()
+        var name = ArraySlice<UInt8>()
+        var issuer = ArraySlice<UInt8>()
         var algorithm: Int64 = 0
         var digits: Int64 = 0
         var otpType: Int64 = 0
@@ -214,42 +239,44 @@ public enum Migration {
         }
     }
 
-    private static func decodePayload(_ input: ArraySlice<UInt8>) throws -> [OtpParams] {
+    /// Calls `body` with each otp parameter of the payload in order; the
+    /// parameters' byte fields are slices of `input`.
+    private static func decodePayload(_ input: ArraySlice<UInt8>, _ body: (OtpParams) throws -> Void) throws {
         var b = input
-        var out: [OtpParams] = []
         while !b.isEmpty {
             let (num, typ) = try wire(Wire.consumeTag(&b), "migration: malformed payload tag")
             switch num {
             case 1:
                 guard typ == Wire.bytesType else {
-                    throw AccountError.invalid("migration: otp_parameters has wire type \(typ), want bytes")
+                    throw AccountError.invalid(.invalidMigrationLink,
+                                               "migration: otp_parameters has wire type \(typ), want bytes")
                 }
                 let sub = try wire(Wire.consumeBytes(&b), "migration: malformed otp_parameters")
-                out.append(try decodeOtpParameters(sub))
+                try body(try decodeOtpParameters(sub))
             case 2, 3, 4, 5:
                 guard typ == Wire.varintType else {
-                    throw AccountError.invalid("migration: payload field \(num) has wire type \(typ), want varint")
+                    throw AccountError.invalid(.invalidMigrationLink,
+                                               "migration: payload field \(num) has wire type \(typ), want varint")
                 }
                 _ = try wire(Wire.consumeVarint(&b), "migration: malformed payload field \(num)")
             default:
                 try wire(Wire.consumeFieldValue(num, typ, &b), "migration: malformed unknown field \(num)")
             }
         }
-        return out
     }
 
     private static func decodeOtpParameters(_ input: ArraySlice<UInt8>) throws -> OtpParams {
         var b = input
         var p = OtpParams()
-        func bytesField(_ name: String, _ typ: Int) throws -> [UInt8] {
+        func bytesField(_ name: String, _ typ: Int) throws -> ArraySlice<UInt8> {
             guard typ == Wire.bytesType else {
-                throw AccountError.invalid("migration: \(name) has wire type \(typ), want bytes")
+                throw AccountError.invalid(.invalidMigrationLink, "migration: \(name) has wire type \(typ), want bytes")
             }
-            return Array(try wire(Wire.consumeBytes(&b), "migration: malformed \(name)"))
+            return try wire(Wire.consumeBytes(&b), "migration: malformed \(name)")
         }
         func varintField(_ name: String, _ typ: Int) throws -> UInt64 {
             guard typ == Wire.varintType else {
-                throw AccountError.invalid("migration: \(name) has wire type \(typ), want varint")
+                throw AccountError.invalid(.invalidMigrationLink, "migration: \(name) has wire type \(typ), want varint")
             }
             return try wire(Wire.consumeVarint(&b), "migration: malformed \(name)")
         }
@@ -265,7 +292,7 @@ public enum Migration {
             case 7:
                 let v = try varintField("counter", typ)
                 guard v <= UInt64(OTPAuth.maxCounter) else {
-                    throw AccountError.invalid("migration: counter \(v) exceeds \(OTPAuth.maxCounter)")
+                    throw AccountError.invalid(.invalidMigrationLink, "migration: counter \(v) exceeds \(OTPAuth.maxCounter)")
                 }
                 p.counter = Int64(v)
             default:
@@ -277,7 +304,7 @@ public enum Migration {
 
     private static func wire<T>(_ body: @autoclosure () throws -> T, _ context: @autoclosure () -> String) throws -> T {
         do { return try body() } catch let e as Wire.ParseError {
-            throw AccountError.invalid("\(context()): \(e.message)")
+            throw AccountError.invalid(.invalidMigrationLink, "\(context()): \(e.message)")
         }
     }
 
@@ -293,8 +320,10 @@ public enum Migration {
         switch a.type {
         case .totp: typ = 2
         case .hotp: typ = 1
-        case .steam, .unrecognized:
+        case .steam:
             return .failure(SkipReason(message: "Google Authenticator has no Steam entry type", kind: .unsupportedType))
+        case .unrecognized(let t):
+            return .failure(SkipReason(message: OTPAuth.UnknownTypeError(id: a.id, type: t).reason, kind: .unknownType))
         }
         let alg: UInt64
         switch a.algorithm {

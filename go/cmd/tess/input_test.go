@@ -88,7 +88,7 @@ func TestImportReportsAnOversizedStdin(t *testing.T) {
 	stdinReader = endlessReader{}
 	t.Cleanup(func() { stdinReader = old })
 	b := collectImport(nil, []string{"-"}, nil, nil, nil)
-	if len(b.problems) != 1 || b.problems[0].reason != errInputTooLarge.Error() {
+	if b.problems.count() != 1 || b.problems.listed[0].reason != errInputTooLarge.Error() {
 		t.Fatalf("want one size problem, got %+v", b.problems)
 	}
 }
@@ -96,7 +96,7 @@ func TestImportReportsAnOversizedStdin(t *testing.T) {
 func TestImportNamesTheOperatingSystemReason(t *testing.T) {
 	missing := filepath.Join(t.TempDir(), "missing.txt")
 	b := collectImport(nil, []string{missing}, nil, nil, nil)
-	if len(b.problems) != 1 || b.problems[0].reason != "no such file or directory" {
+	if b.problems.count() != 1 || b.problems.listed[0].reason != "no such file or directory" {
 		t.Fatalf("want the OS reason, got %+v", b.problems)
 	}
 	image := filepath.Join(t.TempDir(), "missing.png")
@@ -106,7 +106,7 @@ func TestImportNamesTheOperatingSystemReason(t *testing.T) {
 		t.Fatalf("opening a missing file: %v", openErr)
 	}
 	b = collectImport([]string{image}, nil, nil, nil, nil)
-	if len(b.problems) != 1 || b.problems[0].reason != pathErr.Err.Error() {
+	if b.problems.count() != 1 || b.problems.listed[0].reason != pathErr.Err.Error() {
 		t.Fatalf("want the OS reason %q for an image, got %+v", pathErr.Err.Error(), b.problems)
 	}
 }

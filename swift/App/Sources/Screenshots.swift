@@ -36,9 +36,11 @@ enum Screenshots {
         var size: CGSize?
         var chrome: Chrome = .panel
         var compact = false
+        var listSort = ListSort.standard
         var scrollToBottom = false
         var state: AppModel.DemoState = .populated
         var highContrast = false
+        var environment: [String: String] = [:]
         var setUp: (AppModel) -> Void = { _ in }
         var afterAppear: (AppModel) -> Void = { _ in }
         let view: () -> AnyView
@@ -46,8 +48,13 @@ enum Screenshots {
 
     static let mainSize = CGSize(width: 920, height: 620)
     static let compactSize = CGSize(width: 480, height: 620)
+    static let narrowSize = CGSize(width: 380, height: 620)
+    static let tightSize = CGSize(width: 720, height: 620)
 
-    static var shots: [Shot] { baseShots + vaultShots + sheetShots + featureShots }
+    static var shots: [Shot] {
+        baseShots + vaultShots + sheetShots + featureShots + trashShots + notesShots + backupShots + transferShots
+            + securityShots
+    }
 
     static var baseShots: [Shot] {
         let root = { AnyView(RootView()) }
@@ -56,6 +63,11 @@ enum Screenshots {
             Shot(screen: "locked", variant: "touchid", size: mainSize, chrome: .window, state: .locked, view: root),
             Shot(screen: "locked", variant: "plain", size: mainSize, chrome: .window, state: .locked,
                  setUp: { $0.requireBiometrics = false }, view: root),
+            Shot(screen: "locked", variant: "error", size: mainSize, chrome: .window, state: .locked,
+                 setUp: { $0.errorMessage = UserMessage.text(for: KeyItemError.interactionNotAllowed, context: .unlock) },
+                 view: root),
+            Shot(screen: "locked", variant: "launch", size: mainSize, chrome: .window, state: .locked,
+                 setUp: { m in m.isOpening = true; m.deferLaunchOpen() }, view: root),
             Shot(screen: "passphrase", variant: "cli", size: mainSize, chrome: .window, state: .locked,
                  setUp: { $0.needsPassphrase = true }, view: root),
             Shot(screen: "passphrase", variant: "error", size: mainSize, chrome: .window, state: .locked,
@@ -69,14 +81,21 @@ enum Screenshots {
                  setUp: { $0.needsRecovery = true }, view: root),
             Shot(screen: "unreachable", variant: "external", size: mainSize, chrome: .window, state: .locked,
                  setUp: { $0.vaultUnreachable = true }, view: root),
+            Shot(screen: "unreachable", variant: "error", size: mainSize, chrome: .window, state: .locked,
+                 setUp: { m in m.vaultUnreachable = true; m.errorMessage = UserMessage.notAVault }, view: root),
             Shot(screen: "vault", variant: "empty", size: mainSize, chrome: .window, state: .empty, view: root),
             Shot(screen: "vault", variant: "window", size: mainSize, chrome: .window, view: root),
             Shot(screen: "vault", variant: "compact", size: compactSize, chrome: .window, compact: true, view: root),
             Shot(screen: "vault", variant: "contrast", size: mainSize, chrome: .window, highContrast: true, view: root),
             Shot(screen: "notice", variant: "info", size: mainSize, chrome: .window,
-                 setUp: { $0.notice = .info("Copied GitHub") }, view: root),
+                 setUp: { $0.present(.info("Copied GitHub")) }, view: root),
             Shot(screen: "notice", variant: "failure", size: mainSize, chrome: .window,
-                 setUp: { $0.notice = .failure(saveFailure) }, view: root),
+                 setUp: { $0.present(.failure(saveFailure)) }, view: root),
+            Shot(screen: "notice", variant: "toolarge", size: mainSize, chrome: .window,
+                 setUp: { $0.present(.failure(tooLargeFailure)) }, view: root),
+            Shot(screen: "notice", variant: "undoable", size: mainSize, chrome: .window,
+                 setUp: { $0.present(.undoable("Moved GitHub to the Trash", NoticeAction(title: "Undo") {})) },
+                 view: root),
             Shot(screen: "add", variant: "empty") { AnyView(AddAccountView()) },
             Shot(screen: "add", variant: "uri") { AnyView(AddAccountView(input: uri)) },
             Shot(screen: "add", variant: "manual") { AnyView(AddAccountView(input: "JBSWY3DPEHPK3PXP", manual: true)) },
@@ -91,8 +110,11 @@ enum Screenshots {
             Shot(screen: "add", variant: "error", afterAppear: { m in
                 m.errorMessage = UserMessage.text(for: AccountEntryError.invalidSetupKey, context: .add)
             }) { AnyView(AddAccountView(input: "JBSWY3DPEHPK3PX1", manual: true)) },
+            Shot(screen: "add", variant: "toolarge", afterAppear: { $0.errorMessage = tooLargeFailure }) {
+                AnyView(AddAccountView())
+            },
             Shot(screen: "edit", variant: "account") { AnyView(EditAccountView(account: accounts[0])) },
-            Shot(screen: "qr", variant: "export") { AnyView(QRExportView(account: accounts[0])) },
+            Shot(screen: "qr", variant: "export") { AnyView(QRExportView(account: accounts[0], copiedSecret: false)) },
             Shot(screen: "settings", variant: "general") { AnyView(SettingsView(tab: .general)) },
             Shot(screen: "settings", variant: "security") { AnyView(SettingsView(tab: .security)) },
             Shot(screen: "settings", variant: "vault") { AnyView(SettingsView(tab: .vault)) },
@@ -119,6 +141,13 @@ enum Screenshots {
         return list
     }
 
+    static var tooLargeFailure: String {
+        UserMessage.text(for: VaultWriteError.tooLarge(URL(fileURLWithPath: "/Users/demo/Documents/vault.json"),
+                                                       size: DurableFile.maxVaultSize + 1,
+                                                       limit: DurableFile.maxVaultSize),
+                         context: .save)
+    }
+
     static var saveFailure: String {
         UserMessage.text(for: CocoaError(.fileWriteNoPermission), context: .save,
                          url: URL(fileURLWithPath: "/Users/demo/Documents/vault.json"))
@@ -126,10 +155,9 @@ enum Screenshots {
 
     static var sampleReport: ImportSummary {
         ImportSummary(added: 2, duplicates: 1, failures: [
-            ImportItemFailure(source: "Line 3", display: "otpauth://totp/Acme:dev?secret=…",
-                              reason: "base32x: invalid base32 input"),
-            ImportItemFailure(source: "Line 5", display: "", reason: "missing secret"),
-            ImportItemFailure(source: "scan.png", display: "", reason: "No QR code found", kind: .noQR),
+            ImportItemFailure(source: "Line 3", reason: UserMessage.importReason(for: .invalidLink(.malformed))),
+            ImportItemFailure(source: "Line 5", reason: UserMessage.importReason(for: .encryptedExport(.aegis))),
+            ImportItemFailure(source: "scan.png", reason: "No QR code found.", kind: .noQR),
         ])
     }
 
@@ -158,15 +186,18 @@ enum Screenshots {
     }
 
     private static func model(for shot: Shot) -> AppModel {
-        let m = AppModel(demo: shot.state)
-        if shot.state == .populated { m.accounts = accounts }
+        var dependencies = AppDependencies.demo()
+        dependencies.environment = shot.environment
+        let m = AppModel(demo: shot.state, dependencies: dependencies)
+        if shot.state == .populated { m.vaultAccounts = accounts }
         m.ticker.freeze(at: frozenNow)
         shot.setUp(m)
         return m
     }
 
     private static func capture(_ shot: Shot, dark: Bool, to url: URL) async throws {
-        UserDefaults.standard.register(defaults: [AppModel.compactPrefKey: shot.compact])
+        UserDefaults.standard.register(defaults: [AppModel.compactPrefKey: shot.compact,
+                                                  AppModel.listSortPrefKey: shot.listSort.rawValue])
         let model = model(for: shot)
         let restoreContrast = shot.highContrast ? try forceIncreasedContrast() : nil
         defer { restoreContrast?() }

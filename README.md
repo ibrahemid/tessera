@@ -25,7 +25,9 @@ Tessera keeps your 2FA codes in an encrypted vault on your Mac, reachable from a
 - Export: otpauth URIs, QR images, an encrypted vault copy, or another app's export format (Aegis, 2FAS, Bitwarden Authenticator, Proton Authenticator, andOTP, Apple Passwords CSV, Google Authenticator transfer QR codes)
 - Merge two vaults, one way or both ways, when the CLI and the app copies drift apart
 - Encrypted vault: random DEK, XChaCha20-Poly1305 payload, unlocked by an argon2id passphrase wrap, a Touch ID (Secure Enclave) wrap, or both
-- Search, folders, tags, pinning (app)
+- App: search, folders, tags, notes, pinning, your own order or newest added first, and a Trash with undo
+- App: a menu bar list with a global shortcut, Shortcuts actions to copy a code or lock, and locking on sleep, screen lock or idle time
+- App: daily encrypted backups to a folder you choose, and a restore from a backup when the vault no longer opens
 - No account, no server, no analytics, no network
 
 ## The app
@@ -35,7 +37,7 @@ Tessera keeps your 2FA codes in an encrypted vault on your Mac, reachable from a
   <img src="docs/appstore-assets/01-vault-dark.png" alt="Tessera app showing accounts with live codes and countdown rings" width="100%">
 </picture>
 
-A native SwiftUI app: live codes with countdown rings, one-click copy, on-screen QR scanning, Touch ID unlock. It opens a CLI-created vault in place (asks for its passphrase once, then unlocks via the Secure Enclave; the CLI keeps working on the same file). App-created vaults are Secure-Enclave-bound: set a recovery passphrase in Settings to add a passphrase wrap (it survives a fingerprint change and lets the CLI open the same vault), or move accounts across with the app's encrypted export.
+A native SwiftUI app: live codes with countdown rings, one-click copy, on-screen QR scanning, Touch ID unlock. It opens a CLI-created vault in place (asks for its passphrase once, then unlocks via the Secure Enclave; the CLI keeps working on the same file). An app-created vault opens with a Secure Enclave key, or on a Mac without one, a key the app keeps in the Keychain: set a recovery passphrase in Settings to add a passphrase wrap (it survives a fingerprint change and lets the CLI open the same vault), or move accounts across with the app's encrypted export. Automatic backups need that recovery passphrase, since only a passphrase opens a backup.
 
 ## Install the CLI
 
@@ -80,7 +82,7 @@ Download `tess_<version>_windows_amd64.zip` or `tess_<version>_windows_arm64.zip
 
 ### Archives and source
 
-The release also has `tess_<version>_<os>_<arch>.tar.gz` for `darwin` and `linux`: unpack it and put `tess` on your `PATH`. From source, with Go 1.27.4 or later:
+The release also has `tess_<version>_<os>_<arch>.tar.gz` for `darwin` and `linux`: unpack it and put `tess` on your `PATH`. From source, with Go 1.27.5 or later:
 
 ```sh
 go install github.com/ibrahemid/tessera/go/cmd/tess@latest
@@ -163,12 +165,13 @@ The view locks after 15 minutes without a key press (`--lock-after`, or `$TESSER
 | `TESSERA_PASSPHRASE` | Vault passphrase, so tess does not prompt |
 | `TESSERA_NEW_PASSPHRASE` | New passphrase for `tess vault passwd` |
 | `TESSERA_MERGE_PASSPHRASE` | Passphrase of the source vault for `tess merge` |
-| `TESSERA_BACKUP_DIR` | Absolute path of a folder for a daily backup after every vault change; the 30 newest are kept |
+| `TESSERA_BACKUP_DIR` | Absolute path of a folder for a daily backup after every command that changes the vault; the 30 newest are kept, and only this vault's older backups are deleted |
 | `TESSERA_CLIP_CLEAR` | Seconds before a copied code is cleared; `0` keeps it |
 | `TESSERA_WATCH_LOCK` | Idle time before `tess watch` locks, such as `5m`; `0` never locks |
 | `TESSERA_SECRET_BACKEND` | Secret store for `tess vault remember`: `keychain`, `secret-service`, `kernel-keyring` or `credential-manager` |
 | `TESSERA_CLIPBOARD` | Clipboard on Linux and other Unix systems: `wayland`, `x11` or `osc52` |
 | `XDG_DATA_HOME` | Base folder of the default vault path (below) |
+| `XDG_STATE_HOME` | Folder for tess state; backup records go in `tessera/backups` (default `~/.local/state`) |
 | `NO_COLOR` | Turns off colored output |
 
 tess removes the three passphrase variables from the environment of any program it starts. A new passphrase must be valid UTF-8.
@@ -204,6 +207,7 @@ The exact rules live in [`spec/vault-format.md`](spec/vault-format.md) and [`spe
 - [`docs/TRANSFER.md`](docs/TRANSFER.md): moving accounts between Tessera and other apps, and merging vaults.
 - [`docs/CLI-JSON.md`](docs/CLI-JSON.md): the `--json` output of each command.
 - [`docs/BUILD.md`](docs/BUILD.md): toolchains, the gate script, tests and releases.
+- [`docs/THREAT-MODEL.md`](docs/THREAT-MODEL.md): what Tessera protects, from whom, the controls and the known limits.
 - [`spec/vault-format.md`](spec/vault-format.md) and [`spec/otpauth.md`](spec/otpauth.md): the vault format and the OTP rules both implementations follow.
 
 ## Repository layout

@@ -21,9 +21,14 @@ func sortForDisplay(accts []account.Account) {
 func liveDisplayIndices(accts []account.Account) []int {
 	live := account.Live(accts)
 	sortForDisplay(live)
-	idxs := make([]int, len(live))
+	ids := make([]string, len(live))
 	for n, a := range live {
-		idxs[n] = indexByID(accts, a.ID)
+		ids[n] = a.ID
+	}
+	pos := indexByIDs(accts, ids)
+	idxs := make([]int, len(live))
+	for n, id := range ids {
+		idxs[n] = pos[id]
 	}
 	return idxs
 }

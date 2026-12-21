@@ -40,6 +40,39 @@ func runExportChecks(_ root: JSONNode, _ check: (Bool, String) -> Void) {
     } catch {
         check(false, "export migration_empty_secret: \(error)")
     }
+    runUnknownTypeOnlyChecks(e, batchID: batchID, check)
+}
+
+/// `exports.unknown_type_only`: every format renders nothing from an account of
+/// unknown type and reports the one skip.
+private func runUnknownTypeOnlyChecks(_ e: JSONNode, batchID: Int32, _ check: (Bool, String) -> Void) {
+    let only = vnode(e, "unknown_type_only")
+    guard let accounts = try? CanonicalJSON.decode(vbytes(only, "canonical_json")) else {
+        check(false, "exports unknown_type_only accounts decode")
+        return
+    }
+    let formats = vnode(only, "formats").items
+    check(formats.map { vtext($0, "format") } == Exporters.Format.allCases.map(\.name),
+          "export unknown_type_only covers every format")
+    for f in formats {
+        let name = vtext(f, "format")
+        guard let format = Exporters.Format.lookup(name) else {
+            check(false, "export unknown_type_only \(name) is registered")
+            continue
+        }
+        do {
+            let r = try Exporters.render(format, accounts, batchID: batchID)
+            let problems = exportMismatches(r, f)
+            for p in problems { print("     unknown_type_only \(name): \(p)") }
+            check(problems.isEmpty && r.skipped.map(\.kind) == [.unknownType],
+                  "export unknown_type_only \(name) matches Go")
+        } catch {
+            check(false, "export unknown_type_only \(name): \(error)")
+        }
+    }
+    let direct = Migration.export(accounts, batchID: batchID)
+    check(direct.uris.isEmpty && direct.skipped.map(\.kind) == [.unknownType],
+          "transfer codes leave out an unknown type")
 }
 
 private func exportMismatches(_ r: Exporters.Rendered, _ want: JSONNode) -> [String] {

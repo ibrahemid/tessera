@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/ibrahemid/tessera/go/internal/vault"
@@ -47,8 +48,24 @@ func (e *BackupAvailableError) Error() string {
 
 func (e *BackupAvailableError) Unwrap() error { return e.Err }
 
-// MaxVaultSize is the largest vault file Load reads. No real vault comes close.
+// MaxVaultSize is the largest vault file Load reads and Save writes.
 const MaxVaultSize int64 = 64 << 20
+
+var sizeLimitOverride atomic.Int64
+
+func vaultSizeLimit() int64 {
+	if n := sizeLimitOverride.Load(); n > 0 {
+		return n
+	}
+	return MaxVaultSize
+}
+
+// LimitSizeForTest makes n the vault file size limit for every read and write
+// until restore is called.
+func LimitSizeForTest(n int64) (restore func()) {
+	prev := sizeLimitOverride.Swap(n)
+	return func() { sizeLimitOverride.Store(prev) }
+}
 
 // TooLargeError reports a file over MaxVaultSize, refused before it is read.
 type TooLargeError struct {
@@ -58,6 +75,35 @@ type TooLargeError struct {
 
 func (e *TooLargeError) Error() string {
 	return fmt.Sprintf("store: %s is larger than %d MiB, more than any vault holds; check that the path points at a Tessera vault", e.Path, e.Limit>>20)
+}
+
+// WriteTooLargeError reports a vault file write refused because the encoded
+// file, Size bytes, is over Limit. Nothing was written.
+type WriteTooLargeError struct {
+	Path  string
+	Size  int64
+	Limit int64
+}
+
+func (e *WriteTooLargeError) Error() string {
+	return fmt.Sprintf("store: %s would be %d bytes, larger than the %d bytes Tessera can open; nothing was changed", e.Path, e.Size, e.Limit)
+}
+
+func checkSize(path string, data []byte) error {
+	if limit := vaultSizeLimit(); int64(len(data)) > limit {
+		return &WriteTooLargeError{Path: path, Size: int64(len(data)), Limit: limit}
+	}
+	return nil
+}
+
+// CheckSize encodes env and reports a *WriteTooLargeError when Save would
+// refuse it at path. It writes nothing.
+func CheckSize(path string, env *vault.Envelope) error {
+	data, err := env.Marshal()
+	if err != nil {
+		return err
+	}
+	return checkSize(path, data)
 }
 
 // ExistsError reports that WriteSecretFile found a file, directory or symlink
@@ -201,15 +247,20 @@ func readCappedFile(path string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	if info.Size() > MaxVaultSize {
-		return nil, &TooLargeError{Path: path, Limit: MaxVaultSize}
+	return readCapped(f, path, info)
+}
+
+func readCapped(r io.Reader, path string, info os.FileInfo) ([]byte, error) {
+	limit := vaultSizeLimit()
+	if info.Size() > limit {
+		return nil, &TooLargeError{Path: path, Limit: limit}
 	}
-	data, err := io.ReadAll(io.LimitReader(f, MaxVaultSize+1))
+	data, err := io.ReadAll(io.LimitReader(r, limit+1))
 	if err != nil {
 		return nil, err
 	}
-	if int64(len(data)) > MaxVaultSize {
-		return nil, &TooLargeError{Path: path, Limit: MaxVaultSize}
+	if int64(len(data)) > limit {
+		return nil, &TooLargeError{Path: path, Limit: limit}
 	}
 	return data, nil
 }
@@ -233,10 +284,15 @@ func LoadBackup(path string) (*vault.Envelope, error) {
 
 // Save writes the envelope atomically and durably with owner-only access,
 // after copying the current vault file to BackupPath(path) when it parses. The
-// directory is created owner-only when missing.
+// directory is created owner-only when missing. An envelope that encodes to
+// more than MaxVaultSize bytes is refused with a *WriteTooLargeError before
+// any file is touched.
 func Save(path string, env *vault.Envelope) error {
 	data, err := env.Marshal()
 	if err != nil {
+		return err
+	}
+	if err := checkSize(path, data); err != nil {
 		return err
 	}
 	if err := mkdirPrivate(filepath.Dir(path)); err != nil {
@@ -246,7 +302,7 @@ func Save(path string, env *vault.Envelope) error {
 	if err := backupCurrent(path); err != nil {
 		return err
 	}
-	return writeAtomic(path, data, true)
+	return writeAtomic(path, data, true, vaultTempPrefix)
 }
 
 func backupCurrent(path string) error {
@@ -261,7 +317,7 @@ func backupCurrent(path string) error {
 	if _, err := vault.Unmarshal(data); err != nil {
 		return nil
 	}
-	if err := writeAtomic(BackupPath(path), data, true); err != nil {
+	if err := writeAtomic(BackupPath(path), data, true, vaultTempPrefix); err != nil {
 		return fmt.Errorf("store: write backup: %w", err)
 	}
 	return nil
@@ -297,12 +353,47 @@ func MkdirPrivate(dir string) error {
 // unless replace is true. A symlink at path is never followed: it is replaced
 // by the new file when replace is true.
 func WriteSecretFile(path string, data []byte, replace bool) error {
-	return writeAtomic(path, data, replace)
+	return writeAtomic(path, data, replace, vaultTempPrefix)
 }
 
-func writeAtomic(path string, data []byte, replace bool) error {
+// WriteVaultCopy writes env to path the way WriteSecretFile writes a file,
+// after refusing an envelope over MaxVaultSize with a *WriteTooLargeError.
+func WriteVaultCopy(path string, env *vault.Envelope, replace bool) error {
+	data, err := env.Marshal()
+	if err != nil {
+		return err
+	}
+	if err := checkSize(path, data); err != nil {
+		return err
+	}
+	return writeAtomic(path, data, replace, vaultTempPrefix)
+}
+
+const (
+	vaultTempPrefix  = ".tess-"
+	backupTempPrefix = ".tessera-backup-"
+)
+
+// DirSyncError reports a file that was written and renamed into place while
+// its folder could not be flushed.
+type DirSyncError struct {
+	Dir string
+	Err error
+}
+
+func (e *DirSyncError) Error() string {
+	return fmt.Sprintf("store: flush %s: %v", e.Dir, e.Err)
+}
+
+func (e *DirSyncError) Unwrap() error { return e.Err }
+
+func writeAtomic(path string, data []byte, replace bool, prefix string) error {
+	return writeAtomicFlush(path, data, replace, prefix, syncDir)
+}
+
+func writeAtomicFlush(path string, data []byte, replace bool, prefix string, flushDir func(string) error) error {
 	dir := filepath.Dir(path)
-	tmp, err := createTemp(dir)
+	tmp, err := createTemp(dir, prefix)
 	if err != nil {
 		return fmt.Errorf("store: temp file in %s: %w", dir, err)
 	}
@@ -331,8 +422,8 @@ func writeAtomic(path string, data []byte, replace bool) error {
 		}
 		return fmt.Errorf("store: rename into %s: %w", path, err)
 	}
-	if err := syncDir(dir); err != nil {
-		return fmt.Errorf("store: flush %s: %w", dir, err)
+	if err := flushDir(dir); err != nil {
+		return &DirSyncError{Dir: dir, Err: err}
 	}
 	return nil
 }

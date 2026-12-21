@@ -31,13 +31,39 @@ extension Importers {
                        secret: secret, algorithm: algorithm, digits: d, period: p, counter: counter)
     }
 
-    /// Reads one opaque OTP field — the shape used by every password manager
-    /// that stores a single string per item — under the shared rule in
+    /// Reads one opaque OTP field (the shape used by every password manager
+    /// that stores a single string per item) under the shared rule in
     /// `/spec/otpauth.md`. Returns `nil` when the field is empty, which means
     /// the item carries no second factor and is skipped silently rather than
     /// failing.
     static func parseOTPValue(_ value: String, _ issuerFallback: String,
                               _ accountFallback: String) throws -> Account? {
+        var fallback = OTPFallback(issuer: issuerFallback, account: accountFallback)
+        return try parseOTPValue(value, &fallback)
+    }
+
+    /// An item's issuer and account names for OTP values that carry none,
+    /// cleaned on first use so an item with several OTP values cleans them once.
+    struct OTPFallback {
+        private var issuer: String
+        private var account: String
+        private var cleaned = false
+
+        init(issuer: String, account: String) {
+            self.issuer = issuer
+            self.account = account
+        }
+
+        mutating func names() -> (issuer: String, account: String) {
+            if !cleaned {
+                (issuer, account, cleaned) = (TextClean.text(issuer), TextClean.text(account), true)
+            }
+            return (issuer, account)
+        }
+    }
+
+    /// `parseOTPValue` for one of an item's OTP values.
+    static func parseOTPValue(_ value: String, _ fallback: inout OTPFallback) throws -> Account? {
         let v = GoText.trimSpace(value)
         if v.isEmpty { return nil }
         let lower = GoText.toLower(v)
@@ -51,17 +77,18 @@ extension Importers {
             guard let secret = try? Base32.decode(body) else {
                 throw ImporterError.malformed(.invalidSecret, "unsupported Steam secret encoding")
             }
-            var acct = TextClean.text(accountFallback)
-            if acct.isEmpty { acct = TextClean.text(issuerFallback) }
+            let names = fallback.names()
+            let acct = names.account.isEmpty ? names.issuer : names.account
             return Account(id: "", type: .steam, issuer: "Steam", account: acct,
                            secret: secret, algorithm: "SHA1", digits: 5, period: 30)
         }
         let secret: Data
         do { secret = try Base32.decode(v) }
         catch { throw ImporterError.malformed(.invalidSecret, "decode secret: \(message(error))") }
+        let (issuer, acct) = fallback.names()
         return Account(id: "", type: .totp,
-                       issuer: TextClean.text(issuerFallback),
-                       account: TextClean.text(accountFallback),
+                       issuer: issuer,
+                       account: acct,
                        secret: secret, algorithm: "SHA1", digits: 6, period: 30)
     }
 
@@ -72,7 +99,7 @@ extension Importers {
         case "", "totp": return .totp
         case "hotp": return .hotp
         case "steam", "steam_totp", "steamtotp": return .steam
-        default: throw ImporterError.malformed(.unsupportedType, "unsupported account type \(quoteBounded(s))")
+        default: throw ImporterError.malformed(.unsupportedType, "unsupported account type \(GoText.quoteValue(s))")
         }
     }
 
@@ -81,7 +108,7 @@ extension Importers {
         case "", "SHA1": return "SHA1"
         case "SHA256": return "SHA256"
         case "SHA512": return "SHA512"
-        default: throw ImporterError.malformed(.unsupportedAlgorithm, "unsupported algorithm \(quoteBounded(s))")
+        default: throw ImporterError.malformed(.unsupportedAlgorithm, "unsupported algorithm \(GoText.quoteValue(s))")
         }
     }
 
@@ -89,25 +116,9 @@ extension Importers {
         let t = GoText.trimSpace(s)
         if t.isEmpty { return def }
         guard let n = GoText.atoi(t) else {
-            throw ImporterError.malformed(.invalidNumber, "not a number: \(quoteBounded(t))")
+            throw ImporterError.malformed(.invalidNumber, "not a number: \(GoText.quoteValue(t))")
         }
         return n
-    }
-
-    static let maxQuotedBytes = 16
-
-    static func quoteBounded(_ s: String) -> String {
-        let count = s.utf8.count
-        if count <= maxQuotedBytes { return GoText.quote(s) }
-        var prefix = String.UnicodeScalarView()
-        var used = 0
-        for scalar in s.unicodeScalars {
-            let width = UTF8.width(scalar)
-            if used + width > maxQuotedBytes { break }
-            used += width
-            prefix.append(scalar)
-        }
-        return GoText.quote(String(prefix)) + "… (\(count) bytes)"
     }
 
     /// Runs one format's decode and per-item walk, prefixing a failure the
@@ -144,20 +155,21 @@ extension Importers {
         switch error {
         case let e as ImporterError: return e.description
         case let e as GoJSONTypeError: return e.message
-        case let e as AccountError:
-            if case .invalid(let m) = e { return m }
-            return e.description
+        case let e as AccountError: return e.description
         default: return "\(error)"
         }
     }
 
     /// Decodes a validated JSON document into a format's file struct, giving
-    /// Go's `encoding/json` error text on a type mismatch.
+    /// Go's `encoding/json` error text on a type mismatch. Returns the decoder,
+    /// which walks the struct's streamed slices.
+    @discardableResult
     static func decodeJSON<T>(_ doc: GoJSON, root: String, at node: Int? = nil, into value: inout T,
-                              _ decode: (GoJSONDecoder, Int, inout T) throws -> Void) throws {
+                              _ decode: (GoJSONDecoder, Int, inout T) throws -> Void) throws -> GoJSONDecoder {
         let decoder = GoJSONDecoder(doc, root: root)
         do { try decode(decoder, node ?? doc.root, &value) }
         catch let e as GoJSONTypeError { throw ImporterError.malformed(.invalidJSON, e.message) }
+        return decoder
     }
 }
 

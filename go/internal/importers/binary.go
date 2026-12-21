@@ -32,7 +32,7 @@ func IsStratumEncrypted(data []byte) bool {
 
 // parse1PUX reads export.data out of a 1Password 1PUX archive. Only an entry
 // named exactly export.data counts; names with a directory part are ignored.
-func parse1PUX(data []byte) ([]account.Account, error) {
+func parse1PUX(data []byte, limit int) ([]account.Account, error) {
 	zr, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
 	if err != nil {
 		return nil, fmt.Errorf("1password: open archive: %w", err)
@@ -59,7 +59,7 @@ func parse1PUX(data []byte) ([]account.Account, error) {
 		if len(inner) > max1PUXDataBytes {
 			return nil, fmt.Errorf("1password: %w", ErrExportDataTooLarge)
 		}
-		return parse1PUXData(inner)
+		return parse1PUXData(inner, limit)
 	}
 	return nil, fmt.Errorf("archive holds no export.data; a 1Password .1pux export does")
 }

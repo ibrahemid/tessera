@@ -10,12 +10,12 @@ func mkdirPrivate(dir string) error { return os.MkdirAll(dir, 0o700) }
 
 func readFile(path string) ([]byte, error) { return readCappedFile(path) }
 
-func removeFile(path string) error { return os.Remove(path) }
+var removeFile = os.Remove
 
 func renameReplace(from, to string) error { return os.Rename(from, to) }
 
-func createTemp(dir string) (*os.File, error) {
-	f, err := os.CreateTemp(dir, ".tess-*.tmp")
+func createTemp(dir, prefix string) (*os.File, error) {
+	f, err := os.CreateTemp(dir, prefix+"*.tmp")
 	if err != nil {
 		return nil, err
 	}

@@ -6,6 +6,7 @@ import TesseraCore
 enum VaultScope: Hashable {
     case all, pinned, folder(String)
     case tag(String)
+    case trash
 }
 
 struct VaultSection: Equatable, Identifiable {
@@ -20,6 +21,7 @@ struct VaultCounts: Equatable {
     var pinned = 0
     var folders: [String: Int] = [:]
     var tags: [String: Int] = [:]
+    var trash = 0
 }
 
 struct FolderRemoval: Equatable, Identifiable {
@@ -43,6 +45,88 @@ struct FolderRemoval: Equatable, Identifiable {
     }
 }
 
+struct TagRemoval: Equatable, Identifiable {
+    static let action = UserMessage.removeTagUndoName
+
+    let tag: String
+    let count: Int
+    var id: String { tag }
+
+    init(tag: String, accounts: [Account]) {
+        self.tag = tag
+        count = accounts.filter { $0.tags.contains(tag) }.count
+    }
+
+    var title: String { "Remove #\(tag) from every account?" }
+
+    var message: String {
+        count == 1
+            ? "1 account loses the tag and stays in your vault."
+            : "\(count) accounts lose the tag and stay in your vault."
+    }
+}
+
+/// A confirmed purge works on this snapshot: accounts that change after it
+/// was taken are left alone.
+struct TrashPurge: Equatable, Identifiable {
+    enum Kind: Equatable { case selected, everything }
+
+    let kind: Kind
+    let snapshot: [Account]
+
+    var id: String { "\(kind):" + snapshot.map(\.id).joined(separator: ",") }
+
+    init?(selected targets: [Account]) {
+        let trashed = targets.filter(\.isTrashed)
+        guard !trashed.isEmpty else { return nil }
+        kind = .selected
+        snapshot = trashed
+    }
+
+    init?(everything accounts: [Account]) {
+        let trashed = TrashOrder.newestFirst(accounts)
+        guard !trashed.isEmpty else { return nil }
+        kind = .everything
+        snapshot = trashed
+    }
+
+    var confirmation: UserMessage.PurgeConfirmation {
+        let names = snapshot.map(\.displayName)
+        return kind == .selected
+            ? UserMessage.deletePermanentlyConfirmation(names)
+            : UserMessage.emptyTrashConfirmation(names)
+    }
+}
+
+struct UnknownTypeBanner: Equatable {
+    static let action = "Open App Store"
+    static let appStoreURL = URL(string: "macappstore://apps.apple.com/app/id6788814172")!
+
+    let name: String
+    let others: Int
+
+    init?(_ accounts: [Account]) {
+        let ordered = VaultList.visible(accounts, scope: .all, query: "") + TrashOrder.newestFirst(accounts)
+        let unknown = ordered.filter { !RowCode($0).hasCode }
+        guard let first = unknown.first else { return nil }
+        name = first.displayName
+        others = unknown.count - 1
+    }
+
+    var message: String {
+        let ask = "Update Tessera to make changes."
+        switch others {
+        case 0: return "\(name) uses an account type this version can’t edit. \(ask)"
+        case 1: return "\(name) and 1 more account use account types this version can’t edit. \(ask)"
+        default: return "\(name) and \(others) more accounts use account types this version can’t edit. \(ask)"
+        }
+    }
+
+    @MainActor static func openAppStore(using open: OpenURLAction) {
+        open(appStoreURL)
+    }
+}
+
 enum VaultList {
     static func matches(_ account: Account, query: String) -> Bool {
         let terms = query.split(whereSeparator: \.isWhitespace).compactMap { raw -> String? in
@@ -57,16 +141,26 @@ enum VaultList {
     }
 
     static func inScope(_ account: Account, _ scope: VaultScope) -> Bool {
+        if scope == .trash { return account.isTrashed }
+        guard !account.isTrashed else { return false }
         switch scope {
-        case .all: return true
+        case .all, .trash: return true
         case .pinned: return account.pinned
         case .folder(let f): return account.folder == f
         case .tag(let t): return account.tags.contains(t)
         }
     }
 
-    static func sections(_ accounts: [Account], scope: VaultScope, query: String) -> [VaultSection] {
-        let shown = accounts.filter { inScope($0, scope) && matches($0, query: query) }
+    /// `accounts` is the whole payload: the Trash scope lists its trashed
+    /// accounts newest first, every other scope only live ones in display order.
+    static func sections(_ accounts: [Account], scope: VaultScope, query: String,
+                         sort: ListSort = .standard) -> [VaultSection] {
+        guard scope != .trash else {
+            let shown = TrashOrder.newestFirst(accounts).filter { matches($0, query: query) }
+            return shown.isEmpty ? [] : [VaultSection(kind: .single, accounts: shown)]
+        }
+        let shown = ManualOrder.displayOrder(Account.live(accounts), sort: sort)
+            .filter { inScope($0, scope) && matches($0, query: query) }
         guard scope == .all else {
             return shown.isEmpty ? [] : [VaultSection(kind: .single, accounts: shown)]
         }
@@ -78,37 +172,31 @@ enum VaultList {
         return [VaultSection(kind: .pinned, accounts: pinned), VaultSection(kind: .others, accounts: others)]
     }
 
-    static func visible(_ accounts: [Account], scope: VaultScope, query: String) -> [Account] {
-        sections(accounts, scope: scope, query: query).flatMap(\.accounts)
+    static func visible(_ accounts: [Account], scope: VaultScope, query: String,
+                        sort: ListSort = .standard) -> [Account] {
+        sections(accounts, scope: scope, query: query, sort: sort).flatMap(\.accounts)
     }
 
-    static func isReorderable(scope: VaultScope, query: String) -> Bool {
-        scope == .all && query.trimmingCharacters(in: .whitespaces).isEmpty
+    static func isReorderable(scope: VaultScope, query: String, sort: ListSort = .standard) -> Bool {
+        sort.allowsReorder && scope == .all && query.trimmingCharacters(in: .whitespaces).isEmpty
     }
 
-    static func reorder(_ payload: [Account], section ids: [String],
-                        fromOffsets: IndexSet, toOffset: Int) -> [Account] {
-        guard fromOffsets.allSatisfy({ ids.indices.contains($0) }), (0...ids.count).contains(toOffset) else {
-            return payload
-        }
-        var order = ids
-        order.move(fromOffsets: fromOffsets, toOffset: toOffset)
-        let members = Set(ids)
-        let slots = payload.indices.filter { members.contains(payload[$0].id) }
-        guard slots.count == order.count else { return payload }
-        var byID: [String: Account] = [:]
-        for a in payload where members.contains(a.id) { byID[a.id] = a }
-        var out = payload
-        for (slot, id) in zip(slots, order) {
-            guard let a = byID[id] else { return payload }
-            out[slot] = a
-        }
-        return out
+    /// The scope and search that show every one of `ids`: the current ones
+    /// when they already do, otherwise every account with no search.
+    static func revealing(_ ids: [String], in accounts: [Account], scope: VaultScope, query: String,
+                          sort: ListSort = .standard) -> (scope: VaultScope, query: String) {
+        let shown = Set(visible(accounts, scope: scope, query: query, sort: sort).map(\.id))
+        return ids.allSatisfy(shown.contains) ? (scope, query) : (.all, "")
     }
 
     static func counts(_ accounts: [Account]) -> VaultCounts {
-        var c = VaultCounts(all: accounts.count)
+        var c = VaultCounts()
         for a in accounts {
+            guard !a.isTrashed else {
+                c.trash += 1
+                continue
+            }
+            c.all += 1
             if a.pinned { c.pinned += 1 }
             if !a.folder.isEmpty { c.folders[a.folder, default: 0] += 1 }
             for t in Set(a.tags) { c.tags[t, default: 0] += 1 }
@@ -155,20 +243,34 @@ enum TypeToSearch {
 
 enum VaultKeyRoute: Equatable {
     case move(by: Int, extending: Bool)
+    case reorder(by: Int)
+    case delete
+    case activate
+    case escape
     case type(String)
 
     static func route(key: KeyEquivalent, characters: String, modifiers: EventModifiers,
-                      searchFocused: Bool) -> VaultKeyRoute? {
-        guard searchFocused else {
-            return TypeToSearch.text(from: characters, modifiers: modifiers).map(VaultKeyRoute.type)
+                      searchFocused: Bool, listFocused: Bool = false) -> VaultKeyRoute? {
+        let step = key == .downArrow ? 1 : key == .upArrow ? -1 : nil
+        let held = modifiers.intersection([.command, .control, .option, .shift])
+        if let step, searchFocused || listFocused {
+            if held == [.command, .option] { return .reorder(by: step) }
+            guard held.isSubset(of: .shift) else { return nil }
+            return .move(by: step, extending: held == .shift)
         }
-        guard modifiers.isDisjoint(with: [.command, .control, .option]) else { return nil }
-        let extending = modifiers.contains(.shift)
-        switch key {
-        case .downArrow: return .move(by: 1, extending: extending)
-        case .upArrow: return .move(by: -1, extending: extending)
-        default: return nil
+        guard listFocused && !searchFocused else {
+            return searchFocused ? nil : TypeToSearch.text(from: characters, modifiers: modifiers).map(VaultKeyRoute.type)
         }
+        if held.isEmpty {
+            switch key {
+            // KeyPress reports the Delete key as U+007F; KeyEquivalent.delete is U+0008.
+            case .delete, KeyEquivalent("\u{7F}"): return .delete
+            case .return: return .activate
+            case .escape: return .escape
+            default: break
+            }
+        }
+        return TypeToSearch.text(from: characters, modifiers: modifiers).map(VaultKeyRoute.type)
     }
 }
 
@@ -190,6 +292,17 @@ struct VaultSelection: Equatable {
         ids = [id]
         cursor = id
         anchor = id
+    }
+
+    /// Selects the ones among `picked` that `order` shows, with the cursor on
+    /// the first of them. Changes nothing when `order` shows none.
+    mutating func select(_ picked: [String], in order: [String]) {
+        let wanted = Set(picked)
+        let shown = order.filter(wanted.contains)
+        guard let first = shown.first else { return }
+        ids = Set(shown)
+        cursor = first
+        anchor = first
     }
 
     mutating func toggle(_ id: String, in order: [String]) {
@@ -362,6 +475,64 @@ enum VaultEdit {
         return apply(to: &accounts, at: stamp) { a in
             guard a.folder == name else { return false }
             a.folder = ""
+            return true
+        }
+    }
+
+    /// Puts `name` back on the accounts among `ids` that still have no folder
+    /// and still carry `removedAt` as their `updatedAt`, so a later edit wins.
+    @discardableResult
+    static func restoreFolder(_ name: String, ids: Set<String>, removedAt: Int64,
+                              in accounts: inout [Account], at stamp: Int64) -> Int {
+        guard !name.isEmpty else { return 0 }
+        return apply(to: &accounts, at: stamp) { a in
+            guard ids.contains(a.id), a.folder.isEmpty, a.updatedAt == removedAt else { return false }
+            a.folder = name
+            return true
+        }
+    }
+
+    @discardableResult
+    static func renameTag(_ old: String, to raw: String, in accounts: inout [Account], at stamp: Int64) -> Int {
+        guard !old.isEmpty, let new = normalizedTag(raw), new != old else { return 0 }
+        return apply(to: &accounts, at: stamp) { a in
+            guard let i = a.tags.firstIndex(of: old) else { return false }
+            if !a.tags.contains(new) { a.tags[i] = new }
+            a.tags.removeAll { $0 == old }
+            return true
+        }
+    }
+
+    @discardableResult
+    static func removeTagEverywhere(_ tag: String, in accounts: inout [Account], at stamp: Int64) -> Int {
+        apply(to: &accounts, at: stamp) { a in
+            guard a.tags.contains(tag) else { return false }
+            a.tags.removeAll { $0 == tag }
+            return true
+        }
+    }
+
+    struct TagEdit: Equatable, Sendable {
+        let before: [String]
+        let after: [String]
+    }
+
+    static func tagEdits(from old: [Account], to new: [Account]) -> [String: TagEdit] {
+        let before = Dictionary(old.map { ($0.id, $0.tags) }, uniquingKeysWith: { a, _ in a })
+        var edits: [String: TagEdit] = [:]
+        for a in new {
+            guard let tags = before[a.id], tags != a.tags else { continue }
+            edits[a.id] = TagEdit(before: tags, after: a.tags)
+        }
+        return edits
+    }
+
+    @discardableResult
+    static func restoreTags(_ edits: [String: TagEdit], changedAt: Int64,
+                            in accounts: inout [Account], at stamp: Int64) -> Int {
+        apply(to: &accounts, at: stamp) { a in
+            guard let edit = edits[a.id], a.updatedAt == changedAt, a.tags == edit.after else { return false }
+            a.tags = edit.before
             return true
         }
     }

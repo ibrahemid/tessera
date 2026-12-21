@@ -145,20 +145,37 @@ func checkTwoWaySource(dstPath, srcPath string) error {
 }
 
 // mergeTwoWay reconciles both vaults in one pass and writes both itself. The
-// caller holds both vault locks. The local vault is written first: if that
-// save fails the source is left untouched, so a run either advances both files
-// or neither.
+// caller holds both vault locks. Both sides are sealed and checked against the
+// size limit before either is written, and the local vault is written first:
+// if that save fails the source is left untouched, so a run either advances
+// both files or neither.
 func mergeTwoWay(s *session, srcPath, shownPath string, srcAccts []account.Account, env *vault.Envelope, dek []byte) (string, error) {
 	merged, srcMerged, here, there := merge.TwoWay(s.accounts, srcAccts)
 	s.accounts = merged
 
 	if here.Changed() {
-		if err := s.save(); err != nil {
+		if err := s.seal(); err != nil {
+			return "", err
+		}
+		if err := store.CheckSize(s.path, s.env); err != nil {
 			return "", err
 		}
 	}
 	if there.Changed() {
-		if err := saveMergeSource(s.notifier(), srcPath, env, dek, srcMerged); err != nil {
+		if err := sealMergeSource(env, dek, srcMerged); err != nil {
+			return "", err
+		}
+		if err := store.CheckSize(srcPath, env); err != nil {
+			return "", err
+		}
+	}
+	if here.Changed() {
+		if err := s.write(); err != nil {
+			return "", err
+		}
+	}
+	if there.Changed() {
+		if err := writeVault(s.notifier(), srcPath, env); err != nil {
 			return "", err
 		}
 	}
@@ -198,9 +215,9 @@ func countsPhrase(c merge.Counts) string {
 	return strings.Join(parts, ", ")
 }
 
-// saveMergeSource re-seals the source vault with the merged accounts, using the
+// sealMergeSource re-seals the source vault with the merged accounts, using the
 // DEK that opened it so argon2id is not derived a second time.
-func saveMergeSource(notify func(string), path string, env *vault.Envelope, dek []byte, accts []account.Account) error {
+func sealMergeSource(env *vault.Envelope, dek []byte, accts []account.Account) error {
 	// The source is its own handle namespace: a handle carried over from the
 	// local vault may collide there, so collisions are cleared and reassigned
 	// against this list before the uniqueness check.
@@ -209,10 +226,7 @@ func saveMergeSource(notify func(string), path string, env *vault.Envelope, dek 
 	if err := account.CheckHandleUniqueness(accts); err != nil {
 		return err
 	}
-	if err := env.UpdateAccountsWithDEK(dek, accts); err != nil {
-		return err
-	}
-	return writeVault(notify, path, env)
+	return env.UpdateAccountsWithDEK(dek, accts)
 }
 
 // withVaultPair runs fn holding the locks of the vaults at a and b. The locks

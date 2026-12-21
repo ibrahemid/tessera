@@ -54,13 +54,17 @@ func (bitwardenExporter) Render(accts []account.Account) ([]File, []Skipped, err
 		out.Folders = append(out.Folders, bitwardenFolder{ID: f.id, Name: f.name})
 	}
 	for _, a := range accts {
+		link, err := otpauth.Format(a)
+		if err != nil {
+			return nil, nil, err
+		}
 		out.Items = append(out.Items, bitwardenItem{
 			ID:       exportID(a.ID),
 			Name:     displayName(a),
 			FolderID: optionalFolderID(a),
 			Notes:    optionalStr(a.Note),
 			Type:     1, // Bitwarden cipher type 1 = login
-			Login:    bitwardenLogin{TOTP: otpauth.Format(a)},
+			Login:    bitwardenLogin{TOTP: link},
 			Favorite: a.Pinned,
 		})
 	}

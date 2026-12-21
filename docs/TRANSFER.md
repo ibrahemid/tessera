@@ -72,9 +72,15 @@ names, repeated names and groups the file does not define are dropped.
 An account with the same type, issuer, account name (case-insensitive) and
 secret as a live account in the vault, or as one earlier in the same import, is
 skipped and listed as already in the vault. Each item that fails is listed with its source and the reason, and the
-rest of the batch is still imported. `tess import` exits with an error only
-when nothing was imported and something failed. `--json` writes the same
-report as JSON.
+rest of the batch is still imported. The report lists the first 100 problems
+and counts the rest. `tess import` exits with an error only when nothing was
+imported and something failed. `--json` writes the same report as JSON.
+
+One input yields at most 100000 accounts. An input with more is refused whole
+with `input has more than 100000 accounts`. A file over 64 MiB is refused
+before it is parsed, and an image over 32 MiB or 40,000,000 pixels before it is
+decoded. Parse time and memory grow in proportion to the input's size. An
+import that would make the vault file larger than 64 MiB adds nothing.
 
 ## Out of Tessera
 
@@ -132,7 +138,17 @@ The other export routes:
   unlocking it. It is the only one of these that is safe to keep. It holds every
   account, the Trash included, and every unlock method of the vault.
 
-Every route except `--file` leaves the Trash out.
+Every route except `--file` leaves the Trash out. It also leaves out an account
+of a type this version of `tess` does not know, written by a newer version, and
+names it on stderr. Naming that account alone, in `tess export` or in
+`tess show --secret`, `--uri` or `--qr`, fails instead.
+
+A copy written by `--file` and used as a vault of its own needs its own
+automatic backup folder (`$TESSERA_BACKUP_DIR`, or the folder chosen in the
+app's settings). The copy carries the same passphrase wraps, so copies sharing
+a folder replace each other's daily backups, and after a passphrase or key
+change in one copy, the backups of the others in that folder are deleted as
+backups that open with the old key.
 
 ### Files and overwrites
 
@@ -197,6 +213,8 @@ apart end up holding the same accounts. It locks both files, writes this vault
 first and the source second, so a failed write here leaves the source as it was.
 It refuses a source that is the same file as this vault. Without `--two-way`
 the source is opened read-only.
+
+A merge that would make either file larger than 64 MiB writes neither.
 
 The exact rules, and the test vectors that pin them, are in
 [`spec/vault-format.md`](../spec/vault-format.md#merging-vaults).

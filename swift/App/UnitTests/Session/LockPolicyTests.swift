@@ -18,13 +18,6 @@ final class LockPolicyTests: XCTestCase {
     private var isVaultUnlocked = true
     private var locks: [LockReason] = []
 
-    private func makeDefaults() throws -> UserDefaults {
-        let suite = "tessera.tests.\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        addTeardownBlock { UserDefaults().removePersistentDomain(forName: suite) }
-        return defaults
-    }
-
     private func makePolicy(_ defaults: UserDefaults) -> LockPolicy {
         let policy = LockPolicy(defaults: defaults, idle: idle,
                                 workspace: workspace, distributed: distributed, appCenter: appCenter,
@@ -36,31 +29,31 @@ final class LockPolicyTests: XCTestCase {
     }
 
     func testScreenLockLocksAtOnce() throws {
-        _ = makePolicy(try makeDefaults())
+        _ = makePolicy(try makeThrowawayDefaults())
         distributed.post(name: LockPolicy.screenIsLocked, object: nil)
         XCTAssertEqual(locks, [.screenLocked])
     }
 
     func testSleepLocksAtOnce() throws {
-        _ = makePolicy(try makeDefaults())
+        _ = makePolicy(try makeThrowawayDefaults())
         workspace.post(name: NSWorkspace.willSleepNotification, object: nil)
         XCTAssertEqual(locks, [.sleep])
     }
 
     func testUserSwitchLocksAtOnce() throws {
-        _ = makePolicy(try makeDefaults())
+        _ = makePolicy(try makeThrowawayDefaults())
         workspace.post(name: NSWorkspace.sessionDidResignActiveNotification, object: nil)
         XCTAssertEqual(locks, [.sessionResigned])
     }
 
     func testQuitLocksAtOnce() throws {
-        _ = makePolicy(try makeDefaults())
+        _ = makePolicy(try makeThrowawayDefaults())
         appCenter.post(name: NSApplication.willTerminateNotification, object: nil)
         XCTAssertEqual(locks, [.quit])
     }
 
     func testEachCenterOnlyDrivesItsOwnReason() throws {
-        _ = makePolicy(try makeDefaults())
+        _ = makePolicy(try makeThrowawayDefaults())
         workspace.post(name: LockPolicy.screenIsLocked, object: nil)
         distributed.post(name: NSWorkspace.willSleepNotification, object: nil)
         workspace.post(name: NSApplication.willTerminateNotification, object: nil)
@@ -68,7 +61,7 @@ final class LockPolicyTests: XCTestCase {
     }
 
     func testIdleBelowTheLimitKeepsTheVaultOpen() throws {
-        let defaults = try makeDefaults()
+        let defaults = try makeThrowawayDefaults()
         defaults.set(5, forKey: AutoLock.minutesPrefKey)
         let policy = makePolicy(defaults)
         idle.seconds = 5 * 60 - 1
@@ -77,7 +70,7 @@ final class LockPolicyTests: XCTestCase {
     }
 
     func testIdleAtTheLimitLocks() throws {
-        let defaults = try makeDefaults()
+        let defaults = try makeThrowawayDefaults()
         defaults.set(5, forKey: AutoLock.minutesPrefKey)
         let policy = makePolicy(defaults)
         idle.seconds = 5 * 60
@@ -86,7 +79,7 @@ final class LockPolicyTests: XCTestCase {
     }
 
     func testUnsetLimitIsFifteenMinutes() throws {
-        let policy = makePolicy(try makeDefaults())
+        let policy = makePolicy(try makeThrowawayDefaults())
         idle.seconds = 15 * 60 - 1
         policy.checkIdle()
         XCTAssertEqual(locks, [])
@@ -96,7 +89,7 @@ final class LockPolicyTests: XCTestCase {
     }
 
     func testNeverDisablesTheIdleLock() throws {
-        let defaults = try makeDefaults()
+        let defaults = try makeThrowawayDefaults()
         defaults.set(AutoLock.never, forKey: AutoLock.minutesPrefKey)
         let policy = makePolicy(defaults)
         idle.seconds = 24 * 60 * 60
@@ -105,7 +98,7 @@ final class LockPolicyTests: XCTestCase {
     }
 
     func testLockedVaultIsNotLockedAgainForIdle() throws {
-        let policy = makePolicy(try makeDefaults())
+        let policy = makePolicy(try makeThrowawayDefaults())
         isVaultUnlocked = false
         idle.seconds = 24 * 60 * 60
         policy.checkIdle()
@@ -113,7 +106,7 @@ final class LockPolicyTests: XCTestCase {
     }
 
     func testStoppedPolicyIgnoresEvents() throws {
-        let policy = makePolicy(try makeDefaults())
+        let policy = makePolicy(try makeThrowawayDefaults())
         policy.stop()
         distributed.post(name: LockPolicy.screenIsLocked, object: nil)
         workspace.post(name: NSWorkspace.willSleepNotification, object: nil)
@@ -125,7 +118,7 @@ final class LockPolicyTests: XCTestCase {
     }
 
     func testPollChecksIdleOnItsInterval() async throws {
-        let defaults = try makeDefaults()
+        let defaults = try makeThrowawayDefaults()
         defaults.set(1, forKey: AutoLock.minutesPrefKey)
         idle.seconds = 60
         let policy = LockPolicy(defaults: defaults, idle: idle,
@@ -143,13 +136,6 @@ final class LockPolicyTests: XCTestCase {
 
 @MainActor
 final class AutoLockTests: XCTestCase {
-    private func makeDefaults() throws -> UserDefaults {
-        let suite = "tessera.tests.\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        addTeardownBlock { UserDefaults().removePersistentDomain(forName: suite) }
-        return defaults
-    }
-
     func testChoicesAndLabels() {
         XCTAssertEqual(AutoLock.choices, [1, 5, 15, 30, 60, 0])
         XCTAssertEqual(AutoLock.choices.map(AutoLock.label(for:)),
@@ -157,7 +143,7 @@ final class AutoLockTests: XCTestCase {
     }
 
     func testStoredMinutesWinOverTheDefault() throws {
-        let defaults = try makeDefaults()
+        let defaults = try makeThrowawayDefaults()
         XCTAssertEqual(AutoLock.minutes(in: defaults), 15)
         defaults.set(AutoLock.never, forKey: AutoLock.minutesPrefKey)
         XCTAssertEqual(AutoLock.minutes(in: defaults), 0)
@@ -166,9 +152,9 @@ final class AutoLockTests: XCTestCase {
     }
 
     func testSectionShowsTheValueFromItsOwnStore() throws {
-        let half = try makeDefaults()
+        let half = try makeThrowawayDefaults()
         half.set(30, forKey: AutoLock.minutesPrefKey)
-        let hour = try makeDefaults()
+        let hour = try makeThrowawayDefaults()
         hour.set(60, forKey: AutoLock.minutesPrefKey)
         let first = try render(half)
         XCTAssertEqual(try render(half), first)

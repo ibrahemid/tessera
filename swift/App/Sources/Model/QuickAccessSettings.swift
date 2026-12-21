@@ -17,7 +17,7 @@ final class QuickAccessSettings: ObservableObject {
     private var token: HotKeyToken?
     private var action: (@MainActor () -> Void)?
 
-    init(defaults: UserDefaults = .standard,
+    init(defaults: UserDefaults,
          registrar: HotKeyRegistering? = nil,
          conflicts: ShortcutConflictChecking = SystemShortcutConflicts()) {
         self.defaults = defaults

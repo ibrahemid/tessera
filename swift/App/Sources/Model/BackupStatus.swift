@@ -1,12 +1,13 @@
 import Foundation
 
 enum BackupStatus: Equatable {
-    case off, needsPassphrase, folderUnavailable, ready(last: BackupResult?)
+    case off, needsPassphrase, folderUnavailable(path: String?), ready(last: BackupResult?)
 
-    static func derive(folder: BackupFolder, hasPassphraseWrap: Bool, last: BackupResult?) -> BackupStatus {
+    static func derive(folder: BackupFolder, path: String?, hasPassphraseWrap: Bool,
+                       last: BackupResult?) -> BackupStatus {
         switch folder {
         case .none: return .off
-        case .unavailable: return .folderUnavailable
+        case .unavailable: return .folderUnavailable(path: path)
         case .available: return hasPassphraseWrap ? .ready(last: last) : .needsPassphrase
         }
     }

@@ -8,8 +8,8 @@ struct QuickAccessList: Equatable {
     }
     private(set) var cursor: String?
 
-    func visible(_ accounts: [Account]) -> [Account] {
-        VaultList.visible(accounts, scope: .all, query: query)
+    func visible(_ accounts: [Account], sort: ListSort = .standard) -> [Account] {
+        VaultList.visible(accounts, scope: .all, query: query, sort: sort)
     }
 
     func target(in order: [String]) -> String? {
@@ -31,6 +31,10 @@ struct QuickAccessList: Equatable {
     }
 
     mutating func point(at id: String) { cursor = id }
+
+    static func copiedFlagHold(reduceMotion: Bool) -> Duration? {
+        reduceMotion ? nil : .milliseconds(300)
+    }
 
     static func moveDelta(key: KeyEquivalent, modifiers: EventModifiers) -> Int? {
         guard modifiers.isDisjoint(with: [.command, .control, .option, .shift]) else { return nil }
@@ -96,7 +100,8 @@ enum QuickAccessLockState: Equatable {
 
     @MainActor
     init(_ model: AppModel) {
-        if model.needsReset || model.needsRecovery || model.vaultUnreachable || model.needsPassphrase {
+        if model.needsReset || model.needsRecovery || model.vaultUnreachable || model.needsPassphrase
+            || (model.isLocked && (model.damagedVault != nil || model.newerFormatVault != nil)) {
             self = .needsWindow
         } else if model.isLocked || model.isOpening {
             self = .locked(touchID: model.requireBiometrics)

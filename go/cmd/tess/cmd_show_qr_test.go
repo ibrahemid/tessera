@@ -18,6 +18,15 @@ func terminalQR(t *testing.T, text string) string {
 	return buf.String()
 }
 
+func zetaLink(t *testing.T) string {
+	t.Helper()
+	link, err := otpauth.Format(handled("z", "Zeta", "ops", "ze"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return link
+}
+
 func TestShowQRDrawsTheSetupLink(t *testing.T) {
 	sealOutputVault(t)
 	stubTTY(t, true)
@@ -25,7 +34,7 @@ func TestShowQRDrawsTheSetupLink(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := terminalQR(t, otpauth.Format(handled("z", "Zeta", "ops", "ze"))); stdout != want {
+	if want := terminalQR(t, zetaLink(t)); stdout != want {
 		t.Fatal("stdout is not the terminal QR code of the account's otpauth link")
 	}
 	if stderr != "This QR code holds the secret for Zeta (ops).\n" {
@@ -41,7 +50,7 @@ func TestShowQRRefusesAPipeWithoutForce(t *testing.T) {
 		t.Fatalf("err = %v stdout = %q", err, stdout)
 	}
 	stdout, _, err = runRootStreams(t, "show", "ze", "--qr", "--force")
-	if err != nil || stdout != terminalQR(t, otpauth.Format(handled("z", "Zeta", "ops", "ze"))) {
+	if err != nil || stdout != terminalQR(t, zetaLink(t)) {
 		t.Fatalf("--force: err = %v", err)
 	}
 }

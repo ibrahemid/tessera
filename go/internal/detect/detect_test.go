@@ -79,7 +79,7 @@ func TestClassifyMultilinePerLine(t *testing.T) {
 // imports exactly like a bare one.
 func TestParseTextTrimsEachLine(t *testing.T) {
 	input := "otpauth://totp/A?secret=JBSWY3DPEHPK3PXP\n\tZB573K4APD63E6RLD3WAHI3QFZ35RLEP  \n"
-	accts, errs := ParseText(input)
+	accts, errs, _ := ParseText(input)
 	if len(errs) != 0 {
 		t.Fatalf("expected no item errors, got %v", errs)
 	}
@@ -95,7 +95,7 @@ func TestParseTextMixedValidInvalid(t *testing.T) {
 		"ZB573K4APD63E6RLD3WAHI3QFZ35RLEP",
 	}, "\n")
 
-	accts, errs := ParseText(input)
+	accts, errs, _ := ParseText(input)
 	if len(accts) != 2 {
 		t.Fatalf("expected 2 accounts, got %d", len(accts))
 	}
@@ -125,7 +125,7 @@ func TestParseTextWrappedURIRepair(t *testing.T) {
 	// A URI hard-wrapped by a textarea or mail client is one URI, not a batch
 	// (spec § input detection, wrapped-URI repair).
 	wrapped := "otpauth://totp/Demo:reviewer@example.com?\nsecret=JBSWY3DPEHPK3PXP&issuer=Demo"
-	accts, errs := ParseText(wrapped)
+	accts, errs, _ := ParseText(wrapped)
 	if len(errs) != 0 {
 		t.Fatalf("expected no errors, got %v", errs)
 	}
@@ -139,14 +139,14 @@ func TestParseTextWrappedURIRepair(t *testing.T) {
 	// Repair only applies when the join actually parses; otherwise per-line
 	// semantics are unchanged.
 	broken := "otpauth://totp/A?\nhello world"
-	accts, errs = ParseText(broken)
+	accts, errs, _ = ParseText(broken)
 	if len(accts) != 0 || len(errs) != 2 {
 		t.Fatalf("expected fallback to per-line (0 accounts, 2 errors), got %d/%v", len(accts), errs)
 	}
 
 	// Two URIs stay a batch: no repair when the scheme appears more than once.
 	batch := "otpauth://totp/A?secret=JBSWY3DPEHPK3PXP\notpauth://totp/B?secret=JBSWY3DPEHPK3PXP"
-	accts, errs = ParseText(batch)
+	accts, errs, _ = ParseText(batch)
 	if len(accts) != 2 || len(errs) != 0 {
 		t.Fatalf("expected 2 accounts, 0 errors, got %d/%v", len(accts), errs)
 	}
@@ -154,7 +154,7 @@ func TestParseTextWrappedURIRepair(t *testing.T) {
 	// A complete first line means batch semantics even if the join would
 	// parse: URI + bare setup key must stay two accounts.
 	uriPlusKey := "otpauth://totp/A?secret=JBSWY3DPEHPK3PXP\nZB573K4APD63E6RLD3WAHI3QFZ35RLEP"
-	accts, errs = ParseText(uriPlusKey)
+	accts, errs, _ = ParseText(uriPlusKey)
 	if len(accts) != 2 || len(errs) != 0 {
 		t.Fatalf("expected 2 accounts (uri + setup key), 0 errors, got %d/%v", len(accts), errs)
 	}
@@ -171,7 +171,7 @@ func TestParseTextWholeJSONExport(t *testing.T) {
     ]
   }
 }`
-	accts, errs := ParseText(pretty)
+	accts, errs, _ := ParseText(pretty)
 	if len(errs) != 0 {
 		t.Fatalf("unexpected errors: %v", errs)
 	}
@@ -181,7 +181,7 @@ func TestParseTextWholeJSONExport(t *testing.T) {
 }
 
 func TestParseTextEmpty(t *testing.T) {
-	accts, errs := ParseText("   \n\t ")
+	accts, errs, _ := ParseText("   \n\t ")
 	if len(accts) != 0 {
 		t.Fatalf("expected no accounts, got %d", len(accts))
 	}
@@ -209,6 +209,8 @@ func TestRedactShowsKindAndLengthForSecretShapes(t *testing.T) {
 		{Invalid, "--==", "invalid --=="},
 		{Invalid, "e\u0301\u0301xyz", "invalid e\u0301\u0301x…"},
 		{ExportJSON, "Aegis", "export-json Aegi…"},
+		{ExportJSON, "Ente", "export-json Ente"},
+		{ExportJSON, "\xffab\xfe\xfdz", "export-json \ufffdab\ufffd…"},
 	}
 	for _, c := range cases {
 		if got := redact(c.kind, c.raw); got != c.want {
@@ -219,7 +221,7 @@ func TestRedactShowsKindAndLengthForSecretShapes(t *testing.T) {
 
 func TestParseTextNeverShowsTheStartOfAMistypedKey(t *testing.T) {
 	for _, line := range []string{"ZB573K4APD63E6R", "ZB573K4APD63E6R1", "zb57 3k4a pd63 e6r8", "ZB573K4APD63E6RL="} {
-		_, errs := ParseText(line)
+		_, errs, _ := ParseText(line)
 		if len(errs) != 1 || strings.Contains(errs[0].Input, "ZB57") || strings.Contains(errs[0].Input, "zb57") {
 			t.Errorf("%q: %+v", line, errs)
 		}
@@ -250,7 +252,7 @@ const appleCSV = "Title,URL,Username,Password,Notes,OTPAuth\r\n" +
 const onePasswordCSVHeader = "Title,Url,Username,Password,OTPAuth,Favorite,Archived,Tags,Notes\n"
 
 func TestParseTextAppleCSV(t *testing.T) {
-	accts, errs := ParseText(appleCSV)
+	accts, errs, _ := ParseText(appleCSV)
 	if len(errs) != 0 {
 		t.Fatalf("unexpected errors: %v", errs)
 	}
@@ -265,7 +267,7 @@ func TestParseTextAppleCSV(t *testing.T) {
 // A recognized export holding no OTP entries must name the app instead of
 // looking like an empty input (spec/otpauth.md § shared rules).
 func TestParseTextRecognizedExportWithoutOTPEntries(t *testing.T) {
-	_, errs := ParseText(onePasswordCSVHeader)
+	_, errs, _ := ParseText(onePasswordCSVHeader)
 	if len(errs) != 1 {
 		t.Fatalf("expected 1 item error, got %d: %v", len(errs), errs)
 	}
@@ -277,7 +279,7 @@ func TestParseTextRecognizedExportWithoutOTPEntries(t *testing.T) {
 
 func TestParseTextStratumEncryptedBackup(t *testing.T) {
 	backup := "AUTHENTICATORPRO" + strings.Repeat("\x00", 32)
-	_, errs := ParseText(backup)
+	_, errs, _ := ParseText(backup)
 	if len(errs) != 1 {
 		t.Fatalf("expected 1 item error, got %d: %v", len(errs), errs)
 	}
@@ -300,7 +302,7 @@ func TestParseTextOnePUXArchive(t *testing.T) {
 	if err := zw.Close(); err != nil {
 		t.Fatalf("close zip: %v", err)
 	}
-	accts, errs := ParseText(buf.String())
+	accts, errs, _ := ParseText(buf.String())
 	if len(errs) != 0 {
 		t.Fatalf("unexpected errors: %v", errs)
 	}
@@ -322,7 +324,7 @@ func TestParseTextEntePlainExport(t *testing.T) {
 			t.Fatalf("line %d: Classify = %v, want otpauth", i+1, got)
 		}
 	}
-	accts, errs := ParseText(input)
+	accts, errs, _ := ParseText(input)
 	if len(errs) != 0 {
 		t.Fatalf("unexpected errors: %v", errs)
 	}

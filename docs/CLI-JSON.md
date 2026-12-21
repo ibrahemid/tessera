@@ -105,10 +105,11 @@ For `hotp`, `code` is the code at the stored counter. `tess code <query> --next 
 
 | Field | Type | Presence | Meaning |
 |---|---|---|---|
-| `items` | array of import items | always | one per account read, then one per item that could not be read |
+| `items` | array of import items | always | one per account read, then one per item that could not be read, up to 100 of those |
 | `added` | integer | always | |
 | `skipped` | integer | always | |
 | `failed` | integer | always | |
+| `unlisted` | integer | some items that could not be read are not in `items` | how many of them |
 
 Import item:
 
@@ -122,6 +123,10 @@ Import item:
 | `type` | string | an account was read | |
 | `source` | string | the input could not be read as an account | the file, line or QR code it came from |
 | `reason` | string | `skipped` and `failed` | why |
+
+An input that yields more than 100000 accounts adds none of them: its only item is `failed`, with the reason `input has more than 100000 accounts`.
+
+An import that would make the vault file larger than 67108864 bytes adds nothing and prints no report: the error goes to stderr and the exit status is 1.
 
 The exit status is non-zero when nothing was added and an item failed. A run where every account was already in the vault exits 0.
 
@@ -140,6 +145,8 @@ The exit status is non-zero when nothing was added and an item failed. A run whe
 | `previous` | string | when set | the previous-version file kept beside the vault |
 | `backup_dir` | string | when set | `TESSERA_BACKUP_DIR` |
 | `backup_dir_error` | string | when set | why backups are not written there |
-| `newest_backup` | string | when set | date of the newest backup, `YYYY-MM-DD` |
+| `newest_backup` | string | when set | date from the newest file name matching `tessera-backup-YYYYMMDD.json`, `YYYY-MM-DD`; the file may be another vault's |
+| `old_key_backups` | integer | when not zero | backups in `backup_dir` that open with a key this vault does not use, waiting for `tess vault backup --delete-old-key` or `--keep-old-key` |
+| `cleanup_owed` | boolean | when set | backups that open with the key a passphrase or key change replaced are not all deleted yet; the next backup pass, such as `tess vault backup`, tries again |
 | `remembered_in` | array of strings | always | secret stores holding the passphrase |
 | `locked_in` | array of strings | always | secret stores that hold an entry but are locked |

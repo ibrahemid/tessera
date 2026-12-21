@@ -21,12 +21,17 @@ final class LaunchAtLogin: ObservableObject {
     @Published private(set) var needsApproval = false
     @Published private(set) var errorText: String?
 
-    private let service: LoginItemService
+    let service: LoginItemService
+    private let openSettings: @MainActor () -> Void
 
-    init(service: LoginItemService = SMAppService.mainApp) {
+    init(service: LoginItemService = SMAppService.mainApp,
+         openSettings: @escaping @MainActor () -> Void = { SMAppService.openSystemSettingsLoginItems() }) {
         self.service = service
+        self.openSettings = openSettings
         refresh()
     }
+
+    var offersLoginItemsSettings: Bool { needsApproval || errorText != nil }
 
     func refresh() {
         switch service.status {
@@ -55,6 +60,21 @@ final class LaunchAtLogin: ObservableObject {
     }
 
     func openLoginItemsSettings() {
-        SMAppService.openSystemSettingsLoginItems()
+        openSettings()
     }
 }
+
+#if DEBUG
+@MainActor
+final class RenderLoginItems: LoginItemService {
+    let status = SMAppService.Status.notRegistered
+    func register() throws {}
+    func unregister() throws {}
+}
+
+extension LaunchAtLogin {
+    static func forRenders() -> LaunchAtLogin {
+        LaunchAtLogin(service: RenderLoginItems(), openSettings: {})
+    }
+}
+#endif

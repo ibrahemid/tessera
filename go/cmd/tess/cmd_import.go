@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/ibrahemid/tessera/go/internal/account"
@@ -59,7 +60,7 @@ and why, then the totals. --json writes the same report as JSON.
 				defer errOut(cmd, "%s", historyWarning)
 			}
 			batch := collectImport(qrPaths, filePaths, migrationURIs, otpauthURIs, args)
-			if len(batch.accounts) == 0 && len(batch.problems) == 0 {
+			if len(batch.accounts) == 0 && batch.problems.count() == 0 {
 				return errImportNoSource
 			}
 			if len(batch.accounts) == 0 {
@@ -79,7 +80,7 @@ and why, then the totals. --json writes the same report as JSON.
 				}
 			}
 			reportImport(cmd, s, merged, batch.problems, asJSON)
-			if len(merged.added) == 0 && len(batch.problems)+len(merged.failed) > 0 {
+			if len(merged.added) == 0 && batch.problems.count()+len(merged.failed) > 0 {
 				return errNothingImported
 			}
 			return nil
@@ -104,7 +105,7 @@ var (
 // no vault I/O, so it is unit-testable without a session.
 type importBatch struct {
 	accounts []account.Account
-	problems []importProblem
+	problems problemList
 }
 
 // importProblem names one item that could not be imported. reason never contains
@@ -112,6 +113,71 @@ type importBatch struct {
 type importProblem struct {
 	source string
 	reason string
+}
+
+// maxListedProblems is how many problems a report lists; it counts the rest.
+const maxListedProblems = detect.MaxItemErrors
+
+// problemList holds the first maxListedProblems problems of a run in input
+// order and counts the rest, so a report stays the same size however many
+// items fail.
+type problemList struct {
+	listed   []importProblem
+	unlisted int
+}
+
+func (l *problemList) add(p importProblem) {
+	if len(l.listed) < maxListedProblems {
+		l.listed = append(l.listed, p)
+		return
+	}
+	l.unlisted++
+}
+
+// addItems records the failures of one parse against source, naming each
+// failure's line when withLine is set. omitted counts the failures the parse
+// did not keep.
+func (l *problemList) addItems(source string, withLine bool, errs []detect.ItemError, omitted int) {
+	for _, e := range errs {
+		src := source
+		if withLine && e.Line > 0 {
+			src = fmt.Sprintf("%s line %d", source, e.Line)
+		}
+		l.add(importProblem{src, userMessage(e.Err)})
+	}
+	l.unlisted += omitted
+}
+
+// addList appends the problems of o after those already in l.
+func (l *problemList) addList(o problemList) {
+	for _, p := range o.listed {
+		l.add(p)
+	}
+	l.unlisted += o.unlisted
+}
+
+// parseQRPayloads parses the QR payloads of one image as one input, which
+// yields at most account.MaxPerInput accounts (spec/otpauth.md "Input
+// limits"): past that, it yields none and its one problem is the cap, named
+// by source for the payload that passed it.
+func parseQRPayloads(payloads []string, source func(i int) string, withLine bool) ([]account.Account, problemList) {
+	var out []account.Account
+	var problems problemList
+	for i, payload := range payloads {
+		accts, errs, omitted := detect.ParseTextLimit(payload, account.MaxPerInput-len(out))
+		if len(errs) == 1 && errors.Is(errs[0].Err, account.ErrTooMany) {
+			var capped problemList
+			capped.addItems(source(i), withLine, errs, 0)
+			return nil, capped
+		}
+		out = append(out, accts...)
+		problems.addItems(source(i), withLine, errs, omitted)
+	}
+	return out, problems
+}
+
+func (l problemList) count() int {
+	return len(l.listed) + l.unlisted
 }
 
 // collectImport parses every source into one batch. QR flags decode images;
@@ -145,19 +211,21 @@ func collectImport(qrPaths, filePaths, migrationURIs, otpauthURIs, args []string
 func (b *importBatch) addImage(path string) {
 	payloads, err := qr.DecodeFileAll(path)
 	if err != nil {
-		b.problems = append(b.problems, importProblem{path, imageProblem(err)})
+		b.problems.add(importProblem{path, imageProblem(err)})
 		return
 	}
-	for i, payload := range payloads {
-		src := path
-		if len(payloads) > 1 {
-			src = fmt.Sprintf("%s (QR %d)", path, i+1)
+	accts, problems := parseQRPayloads(payloads, qrSource(path, len(payloads)), false)
+	b.accounts = append(b.accounts, accts...)
+	b.problems.addList(problems)
+}
+
+// qrSource names the QR codes of the image at path.
+func qrSource(path string, codes int) func(i int) string {
+	return func(i int) string {
+		if codes > 1 {
+			return fmt.Sprintf("%s (QR %d)", path, i+1)
 		}
-		accts, errs := detect.ParseText(payload)
-		b.accounts = append(b.accounts, accts...)
-		for _, e := range errs {
-			b.problems = append(b.problems, importProblem{src, userMessage(e.Err)})
-		}
+		return path
 	}
 }
 
@@ -187,33 +255,31 @@ func (b *importBatch) addTextFile(path string) {
 	}
 	data, err := readFileCapped(path)
 	if err != nil {
-		b.problems = append(b.problems, importProblem{path, readProblem(err)})
+		b.problems.add(importProblem{path, readProblem(err)})
 		return
 	}
-	accts, errs := detect.ParseText(string(data))
+	accts, errs, omitted := detect.ParseText(string(data))
 	b.accounts = append(b.accounts, accts...)
-	b.problems = append(b.problems, itemProblems(path, errs)...)
+	b.problems.addItems(path, true, errs, omitted)
 }
 
 // addStdin reads all of stdin as import text, so tess can end a pipeline.
 func (b *importBatch) addStdin() {
 	data, err := readCapped(stdinReader, "stdin")
 	if err != nil {
-		b.problems = append(b.problems, importProblem{"stdin", readProblem(err)})
+		b.problems.add(importProblem{"stdin", readProblem(err)})
 		return
 	}
-	accts, errs := detect.ParseText(string(data))
+	accts, errs, omitted := detect.ParseText(string(data))
 	b.accounts = append(b.accounts, accts...)
-	b.problems = append(b.problems, itemProblems("stdin", errs)...)
+	b.problems.addItems("stdin", true, errs, omitted)
 }
 
 // addPayload parses a single URI passed via a flag.
 func (b *importBatch) addPayload(source, text string) {
-	accts, errs := detect.ParseText(text)
+	accts, errs, omitted := detect.ParseText(text)
 	b.accounts = append(b.accounts, accts...)
-	for _, e := range errs {
-		b.problems = append(b.problems, importProblem{source, userMessage(e.Err)})
-	}
+	b.problems.addItems(source, false, errs, omitted)
 }
 
 // imageExts are the file extensions routed through QR decoding.
@@ -240,12 +306,14 @@ type importItem struct {
 	Reason  string  `json:"reason,omitempty"`
 }
 
-// importReport is the JSON shape of `tess import --json`.
+// importReport is the JSON shape of `tess import --json`. Unlisted counts the
+// items that could not be read beyond the ones Items lists.
 type importReport struct {
-	Items   []importItem `json:"items"`
-	Added   int          `json:"added"`
-	Skipped int          `json:"skipped"`
-	Failed  int          `json:"failed"`
+	Items    []importItem `json:"items"`
+	Added    int          `json:"added"`
+	Skipped  int          `json:"skipped"`
+	Failed   int          `json:"failed"`
+	Unlisted int          `json:"unlisted,omitempty"`
 }
 
 const reasonAlreadyInVault = "already in the vault"
@@ -254,50 +322,56 @@ const reasonAlreadyInVault = "already in the vault"
 // Without --json, added and skipped accounts go to stdout and the items that
 // failed to stderr, so a script reading stdout sees only the vault's side.
 // s is nil when nothing reached the vault.
-func reportImport(cmd *cobra.Command, s *session, merged mergeResult, problems []importProblem, asJSON bool) {
-	failed := len(problems)
+func reportImport(cmd *cobra.Command, s *session, merged mergeResult, problems problemList, asJSON bool) {
+	failed := problems.count()
+	var addedIDs []string
 	for _, o := range merged.outcomes {
-		if o.status == outcomeFailed {
+		switch o.status {
+		case outcomeFailed:
 			failed++
+		case outcomeAdded:
+			addedIDs = append(addedIDs, o.id)
 		}
 	}
+	var pos map[string]int
+	if s != nil {
+		pos = indexByIDs(s.accounts, addedIDs)
+	}
 	if asJSON {
-		r := importReport{Items: make([]importItem, 0, len(merged.outcomes)+len(problems)),
-			Added: len(merged.added), Skipped: len(merged.skipped), Failed: failed}
+		r := importReport{Items: make([]importItem, 0, len(merged.outcomes)+len(problems.listed)),
+			Added: len(merged.added), Skipped: len(merged.skipped), Failed: failed, Unlisted: problems.unlisted}
 		for _, o := range merged.outcomes {
 			item := importItem{Status: string(o.status), Issuer: &o.issuer, Account: &o.account, Type: &o.typ, Reason: o.reason}
 			if o.status == outcomeAdded {
 				item.ID = o.id
-				if s != nil {
-					if i := indexByID(s.accounts, o.id); i >= 0 {
-						item.Handle = s.accounts[i].Handle
-					}
+				if i, ok := pos[o.id]; ok && i >= 0 {
+					item.Handle = s.accounts[i].Handle
 				}
 			}
 			r.Items = append(r.Items, item)
 		}
-		for _, p := range problems {
+		for _, p := range problems.listed {
 			r.Items = append(r.Items, importItem{Status: string(outcomeFailed), Source: p.source, Reason: p.reason})
 		}
 		out(cmd, "%s", mustJSON(r))
 		return
 	}
-	var failures []importProblem
+	failures := problemList{listed: slices.Clone(problems.listed), unlisted: problems.unlisted}
 	for _, o := range merged.outcomes {
 		switch o.status {
 		case outcomeAdded:
 			h := ""
-			if i := indexByID(s.accounts, o.id); i >= 0 {
+			if i, ok := pos[o.id]; ok && i >= 0 {
 				h = displayHandle(s.accounts[i])
 			}
 			out(cmd, "Added %s as %s", o.label, h)
 		case outcomeSkipped:
 			out(cmd, "Skipped %s: %s", o.label, o.reason)
 		case outcomeFailed:
-			failures = append(failures, importProblem{o.label, o.reason})
+			failures.add(importProblem{o.label, o.reason})
 		}
 	}
-	printProblems(cmd, append(append([]importProblem{}, problems...), failures...))
+	printProblems(cmd, failures)
 	if len(merged.outcomes) == 0 {
 		return
 	}
@@ -312,18 +386,23 @@ func reportImport(cmd *cobra.Command, s *session, merged mergeResult, problems [
 }
 
 // printProblems lists the items that could not be imported on stderr, so a
-// script reading stdout sees only what was added.
-func printProblems(cmd *cobra.Command, problems []importProblem) {
-	if len(problems) == 0 {
+// script reading stdout sees only what was added. It names the listed items and
+// counts the rest in one line.
+func printProblems(cmd *cobra.Command, problems problemList) {
+	n := problems.count()
+	if n == 0 {
 		return
 	}
-	if len(problems) == 1 {
+	if n == 1 {
 		errOut(cmd, "Could not import 1 item:")
 	} else {
-		errOut(cmd, "Could not import %d items:", len(problems))
+		errOut(cmd, "Could not import %d items:", n)
 	}
-	for _, p := range problems {
+	for _, p := range problems.listed {
 		errOut(cmd, "  %s: %s", ui.Sanitize(p.source), ui.Sanitize(p.reason))
+	}
+	if problems.unlisted > 0 {
+		errOut(cmd, "  and %d more", problems.unlisted)
 	}
 }
 

@@ -16,7 +16,7 @@ final class VaultResolutionTests: XCTestCase {
             (false, true,  false, .createContainer),    // resolves irrelevant without a bookmark
             (false, true,  true,  .loadExisting),
             // Bookmark configured but unresolvable this launch: relocate, never fall
-            // back to or create the container — even if a container file exists.
+            // back to or create the container, even if a container file exists.
             (true,  false, false, .unreachable),
             (true,  false, true,  .unreachable),
             // Bookmark resolved (external vault).

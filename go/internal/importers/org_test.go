@@ -1,6 +1,7 @@
 package importers
 
 import (
+	"encoding/json"
 	"slices"
 	"strings"
 	"testing"
@@ -153,11 +154,34 @@ func TestOnePUXOrganisationMembersKeepTypeErrors(t *testing.T) {
 	}
 }
 
-func TestPlaceGroupsKeepsLongNames(t *testing.T) {
+func TestGroupTablePlacesEachAccountsGroups(t *testing.T) {
 	long := strings.Repeat("n", 10000)
-	folder, tags := placeGroups([]string{"", "  ", long, long, "b"})
-	if folder != long || !slices.Equal(tags, []string{"b"}) {
-		t.Fatalf("folder length %d, tags %q", len(folder), tags)
+	table := newGroupTable()
+	idx := indexGroups[idGroup](table, json.RawMessage(
+		`[{"id":"l","name":"`+long+`"},{"id":"b","name":" b "},{"id":"e","name":"x"},{"id":"e","name":"\u0007"},{"id":"l2","name":"`+long+`"}]`))
+	if len(table.names) != 3 {
+		t.Fatalf("table holds %d names, want 3", len(table.names))
+	}
+	cases := []struct {
+		ids, legacy string
+		folder      string
+		tags        []string
+	}{
+		{`["e","l","l2","b","l"]`, "", long, []string{"b"}},
+		{`["b","nope"]`, long, "b", []string{long}},
+		{`["e"]`, "", "", nil},
+		{`["l"]`, "", long, nil},
+		{`[]`, "b", "b", nil},
+		{`["b"]`, "c", "b", []string{"c"}},
+	}
+	for i, c := range cases {
+		table.begin()
+		table.pickIDs(idx, json.RawMessage(c.ids))
+		table.pickName(c.legacy)
+		folder, tags := table.place()
+		if folder != c.folder || !slices.Equal(tags, c.tags) || (tags == nil) != (c.tags == nil) {
+			t.Errorf("case %d: folder length %d, tags %q", i, len(folder), tags)
+		}
 	}
 }
 
@@ -166,7 +190,7 @@ func TestCleanTagsLargeInputIsLinear(t *testing.T) {
 	for i := range tags {
 		tags[i] = "t" + strings.Repeat("x", i%7)
 	}
-	if got := cleanTags(tags); len(got) != 7 {
+	if got := cleanTags(slices.Values(tags)); len(got) != 7 {
 		t.Fatalf("got %d tags, want 7", len(got))
 	}
 }

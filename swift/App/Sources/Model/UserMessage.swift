@@ -20,21 +20,98 @@ enum UserMessage {
         if isScreenRecordingDenied(error) { return screenRecordingDenied }
         if let e = error as? AccountEntryError { return text(for: e) }
         if let e = error as? VaultError { return text(for: e, context: context) }
+        if case VaultWriteError.tooLarge(let target, _, _) = error, context == .export {
+            return backupExportTooLarge(target.lastPathComponent)
+        }
+        if context == .export, let line = exportFailure(error, url: url) { return line }
         if let e = error as? VaultWriteError { return text(for: e) }
         if let e = error as? VaultLockError { return text(for: e) }
+        if let t = unknownTypeText(for: error) { return t }
+        if let e = error as? TrashError { return text(for: e) }
         if let e = error as? AccountError { return text(for: e) }
-        if let e = error as? Importers.ImporterError { return sentence(e.description) }
+        if let e = error as? Importers.ImporterError { return importReason(for: e) }
+        if let e = error as? InputLimitError { return text(for: e) }
         if error is XChaCha.CryptoError || error is DecodingError { return damagedFile(context) }
+        if let e = error as? VaultEditError { return text(for: e) }
         if let e = error as? AppKey.AppKeyError { return text(for: e) }
-        if let e = error as? SecureEnclaveWrap.SEError { return text(for: e) }
+        if let e = error as? SEKeyError { return text(for: e) }
+        if let e = error as? KeyItemError { return text(for: e) }
+        if let e = error as? MigrationError { return text(for: e) }
+        if let e = error as? MigrationRollbackError { return text(for: e) }
+        if let e = error as? EnvelopeError { return text(for: e) }
         if let e = error as? QRCapture.CaptureError { return text(for: e) }
+        if let e = error as? AutoBackupError { return text(for: e) }
+        if let e = error as? ExportError { return text(for: e) }
+        if let e = error as? MergeError { return text(for: e) }
         if let e = error as? LAError, let t = text(for: e.code) { return t }
         if let c = error as? CocoaError, fileWriteCodes.contains(c.code),
            let target = url ?? c.url ?? c.filePath.map({ URL(fileURLWithPath: $0) }) {
-            let line = "Couldn’t save to \(target.lastPathComponent): \(error.localizedDescription)"
-            return context == .export ? line + " Choose another folder." : line
+            return saveFailure(c, fileName: target.lastPathComponent)
         }
-        return error.localizedDescription
+        return context == .export ? exportFailure(.other, fileName: url?.lastPathComponent) : error.localizedDescription
+    }
+
+    enum ExportFailure: Equatable { case diskFull, noPermission, readOnly, other }
+
+    /// An export's write failure in Tessera's words, nil for an error with its own sentence.
+    static func exportFailure(_ error: Error, url: URL?) -> String? {
+        let failure: (ExportFailure, URL?)
+        switch error {
+        case VaultWriteError.io(_, let target, let code):
+            failure = (exportFailure(code: code), target)
+        case VaultWriteError.lock(.io(let target, let code)), VaultLockError.io(let target, let code):
+            failure = (exportFailure(code: code), target)
+        case let c as CocoaError where fileWriteCodes.contains(c.code):
+            failure = (exportFailure(c.code), c.url ?? c.filePath.map { URL(fileURLWithPath: $0) })
+        case let p as POSIXError:
+            failure = (exportFailure(code: p.code.rawValue), nil)
+        default:
+            return nil
+        }
+        return exportFailure(failure.0, fileName: (url ?? failure.1)?.lastPathComponent)
+    }
+
+    static func exportFailure(_ failure: ExportFailure, fileName: String?) -> String {
+        let target = fileName.map { "Couldn’t save to \($0)" } ?? "Couldn’t save the file"
+        switch failure {
+        case .diskFull: return target + ": the disk is full. Free some space or choose another folder."
+        case .noPermission: return target + ": Tessera can’t write to that folder. Choose another folder."
+        case .readOnly: return target + ": that disk is read-only. Choose another folder."
+        case .other: return target + ". Choose another folder."
+        }
+    }
+
+    private static func exportFailure(code: Int32) -> ExportFailure {
+        switch code {
+        case ENOSPC, EDQUOT: return .diskFull
+        case EACCES, EPERM: return .noPermission
+        case EROFS: return .readOnly
+        default: return .other
+        }
+    }
+
+    private static func exportFailure(_ code: CocoaError.Code) -> ExportFailure {
+        switch code {
+        case .fileWriteOutOfSpace: return .diskFull
+        case .fileWriteNoPermission: return .noPermission
+        case .fileWriteVolumeReadOnly: return .readOnly
+        default: return .other
+        }
+    }
+
+    /// The file name, then only the reason: the system's full description
+    /// already says the file couldn't be saved.
+    private static func saveFailure(_ error: CocoaError, fileName: String) -> String {
+        let ns = error as NSError
+        let reason = ns.localizedFailureReason.map(sentence)
+            ?? (ns.userInfo[NSUnderlyingErrorKey] as? NSError).flatMap(posixReason)
+        guard let reason, !reason.isEmpty else { return "Couldn’t save to \(fileName)." }
+        return "Couldn’t save to \(fileName): \(reason)"
+    }
+
+    private static func posixReason(_ error: NSError) -> String? {
+        guard error.domain == NSPOSIXErrorDomain, let text = strerror(Int32(error.code)) else { return nil }
+        return sentence(String(cString: text))
     }
 
     static func textUnlessCancelled(for error: Error, context: Context, url: URL? = nil) -> String? {
@@ -43,6 +120,7 @@ enum UserMessage {
 
     static func isUserCancel(_ error: Error) -> Bool {
         if case AppKey.AppKeyError.keychain(let s) = error, s == errSecUserCanceled { return true }
+        if isKeychainCancel(error) { return true }
         if let la = error as? LAError, [.userCancel, .systemCancel, .appCancel].contains(la.code) { return true }
         let ns = error as NSError
         if ns.domain == LAErrorDomain, [-2, -4, -9].contains(ns.code) { return true }
@@ -80,7 +158,7 @@ enum UserMessage {
             }
         case .noPassphraseWrap:
             return context == .restore
-                ? "This file has no backup password. Choose a file made with Export encrypted backup."
+                ? "This file has no backup password. Choose a file made with Export… in Settings > Backup."
                 : "This vault has no passphrase. Open it with Touch ID."
         case .corrupt, .unsupportedVersion, .unsupportedAEAD, .badBase64:
             return damagedFile(context)
@@ -93,30 +171,12 @@ enum UserMessage {
             : "This file is damaged or from a newer Tessera. Restore from a backup."
     }
 
-    private static func text(for e: AccountError) -> String {
-        switch e {
-        case .invalid(let raw):
-            var m = Substring(raw)
-            if m.hasPrefix("account "), let r = m.range(of: ": ") { m = m[r.upperBound...] }
-            if m.hasPrefix("base32:") { return invalidSetupKey }
-            return sentence(String(m))
-        }
-    }
-
     private static func text(for e: AppKey.AppKeyError) -> String {
         switch e {
         case .keychain(let s):
             return "Couldn’t read the vault key from the Keychain (error \(s)). Lock and unlock your Mac, then try again."
         case .missing:
             return "Couldn’t find the vault key in the Keychain. Quit and reopen Tessera."
-        }
-    }
-
-    private static func text(for e: SecureEnclaveWrap.SEError) -> String {
-        switch e {
-        case .notAvailable: return "This Mac has no Secure Enclave, so Touch ID can’t protect the vault."
-        case .noWrap: return "This vault has no Touch ID key for this Mac."
-        case .deriveFailed: return "The Secure Enclave couldn’t unlock the vault key. Try again."
         }
     }
 
@@ -129,7 +189,7 @@ enum UserMessage {
 
     private static func text(for code: LAError.Code) -> String? {
         switch code {
-        case .authenticationFailed: return "Touch ID didn’t recognize that finger. Try again."
+        case .authenticationFailed: return "Touch ID didn’t recognize that finger."
         case .biometryLockout:
             return "Touch ID is locked after too many tries. Lock and unlock your Mac with its password, then try again."
         default: return nil

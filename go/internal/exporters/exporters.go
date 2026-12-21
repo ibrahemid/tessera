@@ -12,11 +12,13 @@ package exporters
 import (
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
 
 	"github.com/ibrahemid/tessera/go/internal/account"
+	"github.com/ibrahemid/tessera/go/internal/otpauth"
 )
 
 // File is one artifact an exporter produces. Name is a base name, never a path.
@@ -54,6 +56,9 @@ const (
 	// the account is written without its note.
 	SkipFormulaNote SkipKind = "formula_note"
 	SkipEmptySecret SkipKind = "empty_secret"
+	// SkipUnknownType: the account's type is one this build does not know, so
+	// every format, link, QR code and transfer code leaves it out.
+	SkipUnknownType SkipKind = "unknown_type"
 )
 
 // Exporter renders accounts into one or more files.
@@ -75,7 +80,42 @@ type Exporter interface {
 var registry = map[string]Exporter{}
 
 func register(e Exporter) {
-	registry[e.Name()] = e
+	registry[e.Name()] = knownTypesOnly{e}
+}
+
+// knownTypesOnly is the guard in front of every registered format: an account
+// of a type this build does not know never reaches the format's Render.
+type knownTypesOnly struct {
+	Exporter
+}
+
+func (k knownTypesOnly) Render(accts []account.Account) ([]File, []Skipped, error) {
+	known, unknown := LeaveOutUnknownTypes(accts)
+	if len(known) == 0 && len(unknown) > 0 {
+		return nil, unknown, nil
+	}
+	files, skipped, err := k.Exporter.Render(known)
+	if err != nil {
+		return nil, nil, err
+	}
+	return files, append(skipped, unknown...), nil
+}
+
+// LeaveOutUnknownTypes splits accts, keeping vault order, into the accounts
+// whose type this build knows and one SkipUnknownType skip for each other one.
+func LeaveOutUnknownTypes(accts []account.Account) (known []account.Account, skipped []Skipped) {
+	for _, a := range accts {
+		var unknown *otpauth.UnknownTypeError
+		if errors.As(otpauth.CheckType(a), &unknown) {
+			skipped = append(skipped, Skipped{Label: label(a), Reason: unknown.Reason(), Kind: SkipUnknownType})
+			continue
+		}
+		known = append(known, a)
+	}
+	if skipped == nil {
+		return accts, nil
+	}
+	return known, skipped
 }
 
 func init() {

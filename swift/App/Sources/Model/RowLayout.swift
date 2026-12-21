@@ -36,6 +36,24 @@ enum RowLayout {
         width.isFinite && width >= minimumWidth(compact: compact, template: template, scale: scale)
     }
 
+    enum NextPlacement: Equatable { case beside, below }
+
+    struct Arrangement: Equatable {
+        let next: NextPlacement
+        let aliasInline: Bool
+        let showsNoteGlyph: Bool
+
+        static func full(compact: Bool) -> Arrangement {
+            Arrangement(next: compact ? .below : .beside, aliasInline: true, showsNoteGlyph: true)
+        }
+    }
+
+    static func arrangement(width: CGFloat, compact: Bool, template: String, scale: CGFloat = 1) -> Arrangement {
+        let beside = !compact && showsNext(width: width, compact: false, template: template, scale: scale)
+        let roomy = showsNext(width: width, compact: true, template: template, scale: scale)
+        return Arrangement(next: beside ? .beside : .below, aliasInline: roomy, showsNoteGlyph: roomy)
+    }
+
     static func codeLength(of account: Account) -> Int {
         account.type == .steam ? steamCodeLength : account.digits
     }

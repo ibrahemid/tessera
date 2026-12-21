@@ -1,11 +1,11 @@
 package importers
 
 import (
-	"encoding/json"
 	"fmt"
 	"strings"
 
 	"github.com/ibrahemid/tessera/go/internal/account"
+	"github.com/ibrahemid/tessera/go/internal/otpauth"
 )
 
 type protonFile struct {
@@ -21,27 +21,31 @@ type protonEntry struct {
 	Note string `json:"note"`
 }
 
-func parseProton(data []byte) ([]account.Account, error) {
+func parseProton(data []byte, limit int) ([]account.Account, error) {
 	var f protonFile
-	if err := json.Unmarshal(data, &f); err != nil {
+	sd, err := decodeStream(data, "protonFile", &f, streamSlice[protonEntry]())
+	if err != nil {
 		return nil, fmt.Errorf("proton: %w", err)
 	}
-	out := make([]account.Account, 0, len(f.Entries))
-	for _, e := range f.Entries {
+	out := newAccountList(limit, streamLen(sd, &f.Entries))
+	err = streamEach(sd, &f.Entries, func(e *protonEntry) error {
 		// Every parameter lives in the uri; entry_type only sanity-checks that
 		// an entry marked Steam really carries a Steam secret.
 		a, ok, err := parseOTPValue(e.Content.URI, "", e.Content.Name)
 		if err != nil {
-			return nil, fmt.Errorf("proton entry %s: %w", quoteBounded(e.Content.Name), err)
+			return fmt.Errorf("proton entry %s: %w", otpauth.QuoteValue(e.Content.Name), err)
 		}
 		if !ok {
-			continue
+			return nil
 		}
 		if strings.EqualFold(e.Content.EntryType, "Steam") && a.Type != account.Steam {
-			return nil, fmt.Errorf("proton entry %s: marked Steam but its uri is not a Steam secret", quoteBounded(e.Content.Name))
+			return fmt.Errorf("proton entry %s: marked Steam but its uri is not a Steam secret", otpauth.QuoteValue(e.Content.Name))
 		}
 		a.Note = account.CleanNote(e.Note)
-		out = append(out, a)
+		return out.add(a)
+	})
+	if err != nil {
+		return nil, err
 	}
-	return out, nil
+	return out.accts, nil
 }

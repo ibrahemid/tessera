@@ -8,7 +8,7 @@ private final class HitCounter {
 
 @MainActor
 final class NotificationObserversTests: XCTestCase {
-    private let ping = Notification.Name("tessera.tests.ping")
+    private let ping = Notification.Name("tessera.test-notification.ping")
 
     func testStopRemovesEveryObserver() {
         let first = NotificationCenter()
