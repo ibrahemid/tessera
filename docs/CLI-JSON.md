@@ -147,5 +147,6 @@ The exit status is non-zero when nothing was added and an item failed. A run whe
 | `backup_dir_error` | string | when set | why backups are not written there |
 | `newest_backup` | string | when set | date from the newest file name matching `tessera-backup-YYYYMMDD.json`, `YYYY-MM-DD`; the file may be another vault's |
 | `old_key_backups` | integer | when not zero | backups in `backup_dir` that open with a key this vault does not use, waiting for `tess vault backup --delete-old-key` or `--keep-old-key` |
+| `cleanup_owed` | boolean | when set | backups that open with the key a passphrase or key change replaced are not all deleted yet; the next backup pass, such as `tess vault backup`, tries again |
 | `remembered_in` | array of strings | always | secret stores holding the passphrase |
 | `locked_in` | array of strings | always | secret stores that hold an entry but are locked |

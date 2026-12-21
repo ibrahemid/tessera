@@ -37,9 +37,11 @@ written under:
   recorded itself, a key test it ran with the vault key, or the person's choice
   (`spec/vault-format.md` § Automatic backups; `go/internal/store/backup.go`).
 - Daily files in the backup folder chosen in the app's settings, keeping only
-  passphrase wraps, its app key wrap included. The app keeps the 30 newest and
-  has no wrap record (Limits, Backups;
-  `swift/App/Sources/Vault/AutoBackupWriter.swift`).
+  passphrase wraps, without the app key wrap. The app keeps the same wrap
+  record per vault location in its preferences and follows the same deletion
+  rules (`swift/App/Sources/Vault/AutoBackupWriter.swift`,
+  `swift/App/Sources/Model/BackupWrapRecord.swift`,
+  `swift/App/Sources/Model/BackupSettings.swift`).
 - Encrypted backups the app exports: a new envelope with one passphrase wrap
   under the password given at export (`swift/App/Sources/Model/AppModel+Backup.swift`
   `BackupExport`).
@@ -88,6 +90,7 @@ written under:
 | Files | Windows: a protected DACL that grants access to the user and SYSTEM only; temporary files created exclusively | `go/internal/store/save_windows.go` |
 | Files | Unix: the lock sidecar is opened without following a symlink and refused unless it is a regular file owned by the user with mode 0600. Windows: refused when it is a symlink, a junction or a directory, with no owner check | `go/internal/store/lock_unix.go`, `lock_windows.go` |
 | Files | A vault path with NUL, CR or LF is refused; a symlinked vault path is resolved once; a vault file over 64 MiB is refused | `go/internal/store/store.go` |
+| Files | `tess` and the app encode a vault, `.bak`, other vault of a merge, encrypted export or automatic backup before writing it and refuse one over 64 MiB, creating no temporary file and changing nothing; an import, merge, restore or edit that would cross the limit adds nothing. A backup over the limit is not written and the vault write stands | `spec/vault-format.md` § Size limit; `go/internal/store/store.go` `MaxVaultSize`, `WriteTooLargeError`; `swift/App/Sources/Vault/DurableFile.swift` `maxVaultSize` |
 | Files | Export and QR files are written owner-only through a temporary file, never through a symlink at the destination, and replace an existing file only with `--force` | `go/internal/store/store.go` `WriteSecretFile`, `MkdirPrivate`; `go/cmd/tess/cmd_export.go` |
 | Unlock | Order: `$TESSERA_PASSPHRASE`, the stored passphrase, then a prompt with echo off; when the first two give nothing and there is no terminal, `tess` stops | `go/cmd/tess/common.go` |
 | Unlock | `tess vault remember` stores a passphrase only after it opens the vault; the macOS item is added through `security -i` on stdin, which keeps the passphrase out of the command line; `--for` expires a kernel keyring entry | `go/cmd/tess/cmd_vault.go`; `go/internal/secretstore/keychain_darwin.go`, `keyctl_linux.go` |
@@ -98,7 +101,7 @@ written under:
 | Clipboard | Codes are written as sensitive: concealed, transient and kept to this Mac on macOS; kept out of clipboard history, cloud clipboard and clipboard monitors on Windows; `wl-copy --sensitive` with wl-clipboard 2.3.0 or later | `go/internal/clipboard/clipboard_darwin.go`, `clipboard_windows.go`, `clipboard_xdg.go`; `go/cmd/tess/cmd_code.go` |
 | Clipboard | On a terminal a copied code is cleared after 30 seconds (`--clear`, `$TESSERA_CLIP_CLEAR`), and only while the clipboard still holds it; the clearing process gets the code's SHA-256 on stdin; a clipboard that cannot be read back is left alone | `go/cmd/tess/clipclear.go` |
 | Screen | A capture goes to a new private directory, under `XDG_RUNTIME_DIR` when that is mode 0700 and owned by the user, removed after the read | `go/internal/screenshot/screenshot.go`; `go/cmd/tess/screen.go` |
-| Input | Text, JSON, CSV and archive input is refused over 64 MiB, and so is a 1PUX `export.data`; the app checks a picked or dropped file's size before reading it and stops reading one byte past the cap | `go/cmd/tess/input.go`; `go/internal/importers/binary.go`; `swift/App/Sources/Model/InputFile.swift`; `spec/otpauth.md` § Supported image formats |
+| Input | Text, JSON, CSV and archive input is refused over 64 MiB, and so is a 1PUX `export.data`; the app checks a picked or dropped file's size before reading it and stops reading one byte past the cap. Parse time and memory grow in proportion to the input size in both cores | `go/cmd/tess/input.go`; `go/internal/importers/binary.go`; `swift/App/Sources/Model/InputFile.swift`; `spec/otpauth.md` § Supported image formats |
 | Input | An image is refused over 40,000,000 pixels or 32 MiB, read from its header before any pixel buffer exists | `spec/otpauth.md` § Supported image formats; `swift/App/Sources/Model/InputFile.swift` `image(at:)` |
 | Input | One input yields at most 100000 accounts, and an input past that imports nothing; the app also stops a batch of files past 100000 accounts in all. A parse keeps the first 100 item errors and counts the rest | `spec/otpauth.md` § Supported image formats; `go/internal/account/limit.go`; `go/internal/detect/detect.go` `MaxItemErrors`; `swift/App/Sources/Model/ImportScanner.swift` |
 | Input | C0, C1, DEL, bidirectional controls and BOM are removed from names on input and escaped on display | `spec/otpauth.md` § Text fields |
@@ -111,6 +114,7 @@ written under:
 | App | Every flow that takes secrets out of the vault asks for Touch ID or the login password once per action, before a panel or sheet shows a secret: exports, the encrypted backup export, transfer QR codes, a setup key shown or copied, a setup link copied, and a two-way merge. A lock while the prompt is up cancels the action; a Mac with no login password passes | `swift/App/Sources/Model/AppModel+OwnerCheck.swift`; `swift/App/Sources/Keys/OwnerAuthenticator.swift` |
 | App | Turning Touch ID off and adding or changing the recovery passphrase ask for the owner. After a manual or idle lock, opening the vault with a key that asks for no Touch ID, and a reset, ask too, until the vault opens again | `swift/App/Sources/Model/AppModel+Settings.swift`; `AppModel+Unlock.swift` `passOwnerCheck`; `AppModel+Reset.swift`; `swift/App/Sources/Session/LockReason.swift` |
 | App | A reset of the built-in vault moves the vault, its `.bak` and its rollback copy to the macOS Trash and deletes this Mac's keys for it and the app key, and changes nothing when the vault file cannot go there. Automatic backups stay. For a vault the person opened from elsewhere, a reset only disconnects the file | `swift/App/Sources/Model/AppModel+Reset.swift` |
+| App | Reset and Restore Backup on the recovery screen opens the chosen backup with its password in memory before anything is reset, refuses one with no accounts, asks for the password again after a lock, then resets as above and adds the backup's accounts to the new vault | `swift/App/Sources/Views/RestoreBeforeResetView.swift`; `swift/App/Sources/Model/AppModel+Reset.swift` `resetAndRestore` |
 | App | Export files are created mode 0600 and never written through a symlink at the destination | `swift/App/Sources/Vault/DurableFile.swift` `writePrivate` |
 | App | Test doubles, launch switches other than `--selftest` and `TESSERA_` environment names compile only in Debug builds; the gate checks the sources, the Release settings and the Release binary | `scripts/gate.sh` `check_app_debug_only`, `check_app_release_settings`, `check_app_release_symbols`; `docs/BUILD.md` |
 | Release | Runs on a `vX.Y.Z` tag; actions pinned by commit; read-only default permissions; checkout credentials not kept | `.github/workflows/release.yml` |
@@ -278,9 +282,8 @@ They can:
 - Pass a vault file to `tess merge` or the app's merge; it is loaded and opened
   through the same checks as the user's vault (`go/cmd/tess/cmd_merge.go`,
   `swift/App/Sources/Model/AppModel+Merge.swift`).
-- Make an import run long. The limits bound memory and the number of
-  accounts and errors, and set no bound on parse time (`spec/otpauth.md`
-  § Supported image formats).
+- Make an import take time and memory in proportion to its size, up to the
+  64 MiB input cap (`spec/otpauth.md` § Supported image formats).
 
 ### A tampered download or release
 
@@ -342,6 +345,9 @@ With the app, they can:
   idle lock the next open asks for Touch ID or the login password, across a
   relaunch, until the vault opens (`swift/App/Sources/Model/AppModel+Unlock.swift`
   `openOnLaunch`, `passOwnerCheck`; `swift/App/Sources/Session/LockReason.swift`).
+  A locked vault coming to the front starts the same unlock as the Unlock
+  button, once per appearance, with the same prompts
+  (`swift/App/Sources/Session/AutoUnlock.swift`).
 - Read every code in an open vault and copy one without a prompt. The Shortcuts
   action that copies a code asks every time (`swift/App/Sources/Intents.swift`
   `CopyCodeGate`).
@@ -394,13 +400,12 @@ Known limits:
   wraps, so copies sharing a folder replace each other's day files, and after a
   passphrase or key change in one copy, the backups of the others in that
   folder are deleted as old-key backups.
-  The app's automatic backups keep its app key wrap, so the app key opens them
-  as well as the recovery passphrase. The app keeps no wrap record: it
-  keeps the 30 newest backup-named files in the folder, and after a DEK
-  rotation deletes every other one, whichever vault wrote it
-  (`swift/App/Sources/Vault/AutoBackupWriter.swift`,
-  `swift/App/Sources/Model/BackupRotation.swift`). It writes no backup until the
-  vault has a passphrase wrap besides the app key wrap.
+  The app removes its app key wrap from its automatic backups, so only a
+  passphrase wrap opens them, and it writes no backup until the vault has a
+  passphrase wrap besides the app key wrap
+  (`swift/App/Sources/Vault/AutoBackupWriter.swift`). Its wrap record lives in
+  the app's preferences, so deleting them leaves the existing backups outside
+  the cleanup, as a lost record does for `tess`.
 - **Trash.** A trashed account keeps its secret in the vault until the person
   empties the Trash, which nothing does automatically, and in every copy
   written before that. A merge from a copy that still holds a purged account

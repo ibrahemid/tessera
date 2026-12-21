@@ -25,7 +25,9 @@ Tessera keeps your 2FA codes in an encrypted vault on your Mac, reachable from a
 - Export: otpauth URIs, QR images, an encrypted vault copy, or another app's export format (Aegis, 2FAS, Bitwarden Authenticator, Proton Authenticator, andOTP, Apple Passwords CSV, Google Authenticator transfer QR codes)
 - Merge two vaults, one way or both ways, when the CLI and the app copies drift apart
 - Encrypted vault: random DEK, XChaCha20-Poly1305 payload, unlocked by an argon2id passphrase wrap, a Touch ID (Secure Enclave) wrap, or both
-- Search, folders, tags, pinning (app)
+- App: search, folders, tags, notes, pinning, your own order or newest added first, and a Trash with undo
+- App: a menu bar list with a global shortcut, Shortcuts actions to copy a code or lock, and locking on sleep, screen lock or idle time
+- App: daily encrypted backups to a folder you choose, and a restore from a backup when the vault no longer opens
 - No account, no server, no analytics, no network
 
 ## The app
@@ -35,7 +37,7 @@ Tessera keeps your 2FA codes in an encrypted vault on your Mac, reachable from a
   <img src="docs/appstore-assets/01-vault-dark.png" alt="Tessera app showing accounts with live codes and countdown rings" width="100%">
 </picture>
 
-A native SwiftUI app: live codes with countdown rings, one-click copy, on-screen QR scanning, Touch ID unlock. It opens a CLI-created vault in place (asks for its passphrase once, then unlocks via the Secure Enclave; the CLI keeps working on the same file). App-created vaults are Secure-Enclave-bound: set a recovery passphrase in Settings to add a passphrase wrap (it survives a fingerprint change and lets the CLI open the same vault), or move accounts across with the app's encrypted export.
+A native SwiftUI app: live codes with countdown rings, one-click copy, on-screen QR scanning, Touch ID unlock. It opens a CLI-created vault in place (asks for its passphrase once, then unlocks via the Secure Enclave; the CLI keeps working on the same file). An app-created vault opens with a Secure Enclave key, or on a Mac without one, a key the app keeps in the Keychain: set a recovery passphrase in Settings to add a passphrase wrap (it survives a fingerprint change and lets the CLI open the same vault), or move accounts across with the app's encrypted export. Automatic backups need that recovery passphrase, since only a passphrase opens a backup.
 
 ## Install the CLI
 

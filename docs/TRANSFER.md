@@ -79,7 +79,8 @@ imported and something failed. `--json` writes the same report as JSON.
 One input yields at most 100000 accounts. An input with more is refused whole
 with `input has more than 100000 accounts`. A file over 64 MiB is refused
 before it is parsed, and an image over 32 MiB or 40,000,000 pixels before it is
-decoded.
+decoded. Parse time and memory grow in proportion to the input's size. An
+import that would make the vault file larger than 64 MiB adds nothing.
 
 ## Out of Tessera
 
@@ -212,6 +213,8 @@ apart end up holding the same accounts. It locks both files, writes this vault
 first and the source second, so a failed write here leaves the source as it was.
 It refuses a source that is the same file as this vault. Without `--two-way`
 the source is opened read-only.
+
+A merge that would make either file larger than 64 MiB writes neither.
 
 The exact rules, and the test vectors that pin them, are in
 [`spec/vault-format.md`](../spec/vault-format.md#merging-vaults).

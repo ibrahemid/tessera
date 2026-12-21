@@ -36,13 +36,14 @@ Kept as a record. None of it repeats per release.
 5. In App Store Connect, create the new version, attach the build once
    processing finishes, fill "What's New", and submit for review.
 
-## Build & test status (verified on Xcode 27)
+## Build & test checks
 
-- **`cd swift && swift test`**: 57 tests green, including `testArgon2idVector`
-  (matches Go `x/crypto`) and `testFullVaultCrossDecrypt` (full Go to Swift
-  envelope decrypt with real argon2id).
-- **App build**: `xcodegen generate && xcodebuild ... build` succeeds; the app
-  launches without crashing.
+- **`cd swift && swift test`** (gate check `swift-test`): the core XCTest suite,
+  including `testArgon2idVector` (matches Go `x/crypto`) and
+  `testFullVaultCrossDecrypt` (full Go to Swift envelope decrypt with real
+  argon2id).
+- **App**: `scripts/gate.sh app` builds Debug and Release, runs the app's unit
+  tests and checks the Release settings and binary (`docs/BUILD.md`).
 
 argon2id is the one primitive CryptoKit lacks. Rather than a fragile external
 wrapper (Argon2Swift's SIMD `opt.c` fails to compile on Apple Silicon), Tessera
@@ -102,7 +103,7 @@ server.
 - **Completeness (2.1):** no placeholder UI; provide a demo passphrase/flow if a
   reviewer needs to see a populated vault.
 
-## Listing metadata (1.1.0)
+## Listing metadata (1.2.0)
 
 Paste-ready, and the place to edit the wording. App Store Connect is a copy of
 this, not the other way round.
@@ -113,19 +114,17 @@ Neither ever reached the live listing; the shipped 1.0.2 description carries
 neither string.
 
 - **Menu bar.** The v1.0.0 sheet described a menu bar item the app did not have.
-  The app now has one: an `NSStatusItem` that opens the account list in a
+  App 1.2.0 has one: an `NSStatusItem` that opens the account list in a
   popover (`StatusItemController.swift`), shown unless Settings > Show in menu
   bar is off (`tessera.menuBar`), and opened by the optional global shortcut
-  when hidden (`QuickAccessSettings.swift`).
+  when hidden (`Model/QuickAccessSettings.swift`).
 - **The CLI is not inside the app bundle.** `Tessera.app` contains one binary,
   the app. `tess` is a separate free download, so the copy says so instead of
   "the included tess command-line tool".
 
-A third claim is cut for the same reason: **`go install` is the only live `tess`
-install path.** `ibrahemid/homebrew-tap` does not exist on GitHub yet and
-`install.sh` sits on the unmerged `cli-install-path` branch, so the description
-names neither Homebrew nor curl. Promotional text is editable without a review,
-so the fuller list can go back the day both ship and the site is deployed.
+The description names no `tess` install command; it points to
+tessera.ibrahemid.com, which lists Homebrew, the install script, the Linux
+packages and `go install`.
 
 **App name (≤30):** `Tessera 2FA Authenticator`
 
@@ -156,7 +155,9 @@ Tessera is an open-source authenticator for macOS with a command line. Set a rec
 
 Generate the codes you already use: TOTP, HOTP, and Steam Guard. Add an account by scanning a QR code on screen, pasting a setup link or a setup key, or importing an export from Google Authenticator, Aegis, 2FAS, Raivo, Bitwarden, Proton Authenticator, Ente Auth, andOTP, FreeOTP+, Stratum, 1Password or Apple Passwords.
 
-Unlock with Touch ID. Search, pin the ones you use most, and group them into folders. Click a row to copy its code (an HOTP row advances the counter).
+Unlock with Touch ID. Search, pin the ones you use most, sort them into folders and tags, add notes, and drag them into your own order. Click a row to copy its code (an HOTP row advances the counter). The menu bar list and an optional keyboard shortcut show your codes while another app is in front.
+
+Deleted accounts go to the Trash, with Undo. Choose a backup folder and Tessera writes an encrypted copy of the vault there after every change. Export to other authenticator apps' formats or as transfer QR codes, or merge two Tessera vault files.
 
 • Secrets are encrypted on your Mac with argon2id and XChaCha20-Poly1305. Where there is a Secure Enclave, the key is wrapped inside it.
 • No account and no servers. The app ships without a network entitlement, so it cannot reach the network.
@@ -169,21 +170,36 @@ tess, the command-line tool, is a free separate download; see tessera.ibrahemid.
 Works with any service that supports standard two-factor authentication. Tessera is not affiliated with Google, Microsoft, Steam, or any other provider.
 ```
 
-**What's New (1.1.0):**
+**What's New (1.2.0):**
 
 ```
-Import from more apps: Bitwarden, Proton Authenticator, Ente Auth, andOTP, FreeOTP+, Stratum, 1Password and Apple Passwords exports, alongside Google Authenticator, Aegis, 2FAS and Raivo. Encrypted exports are refused with a note on how to export them unencrypted.
+A menu bar list shows your accounts with search. An optional keyboard shortcut opens it while another app is in front, and Settings can hide it.
+Shortcuts actions copy a code and lock Tessera. Copying a code asks for Touch ID or your login password every time.
+Accounts can carry a note and tags. Tags can be renamed and removed, and an account's code settings can be edited.
+Drag accounts into your own order, or sort them by date added. A new account is selected and scrolled into view, and the notice names it.
+Deleted accounts go to the Trash, with Undo. Restore them from the Trash or empty it.
+Automatic backups: choose a folder in Settings and Tessera writes an encrypted copy of the vault there after every change, one file per day, keeping the 30 newest. A backup opens with your recovery passphrase. After a passphrase or key change, Tessera deletes its backups that open with the old key. Backups that open with a key it didn't record are listed in Settings, for you to delete or keep.
+Export accounts as files for Aegis, 2FAS, Bitwarden Authenticator, Proton Authenticator, andOTP or Apple Passwords, or as transfer QR codes for Google Authenticator.
+Merge another Tessera vault file into this one, or both ways so the two files hold the same accounts.
+Imports bring along folders, tags, notes and pinned accounts from apps that export them. An import shows its progress and can be stopped.
+A setup link or a Google Authenticator export link opens in Tessera, ready to add.
+Tessera locks when the screen locks, when the computer sleeps, and after an idle time you choose. A locked vault starts to unlock when its window or the menu bar list comes to the front.
+Exports, transfer QR codes, setup keys, setup links and a two-way merge ask for Touch ID or your login password first.
+The vault is written under the same lock file as tess, and each edit applies to the latest version of the file.
+Reset moves the old vault file to the system Trash. The recovery screen can reset and restore a backup in one step, and opens the backup before anything is reset.
+Arrow keys select accounts, and the Account menu holds the account actions. Hide Codes shows a code only when you hover over or select its account. The next code shows for a selected account and during the last 5 seconds of each period.
+Vault files over 64 MiB are refused before they are written, and large imports take time in proportion to their size.
 ```
 
-The description's import sentence lists the same apps. `swift/project.yml`
-reads `MARKETING_VERSION 1.1.0` / `CURRENT_PROJECT_VERSION 9`.
+The description's import sentence lists the same apps as the 1.1.0 What's New.
+`swift/project.yml` reads `MARKETING_VERSION 1.2.0` / `CURRENT_PROJECT_VERSION 10`.
 
 **Review notes (paste):**
 
 ```
 Tessera is an offline TOTP authenticator; no login is required. To test: open the app, click the + button in the toolbar (or press Command-N), and paste this link:
 otpauth://totp/Demo:tester?secret=JBSWY3DPEHPK3PXP&issuer=Demo
-A 6-digit code appears with a 30-second countdown ring. Click the row to copy it. "Scan screen" and "Import from images or files" are the other ways to add accounts.
+A 6-digit code appears with a 30-second countdown ring. Click the row to copy it. "Scan Screen" and "Import from Images or Files…" are the other ways to add accounts.
 ```
 
 ## Screenshots
@@ -302,7 +318,7 @@ the same folders. Keep them that way when re-recording either side.
 
 **QR import from screen.** `ImageRenderer` draws `TextEditor` as an unsupported
 placeholder, so `AddAccountView` cannot be rendered headless, and the "Scan
-screen" flow needs a running app with screen-recording permission granted: put a
-QR on screen, open Add accounts, click Scan screen, and capture the window.
+Screen" flow needs a running app with screen-recording permission granted: put a
+QR on screen, open Add Account, click Scan Screen, and capture the window.
 `MarketingShot` renders eight frames and none of them is QR, so this needs a
 frame and a caption decided before the capture has anywhere to land.
