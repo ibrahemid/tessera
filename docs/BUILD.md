@@ -179,7 +179,8 @@ needs no network.
 `scripts/release-check.sh` needs Docker and a `vX.Y.Z` tag reachable from
 `HEAD`. It clones the checkout into `.status/gate/release/tree-a` and
 `.status/gate/release/second-tree-b`, copying modified and untracked files
-from the working tree, and runs goreleaser v2.20.2, pinned by digest, and an
+from the working tree, and runs goreleaser v2.20.2, pinned by digest, with the
+Go toolchain `go/go.mod` names (`GOTOOLCHAIN`, as CI's setup-go does), and an
 inspection image built from alpine 3.24.4, pinned by digest, with dpkg, rpm,
 tar, zstd and unzip from the alpine repositories. Then:
 
