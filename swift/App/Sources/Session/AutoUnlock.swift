@@ -23,6 +23,9 @@ struct AutoUnlockVault: Equatable, Sendable {
     var isPlainlyLocked: Bool
     /// An open is running or queued.
     var isUnlockRunning: Bool
+    /// A reset is confirmed and running, or its confirmation or the
+    /// restore-before-reset sheet is on screen.
+    var isResetPending = false
 }
 
 enum AutoUnlockEvent: Equatable, Sendable {
@@ -36,8 +39,9 @@ enum AutoUnlockEvent: Equatable, Sendable {
 
 /// Starts the Unlock button's unlock once each time a plainly locked vault
 /// comes in front of the owner. An appearance ends when the owner leaves.
-/// Leaving while an unlock runs is the system prompt taking focus, so it does
-/// not end the appearance, and dismissing the prompt never prompts again.
+/// Leaving while an unlock runs or a reset is pending is a system prompt taking
+/// focus, so it does not end the appearance, and dismissing the prompt never
+/// prompts again. Nothing starts while a reset is pending.
 struct AutoUnlock: Equatable, Sendable {
     private(set) var isAppearanceOpen = false
 
@@ -49,12 +53,12 @@ struct AutoUnlock: Equatable, Sendable {
     static func decide(_ state: AutoUnlock, on event: AutoUnlockEvent, presence: OwnerPresence,
                        vault: AutoUnlockVault) -> Decision {
         guard presence.isPresented else {
-            let staysOpen = state.isAppearanceOpen && vault.isUnlockRunning
+            let staysOpen = state.isAppearanceOpen && (vault.isUnlockRunning || vault.isResetPending)
             return Decision(state: AutoUnlock(isAppearanceOpen: staysOpen), startsUnlock: false)
         }
         let isNewAppearance = !state.isAppearanceOpen || event == .panelOpened
         let startsUnlock = event != .launchOpenStarted && isNewAppearance && vault.isPlainlyLocked
-            && !vault.isUnlockRunning
+            && !vault.isUnlockRunning && !vault.isResetPending
         return Decision(state: AutoUnlock(isAppearanceOpen: true), startsUnlock: startsUnlock)
     }
 }
@@ -93,9 +97,9 @@ final class AutoUnlockController {
 
 extension AppModel {
     func autoUnlockVault(arguments: [String] = CommandLine.arguments) -> AutoUnlockVault {
-        let isPlainlyLocked = isLocked && !needsPassphrase && !needsRecovery && !needsReset && !vaultUnreachable
-            && damagedVault == nil && newerFormatVault == nil && !isDemo && AppSession.isEnabled(arguments: arguments)
+        let isPlainlyLocked = isLocked && !isResetPending && !needsPassphrase && !needsRecovery && !needsReset
+            && !vaultUnreachable && damagedVault == nil && newerFormatVault == nil && !isDemo && AppSession.isEnabled(arguments: arguments)
         return AutoUnlockVault(isPlainlyLocked: isPlainlyLocked,
-                               isUnlockRunning: runningOpens > 0 || isOpening)
+                               isUnlockRunning: runningOpens > 0 || isOpening, isResetPending: isResetPending)
     }
 }

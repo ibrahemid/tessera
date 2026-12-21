@@ -65,6 +65,7 @@ private struct ResetTesseraDialog: ViewModifier {
     @Binding var isPresented: Bool
     let model: AppModel
     @State private var confirmation: ResetConfirmation?
+    @State private var promptID = UUID()
 
     func body(content: Content) -> some View {
         let c = confirmation ?? model.resetConfirmation()
@@ -81,6 +82,8 @@ private struct ResetTesseraDialog: ViewModifier {
                 let prepared = await model.prepareResetConfirmation()
                 if isPresented { confirmation = prepared }
             }
+            .onChange(of: isPresented, initial: true) { _, shown in model.markResetPrompt(promptID, isShown: shown) }
+            .onDisappear { model.markResetPrompt(promptID, isShown: false) }
     }
 
     private var shown: Binding<Bool> {

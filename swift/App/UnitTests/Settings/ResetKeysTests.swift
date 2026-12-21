@@ -433,6 +433,60 @@ final class ResetKeysTests: XCTestCase {
         XCTAssertEqual(rig.registry.ids(for: rig.vaultPath), [key.id])
     }
 
+    private func shownResetProblem(_ model: AppModel) -> String? {
+        if model.isLocked { return model.errorMessage }
+        guard case .failure(let text)? = model.notice else { return nil }
+        return text
+    }
+
+    func testALockThatCancelsTheOwnerCheckSaysTheResetStopped() async throws {
+        let rig = try makeModelRig()
+        let model = try await rig.openedModel()
+        let bytes = try rig.fileBytes()
+        rig.authenticator.fail(with: .systemCancel)
+        rig.hold.hold(.ownerCheck)
+        model.lock()
+
+        let reset = Task { await model.resetVault() }
+        await waitUntil { rig.hold.waiting(.ownerCheck) == 1 }
+        model.lock(reason: .screenLocked)
+        rig.hold.release(.ownerCheck)
+        await reset.value
+
+        XCTAssertEqual(model.errorMessage, UserMessage.resetInterrupted(by: .locked))
+        XCTAssertTrue(rig.trash.moved.isEmpty)
+        XCTAssertEqual(try rig.fileBytes(), bytes)
+    }
+
+    func testASwitchDuringTheOwnerCheckSaysTheResetStoppedAfterTheSwitchedVaultOpens() async throws {
+        let rig = try makeModelRig()
+        let builtIn = try await rig.openedModel()
+        builtIn.lock()
+        let external = rig.directory.appendingPathComponent("shared.json")
+        let envelope = try Envelope.create(accounts: KeyFixture.accounts, passphrase: "cli-passphrase-1",
+                                           argon2: rig.argon2)
+        try rig.writeBytes(try envelope.encoded(), to: external)
+        let model = rig.makeModel()
+        XCTAssertTrue(model.store.setExternal(external))
+        model.lock()
+        rig.hold.hold(.ownerCheck)
+        rig.hold.hold(.read)
+
+        let reset = Task { await model.resetVault() }
+        await waitUntil { rig.hold.waiting(.ownerCheck) == 1 }
+        model.useBuiltInVault()
+        await waitUntil { rig.hold.waiting(.read) == 1 }
+        rig.hold.release(.ownerCheck)
+        await reset.value
+        rig.hold.release(.read)
+        await waitUntil { model.runningOpens == 0 }
+        await model.settlePendingCommits()
+
+        XCTAssertFalse(model.isLocked)
+        XCTAssertEqual(shownResetProblem(model), UserMessage.resetInterrupted(by: .switchedVault))
+        XCTAssertTrue(rig.trash.moved.isEmpty)
+    }
+
     func testResetAfterAManualLockAsksOnceAndTheFreshVaultKeepsTheCheck() async throws {
         let rig = try makeModelRig()
         let model = try await rig.openedModel()

@@ -69,7 +69,11 @@ extension AppModel {
         newerFormatVault = nil
         errorMessage = nil
         isOpening = true
-        Task { await open() }
+        runningOpens += 1
+        Task {
+            await open()
+            runningOpens -= 1
+        }
     }
 
     /// Opens the vault with this Mac's key. After a manual or idle lock, a key
@@ -77,7 +81,10 @@ extension AppModel {
     /// unless `isOwnerConfirmed`.
     func open(reason: String = AppModel.unlockReason, isOwnerConfirmed: Bool = false) async {
         runningOpens += 1
-        defer { runningOpens -= 1 }
+        defer {
+            runningOpens -= 1
+            showHeldResetProblem()
+        }
         guard isLocked, !needsReset, !needsPassphrase, !needsRecovery, !vaultUnreachable else {
             isOpening = false
             return

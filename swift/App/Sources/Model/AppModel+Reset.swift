@@ -82,10 +82,35 @@ extension AppModel {
     /// bookmark); the app never deletes a file the CLI owns.
     func resetTessera() {
         pendingSwitchMessage = nil
-        Task { await resetVault() }
+        runningResets += 1
+        Task {
+            await resetVault()
+            runningResets -= 1
+        }
     }
 
     var canReset: Bool { newerFormatVault == nil }
+
+    /// A reset is confirmed and not yet finished or refused, or its
+    /// confirmation or the restore-before-reset sheet is on screen.
+    var isResetPending: Bool { runningResets > 0 || !shownResetPrompts.isEmpty }
+
+    /// Records whether the reset confirmation or restore-before-reset sheet
+    /// `id` is on screen.
+    func markResetPrompt(_ id: UUID, isShown: Bool) {
+        if isShown {
+            shownResetPrompts.insert(id)
+        } else {
+            shownResetPrompts.remove(id)
+        }
+    }
+
+    /// Shows what a reset stopped during an open held back.
+    func showHeldResetProblem() {
+        guard let text = heldResetProblem else { return }
+        heldResetProblem = nil
+        showResetProblem(text)
+    }
 
     /// After a manual or idle lock, the Mac's owner confirms first; a cancel
     /// changes nothing. The owner check stays as it is: only an open clears it.
@@ -93,11 +118,21 @@ extension AppModel {
     /// vault switch before the reset acts stops it with nothing changed.
     func resetVault() async {
         if case .interrupted(let why) = await runReset(for: resetTarget) {
-            showResetProblem(UserMessage.resetInterrupted(by: why))
+            showResetInterrupted(why)
         }
     }
 
+    /// An open clears the unlock screen's message, so during one the message
+    /// waits for it to finish.
+    private func showResetInterrupted(_ why: ResetInterruption) {
+        let text = UserMessage.resetInterrupted(by: why)
+        guard runningOpens > 0 else { return showResetProblem(text) }
+        heldResetProblem = text
+    }
+
     private func runReset(for target: ResetTarget) async -> ResetRun {
+        runningResets += 1
+        defer { runningResets -= 1 }
         if let why = resetInterruption(since: target) { return .interrupted(why) }
         guard canReset else { return .stopped }
         let isOwnerConfirmed = isOwnerAuthRequired
@@ -105,6 +140,7 @@ extension AppModel {
             do {
                 try await dependencies.authenticator.authenticate(reason: UserMessage.resetReason)
             } catch {
+                if let why = resetInterruption(since: target) { return .interrupted(why) }
                 if let text = UserMessage.textUnlessCancelled(for: error, context: .settings) {
                     showResetProblem(text)
                 }

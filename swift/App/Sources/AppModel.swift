@@ -19,6 +19,12 @@ final class AppModel: ObservableObject {
     @Published var isOpening = true
     /// Opens running or queued.
     var runningOpens = 0
+    /// Resets confirmed and not yet finished or refused.
+    var runningResets = 0
+    /// Reset confirmations and restore-before-reset sheets on screen.
+    var shownResetPrompts: Set<UUID> = []
+    /// What a reset stopped during an open says once that open is done.
+    var heldResetProblem: String?
     @Published var needsReset = false        // vault on disk but no way to decrypt it here
     @Published var needsPassphrase = false   // vault openable with its passphrase (e.g. CLI-created)
     @Published var needsRecovery = false     // Secure Enclave key is gone and there is no passphrase wrap

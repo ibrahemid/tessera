@@ -182,6 +182,8 @@ final class AutoUnlockFlowTests: XCTestCase {
                 model.damagedVault = DamagedVaultInfo(vault: rig.vaultURL, backup: nil, rollback: nil)
             }),
             ("newer format", { model, rig in model.newerFormatVault = rig.vaultURL }),
+            ("reset prompt", { model, _ in model.markResetPrompt(UUID(), isShown: true) }),
+            ("reset running", { model, _ in model.runningResets = 1 }),
         ]
         for (name, apply) in states {
             let rig = try makeModelRig()
@@ -219,6 +221,102 @@ final class AutoUnlockFlowTests: XCTestCase {
 
         XCTAssertEqual(model.runningOpens, 0)
         XCTAssertTrue(model.isLocked)
+    }
+
+    // MARK: Reset
+
+    private func backupFile(_ issuers: [String]) throws -> URL {
+        let url = try makeScratchDirectory().appendingPathComponent("tessera-backup.json")
+        let accounts = issuers.map { VaultChange.stamped(VaultFixture.account("", issuer: $0, account: "me")) }
+        try BackupExport.write(accounts, password: "backup-password", argon2: TestArgon2(), to: url)
+        return url
+    }
+
+    private func returnsWithoutUnlock(_ model: AppModel, _ stage: Stage, _ controller: AutoUnlockController,
+                                      line: UInt = #line) {
+        leaveAndReturn(stage, controller)
+        controller.panelOpened()
+        XCTAssertEqual(model.runningOpens, 0, line: line)
+        XCTAssertFalse(model.autoUnlockVault(arguments: ["Tessera"]).isPlainlyLocked, line: line)
+    }
+
+    func testReturningDuringTheResetsOwnerCheckDoesNotUnlockAndTheResetCompletes() async throws {
+        let rig = try makeModelRig()
+        let (model, stage, controller) = try await lockedInFront(rig, .manual)
+        rig.hold.hold(.ownerCheck)
+
+        model.resetTessera()
+        await waitUntil { rig.hold.waiting(.ownerCheck) == 1 }
+        returnsWithoutUnlock(model, stage, controller)
+        rig.hold.release(.ownerCheck)
+        await waitUntil { !model.isResetPending && model.runningOpens == 0 }
+        controller.presenceChanged()
+
+        XCTAssertEqual(rig.authenticator.reasons, [UserMessage.resetReason])
+        XCTAssertFalse(rig.trash.moved.isEmpty)
+        XCTAssertFalse(model.isLocked)
+        XCTAssertNil(model.errorMessage)
+    }
+
+    func testReturningWhileTheResetConfirmationIsOpenDoesNotUnlockAndTheResetStaysPending() async throws {
+        let rig = try makeModelRig()
+        let (model, stage, controller) = try await lockedInFront(rig, .manual)
+        let confirmation = UUID()
+
+        model.markResetPrompt(confirmation, isShown: true)
+        returnsWithoutUnlock(model, stage, controller)
+        XCTAssertTrue(rig.authenticator.reasons.isEmpty)
+        XCTAssertTrue(model.isLocked)
+
+        model.resetTessera()
+        model.markResetPrompt(confirmation, isShown: false)
+        await waitUntil { !model.isResetPending && model.runningOpens == 0 }
+
+        XCTAssertEqual(rig.authenticator.reasons, [UserMessage.resetReason])
+        XCTAssertFalse(rig.trash.moved.isEmpty)
+        XCTAssertFalse(model.isLocked)
+    }
+
+    func testCancellingTheResetConfirmationAfterAReturnDoesNotUnlock() async throws {
+        let rig = try makeModelRig()
+        let (model, stage, controller) = try await lockedInFront(rig, .manual)
+        let confirmation = UUID()
+
+        model.markResetPrompt(confirmation, isShown: true)
+        returnsWithoutUnlock(model, stage, controller)
+        model.markResetPrompt(confirmation, isShown: false)
+        controller.presenceChanged()
+
+        XCTAssertEqual(model.runningOpens, 0)
+        XCTAssertTrue(model.isLocked)
+        XCTAssertTrue(rig.authenticator.reasons.isEmpty)
+        XCTAssertTrue(rig.trash.moved.isEmpty)
+    }
+
+    func testReturningWhileTheRestoreSheetIsOpenDoesNotUnlockAndTheRestoreCompletes() async throws {
+        let rig = try makeModelRig()
+        let (model, stage, controller) = try await lockedInFront(rig, .manual)
+        let sheet = UUID()
+        model.markResetPrompt(sheet, isShown: true)
+        let url = try backupFile(["GitHub"])
+        guard case .opened(let backup) = await model.openBackup(at: url, password: "backup-password") else {
+            return XCTFail("backup didn't open")
+        }
+
+        returnsWithoutUnlock(model, stage, controller)
+        rig.hold.hold(.ownerCheck)
+        let reset = Task { await model.resetAndRestore(backup) }
+        await waitUntil { rig.hold.waiting(.ownerCheck) == 1 }
+        returnsWithoutUnlock(model, stage, controller)
+        rig.hold.release(.ownerCheck)
+        let outcome = await reset.value
+        await model.settlePendingCommits()
+        model.markResetPrompt(sheet, isShown: false)
+
+        XCTAssertEqual(outcome, .restored(1))
+        XCTAssertEqual(rig.authenticator.reasons, [UserMessage.resetReason])
+        XCTAssertFalse(rig.trash.moved.isEmpty)
+        XCTAssertEqual(model.vaultAccounts.map(\.issuer), ["GitHub"])
     }
 
     // MARK: Launch

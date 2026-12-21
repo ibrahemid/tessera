@@ -6,6 +6,7 @@ final class AutoUnlockTests: XCTestCase {
     private let locked = AutoUnlockVault(isPlainlyLocked: true, isUnlockRunning: false)
     private let running = AutoUnlockVault(isPlainlyLocked: true, isUnlockRunning: true)
     private let open = AutoUnlockVault(isPlainlyLocked: false, isUnlockRunning: false)
+    private let resetting = AutoUnlockVault(isPlainlyLocked: false, isUnlockRunning: false, isResetPending: true)
 
     private var away: OwnerPresence {
         var presence = front
@@ -122,5 +123,40 @@ final class AutoUnlockTests: XCTestCase {
         XCTAssertFalse(step(&state, front, open))
         state = AutoUnlock()
         XCTAssertFalse(step(&state, front, open, .panelOpened))
+    }
+
+    func testNoPromptWhileAResetIsPending() {
+        let lockedAndResetting = AutoUnlockVault(isPlainlyLocked: true, isUnlockRunning: false, isResetPending: true)
+        for vault in [resetting, lockedAndResetting] {
+            for event in [AutoUnlockEvent.presenceChanged, .panelOpened] {
+                var state = AutoUnlock()
+                XCTAssertFalse(step(&state, front, vault, event))
+                XCTAssertTrue(state.isAppearanceOpen)
+            }
+        }
+    }
+
+    func testReturningDuringTheResetsOwnerCheckDoesNotPromptAndItsEndDoesNotEither() {
+        var state = AutoUnlock()
+        XCTAssertFalse(step(&state, front, open))
+        XCTAssertFalse(step(&state, front, locked))
+        XCTAssertFalse(step(&state, front, resetting))
+        XCTAssertFalse(step(&state, away, resetting))
+        XCTAssertTrue(state.isAppearanceOpen)
+        XCTAssertFalse(step(&state, front, resetting))
+        XCTAssertFalse(step(&state, front, locked))
+        XCTAssertFalse(step(&state, away, locked))
+        XCTAssertTrue(step(&state, front, locked))
+    }
+
+    func testReturningWhileTheResetConfirmationIsOpenDoesNotPrompt() {
+        var state = AutoUnlock()
+        XCTAssertTrue(step(&state, front, locked))
+        XCTAssertFalse(step(&state, away, locked))
+        XCTAssertFalse(step(&state, front, resetting))
+        XCTAssertFalse(step(&state, away, resetting))
+        XCTAssertFalse(step(&state, front, resetting))
+        XCTAssertFalse(step(&state, front, resetting, .panelOpened))
+        XCTAssertFalse(step(&state, front, locked))
     }
 }

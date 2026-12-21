@@ -12,6 +12,7 @@ struct RestoreBeforeResetView: View {
     @State private var error: String?
     private var after: String?
     @FocusState private var passwordFocused: Bool
+    @State private var promptID = UUID()
 
     init() {}
 
@@ -45,7 +46,11 @@ struct RestoreBeforeResetView: View {
         }
         .disabled(busy)
         .background(CaptureShield())
-        .onAppear { passwordFocused = file != nil && opened == nil }
+        .onAppear {
+            model.markResetPrompt(promptID, isShown: true)
+            passwordFocused = file != nil && opened == nil
+        }
+        .onDisappear { model.markResetPrompt(promptID, isShown: false) }
     }
 
     private var busyText: String? {

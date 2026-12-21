@@ -188,7 +188,11 @@ extension AppModel {
         newerFormatVault = nil
         vaultExists = store.exists
         isOpening = true
-        Task { await open(reason: "Unlock your Tessera vault") }
+        runningOpens += 1
+        Task {
+            await open(reason: "Unlock your Tessera vault")
+            runningOpens -= 1
+        }
     }
 
     /// Reload accounts if an external vault (shared with the CLI) changed on disk
