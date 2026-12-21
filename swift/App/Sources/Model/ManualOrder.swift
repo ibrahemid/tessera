@@ -5,8 +5,8 @@ import TesseraCore
 enum ManualOrder {
     /// The order every list shows: the core display order, then pinned
     /// accounts grouped first with their relative order kept, as `tess` sorts.
-    static func displayOrder(_ live: [Account]) -> [Account] {
-        let sorted = Account.sortedForDisplay(live)
+    static func displayOrder(_ live: [Account], sort: ListSort = .standard) -> [Account] {
+        let sorted = sort.ordered(Account.sortedForDisplay(live))
         return sorted.filter(\.pinned) + sorted.filter { !$0.pinned }
     }
 

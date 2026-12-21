@@ -166,6 +166,61 @@ final class ImportCommitModelTests: XCTestCase {
         XCTAssertEqual(try s.rig.fileBytes(), bytes)
     }
 
+    func testAnImportWhoseCommitFailsRevealsAndNamesNothing() async throws {
+        let s = try await makeSetup()
+        s.model.revealRequest = nil
+        s.script.fail(with: CocoaError(.fileWriteOutOfSpace, userInfo: [NSFilePathErrorKey: s.rig.vaultURL.path]))
+
+        let added = await s.model.importReporting(link("Dropbox"))
+        await s.model.settlePendingCommits()
+
+        XCTAssertFalse(added)
+        XCTAssertNil(s.model.revealRequest)
+        XCTAssertNil(s.model.importReport)
+        XCTAssertNil(s.model.notice)
+    }
+
+    func testAManualAddWhoseCommitFailsRevealsAndNamesNothing() async throws {
+        let s = try await makeSetup()
+        s.model.revealRequest = nil
+        let failure = CocoaError(.fileWriteOutOfSpace, userInfo: [NSFilePathErrorKey: s.rig.vaultURL.path])
+        s.script.fail(with: failure)
+        s.rig.hold.hold(.commit)
+
+        XCTAssertTrue(s.model.addManual(type: .totp, issuer: "Dropbox", account: "me",
+                                        secretBase32: "JBSWY3DPEHPK3PXP", algorithm: "SHA1", digits: 6,
+                                        period: 30, counter: 0))
+        await waitUntil { s.rig.hold.waiting(.commit) == 1 }
+        XCTAssertNil(s.model.revealRequest)
+        XCTAssertNil(s.model.notice)
+        s.rig.hold.release(.commit)
+        await s.model.settlePendingCommits()
+        for _ in 0..<5 { await Task.yield() }
+
+        XCTAssertNil(s.model.revealRequest)
+        XCTAssertEqual(s.model.notice, .failure(UserMessage.text(for: failure, context: .save)))
+        XCTAssertEqual(s.model.vaultAccounts.map(\.id), ["seed"])
+    }
+
+    func testAManualAddNamesAndRevealsItsAccountOnlyAfterItsCommit() async throws {
+        let s = try await makeSetup()
+        s.model.revealRequest = nil
+        s.rig.hold.hold(.commit)
+
+        XCTAssertTrue(s.model.addManual(type: .totp, issuer: "Dropbox", account: "me",
+                                        secretBase32: "JBSWY3DPEHPK3PXP", algorithm: "SHA1", digits: 6,
+                                        period: 30, counter: 0))
+        await waitUntil { s.rig.hold.waiting(.commit) == 1 }
+        XCTAssertNil(s.model.revealRequest)
+        XCTAssertNil(s.model.notice)
+        s.rig.hold.release(.commit)
+        await waitUntil { s.model.revealRequest != nil }
+
+        let dropbox = try XCTUnwrap(s.model.vaultAccounts.first { $0.issuer == "Dropbox" })
+        XCTAssertEqual(s.model.revealRequest?.ids, [dropbox.id])
+        XCTAssertEqual(s.model.notice, .info("Added Dropbox (me)"))
+    }
+
     func testAnImportPublishesNothingWhenTheVaultLocksDuringItsCommit() async throws {
         for failure in [nil, CocoaError(.fileWriteOutOfSpace)] {
             let s = try await makeSetup()

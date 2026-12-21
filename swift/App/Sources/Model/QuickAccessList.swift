@@ -8,8 +8,8 @@ struct QuickAccessList: Equatable {
     }
     private(set) var cursor: String?
 
-    func visible(_ accounts: [Account]) -> [Account] {
-        VaultList.visible(accounts, scope: .all, query: query)
+    func visible(_ accounts: [Account], sort: ListSort = .standard) -> [Account] {
+        VaultList.visible(accounts, scope: .all, query: query, sort: sort)
     }
 
     func target(in order: [String]) -> String? {

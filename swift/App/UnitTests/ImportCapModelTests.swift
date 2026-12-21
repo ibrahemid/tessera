@@ -67,7 +67,7 @@ final class ImportCapModelTests: XCTestCase {
         let report = try XCTUnwrap(model.importReport)
         XCTAssertEqual(report.failures.count, InputDetect.maxItemErrors)
         XCTAssertEqual(report.failures.last?.source, "Line 101")
-        XCTAssertEqual(report.line, "Added 1 account. 150 items couldn’t be imported.")
+        XCTAssertEqual(report.line, "Added Dropbox (me). 150 items couldn’t be imported.")
         XCTAssertEqual(report.listNote, "Showing the first 100.")
     }
 }

@@ -89,6 +89,8 @@ struct VaultView: View {
     /// one (sidebar folded into a filter row). Persisted across launches.
     @AppStorage(AppModel.compactPrefKey) private var compact = false
     @AppStorage(AppModel.hideCodesPrefKey) private var hideCodes = false
+    @AppStorage(AppModel.listSortPrefKey) private var listSort: ListSort = .standard
+    @State private var revealToken: UUID?
     @State private var columnVisibility: NavigationSplitViewVisibility = .all
     @FocusState private var searchFocused: Bool
     @FocusState private var listFocused: Bool
@@ -118,10 +120,12 @@ struct VaultView: View {
     private var folders: [String] { model.folders }
     private var currentScope: VaultScope { scope ?? .all }
     private var hidesCodes: Bool { hideCodesOverride ?? hideCodes }
-    private var sections: [VaultSection] { VaultList.sections(model.vaultAccounts, scope: currentScope, query: query) }
+    private var sections: [VaultSection] {
+        VaultList.sections(model.vaultAccounts, scope: currentScope, query: query, sort: listSort)
+    }
     private var visible: [Account] { sections.flatMap(\.accounts) }
     private var visibleIDs: [String] { visible.map(\.id) }
-    private var reorderable: Bool { VaultList.isReorderable(scope: currentScope, query: query) }
+    private var reorderable: Bool { VaultList.isReorderable(scope: currentScope, query: query, sort: listSort) }
     private var showsFilterBar: Bool { compact }
     private var inTrash: Bool { currentScope == .trash }
     private var scopeHasAccounts: Bool { inTrash ? !model.trashedAccounts.isEmpty : !model.accounts.isEmpty }
@@ -216,6 +220,7 @@ struct VaultView: View {
             .onChange(of: isPresenting) { presentPendingLink() }
             .onChange(of: visibleIDs) { (_: [String], ids: [String]) in selection.prune(to: ids) }
             .onChange(of: query) { (_: String, q: String) in selectFirstMatch(for: q) }
+            .onChange(of: model.revealRequest, initial: true) { showRevealed() }
     }
 
     private var keyHandling: some View {
@@ -343,6 +348,20 @@ struct VaultView: View {
 
     private func leaveScopeIfGone(tags t: [String]) {
         if case .tag(let name) = currentScope, !t.contains(name) { scope = .all }
+    }
+
+    /// Shows the accounts an add reported: leaves a scope or search that hides
+    /// them, selects them and scrolls to the first.
+    private func showRevealed() {
+        guard let request = model.revealRequest else { return }
+        model.revealRequest = nil
+        let place = VaultList.revealing(request.ids, in: model.vaultAccounts, scope: currentScope, query: query,
+                                        sort: listSort)
+        if place.scope != currentScope { scope = place.scope }
+        if place.query != query { query = place.query }
+        let order = VaultList.visible(model.vaultAccounts, scope: place.scope, query: place.query, sort: listSort)
+        selection.select(request.ids, in: order.map(\.id))
+        revealToken = UUID()
     }
 
     private func selectFirstMatch(for q: String) {
@@ -531,6 +550,14 @@ struct VaultView: View {
     /// item), focused on launch. Arrows move the selection, Return acts on it.
     private var searchHeader: some View {
         HStack(spacing: 8) {
+            searchField
+            if !inTrash { sortMenu }
+        }
+        .padding(.horizontal, 14).padding(.top, 12).padding(.bottom, 4)
+    }
+
+    private var searchField: some View {
+        HStack(spacing: 8) {
             Image(systemName: "magnifyingglass")
                 .font(Typo.label(13)).foregroundStyle(Palette.textFaint)
                 .accessibilityHidden(true)
@@ -556,7 +583,31 @@ struct VaultView: View {
         .background(Palette.surfaceHi, in: RoundedRectangle(cornerRadius: 9))
         .overlay(RoundedRectangle(cornerRadius: 9)
             .stroke(searchFocused ? Palette.accent : Palette.border, lineWidth: searchFocused ? 1.5 : 1))
-        .padding(.horizontal, 14).padding(.top, 12).padding(.bottom, 4)
+    }
+
+    private var sortMenu: some View {
+        Menu {
+            Picker("Sort By", selection: $listSort) {
+                ForEach(ListSort.allCases, id: \.self) { sort in
+                    Text(sort.title(hasManualOrder: model.hasManualOrder)).tag(sort)
+                }
+            }
+            .pickerStyle(.inline)
+        } label: {
+            HStack(spacing: 6) {
+                Text(listSort.title(hasManualOrder: model.hasManualOrder)).font(Typo.label(12.5, .medium))
+                Image(systemName: "chevron.down").font(Typo.label(11, .semibold))
+            }
+            .foregroundStyle(listSort == .dateAdded ? Palette.accentInk : Palette.textSecondary)
+            .padding(.horizontal, 11).padding(.vertical, 7)
+            .background(Palette.surfaceHi, in: RoundedRectangle(cornerRadius: 9))
+            .overlay(RoundedRectangle(cornerRadius: 9).stroke(Palette.border, lineWidth: 1))
+        }
+        .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+        .help("Sort By")
+        .accessibilityLabel("Sort By")
+        .accessibilityValue(listSort.title(hasManualOrder: model.hasManualOrder))
+        .accessibilityIdentifier("VaultSort")
     }
 
     private var trashHeader: some View {
@@ -625,6 +676,14 @@ struct VaultView: View {
                 .onChange(of: selection.cursor) { _, cursor in
                     guard let cursor else { return }
                     withAnimation(reduceMotion ? nil : .easeOut(duration: 0.15)) { proxy.scrollTo(cursor) }
+                }
+                .task(id: revealToken) {
+                    guard revealToken != nil else { return }
+                    await Task.yield()
+                    if let cursor = selection.cursor {
+                        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.15)) { proxy.scrollTo(cursor) }
+                    }
+                    revealToken = nil
                 }
             }
         }

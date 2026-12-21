@@ -9,6 +9,7 @@ struct QuickAccessView: View {
     @State private var list: QuickAccessList
     @State private var copied: CopiedRow?
     @AppStorage(AppModel.hideCodesPrefKey) private var hideCodes = false
+    @AppStorage(AppModel.listSortPrefKey) private var listSort: ListSort = .standard
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @FocusState private var searchFocused: Bool
     @ScaledMetric(relativeTo: .body) private var emptyIconSize: CGFloat = 22
@@ -51,7 +52,7 @@ struct QuickAccessView: View {
     #endif
 
     private var hidesCodes: Bool { hideCodesOverride ?? hideCodes }
-    private var visible: [Account] { list.visible(model.accounts) }
+    private var visible: [Account] { list.visible(model.accounts, sort: listSort) }
 
     var body: some View {
         Group {

@@ -48,6 +48,7 @@ extension AppModel {
         errorMessage = nil
         clearNotice()
         importReport = nil
+        revealRequest = nil
         codeCache.removeAll()
     }
 

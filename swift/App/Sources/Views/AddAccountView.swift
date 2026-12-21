@@ -179,12 +179,13 @@ struct AddAccountView: View {
         if manual.add(to: model) { dismiss() }
     }
 
-    /// Dismiss on a clean success; stay so the per-item report stays visible when
-    /// anything failed.
+    /// Dismiss on a clean result, accounts added or already in the vault; stay
+    /// so the per-item report stays visible when anything failed.
     private func finish(_ added: Bool, reporting text: String? = nil) {
         importStopped = false
         reportInput = text ?? input
-        if added, model.importReport?.hasDetail == false { dismiss() }
+        guard let report = model.importReport, !report.needsReview, added || report.duplicates > 0 else { return }
+        dismiss()
     }
 
     /// A Tessera backup among the files opens the restore sheet; otherwise the

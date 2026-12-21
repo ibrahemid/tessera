@@ -83,7 +83,7 @@ final class DuplicateKeysModelTests: XCTestCase {
     func testALiveDuplicateBlocksAManualAdd() async throws {
         let model = try await modelWithTrash(dropboxLive: true)
         XCTAssertFalse(addDropbox(to: model))
-        XCTAssertEqual(model.errorMessage, UserMessage.text(for: AccountEntryError.duplicate, context: .add))
+        XCTAssertEqual(model.errorMessage, "Dropbox (me) is already in your vault")
     }
 
     private func addDropbox(to model: AppModel) -> Bool {

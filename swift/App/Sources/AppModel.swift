@@ -56,6 +56,8 @@ final class AppModel: ObservableObject {
     /// An import is running, from its parse until its commit settles.
     @Published var isImporting = false
     @Published var pendingLink: LinkPrefill?
+    /// Accounts an add just put in the vault, or found already there, for the main window to show.
+    @Published var revealRequest: AccountReveal?
     @Published var requireBiometrics: Bool
     /// Whether the vault carries an argon2id passphrase wrap other than the app
     /// key's: the recovery path when Touch ID can't open it, and what lets the

@@ -3,8 +3,18 @@ import AppKit
 import SwiftUI
 import TesseraCore
 
+struct AccountReveal: Equatable {
+    let ids: [String]
+    let token = UUID()
+}
+
 extension AppModel {
     static let hideCodesPrefKey = "tessera.hideCodes"
+
+    func reveal(_ ids: [String]) {
+        guard !ids.isEmpty else { return }
+        revealRequest = AccountReveal(ids: ids)
+    }
 
     /// The account's raw secret as a base32 setup key (what you type into another
     /// app's manual-entry screen), or nil for a type this version does not support.
@@ -25,6 +35,7 @@ extension AppModel {
     @discardableResult
     func addManual(type: OTPType, issuer: String, account: String, secretBase32: String,
                    algorithm: String, digits: Int, period: Int, counter: Int64) -> Bool {
+        var entered: Merge.ContentKey?
         do {
             try checkAccountChange()
             // Strict decode (spec base32 rules); accepts case, spaces, dashes.
@@ -39,14 +50,27 @@ extension AppModel {
             a = stamped(a)
             try a.validate()
             let key = DuplicateKeys.key(a), added = a
-            try stage { accounts in
+            entered = key
+            let commit = try stage { accounts in
                 if DuplicateKeys.live(in: accounts).contains(key) { throw AccountEntryError.duplicate }
                 accounts.append(added)
             }
             errorMessage = nil
-            present(.info("Added \(a.displayName)"))   // same feedback as link / scan import
+            let generation = lockGeneration, message = UserMessage.added(a)
+            Task { [weak self] in
+                guard case .committed = await commit.value, let self,
+                      generation == self.lockGeneration, !self.isLocked else { return }
+                self.present(.info(message))
+                self.reveal([added.id])
+            }
             return true
         } catch {
+            if case AccountEntryError.duplicate = error, let entered,
+               let existing = accounts.first(where: { DuplicateKeys.key($0) == entered }) {
+                errorMessage = UserMessage.alreadyInVault(existing)
+                reveal([existing.id])
+                return false
+            }
             errorMessage = UserMessage.textUnlessCancelled(for: error, context: .add)
             return false
         }
@@ -99,6 +123,7 @@ extension AppModel {
     }
 
     private func reorder(_ change: @escaping @Sendable (inout [Account]) -> Void) {
+        guard listSort.allowsReorder else { return }
         var next = vaultAccounts
         change(&next)
         guard next != vaultAccounts, admitsAccountChange() else { return }

@@ -61,6 +61,13 @@ struct ImportSummary: Sendable {
     var added: Int
     var duplicates: Int
     var problems: ImportProblems
+    var addedIDs: [String] = []
+    /// Accounts already in the vault that the input repeated.
+    var duplicateIDs: [String] = []
+    /// The one account added, named for the user; nil for several or none.
+    var addedName: String?
+    /// The one account the input repeated, named for the user.
+    var duplicateName: String?
 
     init(added: Int, duplicates: Int, problems: ImportProblems) {
         self.added = added
@@ -187,7 +194,7 @@ extension AppModel {
             errorMessage = UserMessage.unknownTypeBlocksChanges
             return 0
         }
-        let (candidates, duplicates, mergeFailures) = sortImported(accounts)
+        let (candidates, duplicates, existing, mergeFailures) = sortImported(accounts)
         if !candidates.isEmpty {
             let generation = lockGeneration
             let outcome: CommitOutcome
@@ -205,23 +212,40 @@ extension AppModel {
         }
         var problems = inputProblems
         for f in mergeFailures { problems.add(f) }
-        let summary = ImportSummary(added: candidates.count, duplicates: duplicates, problems: problems)
+        var summary = ImportSummary(added: candidates.count, duplicates: duplicates, problems: problems)
+        summary.addedIDs = candidates.map(\.id)
+        summary.duplicateIDs = existing.map(\.id)
+        if candidates.count == 1 { summary.addedName = UserMessage.accountLabel(candidates[0]) }
+        if duplicates == 1, let only = existing.first { summary.duplicateName = UserMessage.accountLabel(only) }
         importReport = summary
-        if !candidates.isEmpty && problems.isEmpty { present(.info(summary.line)) }
+        if problems.isEmpty && (!candidates.isEmpty || duplicates > 0) { present(.info(summary.line)) }
+        reveal(summary.addedIDs.isEmpty ? summary.duplicateIDs : summary.addedIDs)
         return candidates.count
     }
 
-    /// Sorts parsed accounts into new ones, stamped, and duplicates, and
-    /// collects per-account validation failures (never a full secret).
-    private func sortImported(_ parsed: [Account]) -> (candidates: [Account], duplicates: Int,
+    /// Sorts parsed accounts into new ones, stamped, and duplicates, with the
+    /// vault accounts those duplicates repeat, and collects per-account
+    /// validation failures (never a full secret).
+    private func sortImported(_ parsed: [Account]) -> (candidates: [Account], duplicates: Int, existing: [Account],
                                                        failures: [ImportItemFailure]) {
-        var seen = DuplicateKeys.live(in: vaultAccounts)
+        var inVault: [Merge.ContentKey: Account] = [:]
+        for a in Account.live(vaultAccounts) {
+            let key = DuplicateKeys.key(a)
+            if inVault[key] == nil { inVault[key] = a }
+        }
+        var seen = Set(inVault.keys)
         var candidates: [Account] = []
         var duplicates = 0
+        var existing: [Account] = []
+        var existingIDs: Set<String> = []
         var failures: [ImportItemFailure] = []
         for a0 in parsed {
             let key = DuplicateKeys.key(a0)
-            if seen.contains(key) { duplicates += 1; continue }
+            if seen.contains(key) {
+                duplicates += 1
+                if let match = inVault[key], existingIDs.insert(match.id).inserted { existing.append(match) }
+                continue
+            }
             let a = stamped(a0)
             do { try a.validate() }
             catch {
@@ -232,7 +256,7 @@ extension AppModel {
             seen.insert(key)
             candidates.append(a)
         }
-        return (candidates, duplicates, failures)
+        return (candidates, duplicates, existing, failures)
     }
 
     /// A user-facing reason from a thrown error, never exposing a secret.

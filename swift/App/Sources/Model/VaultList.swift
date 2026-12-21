@@ -153,12 +153,13 @@ enum VaultList {
 
     /// `accounts` is the whole payload: the Trash scope lists its trashed
     /// accounts newest first, every other scope only live ones in display order.
-    static func sections(_ accounts: [Account], scope: VaultScope, query: String) -> [VaultSection] {
+    static func sections(_ accounts: [Account], scope: VaultScope, query: String,
+                         sort: ListSort = .standard) -> [VaultSection] {
         guard scope != .trash else {
             let shown = TrashOrder.newestFirst(accounts).filter { matches($0, query: query) }
             return shown.isEmpty ? [] : [VaultSection(kind: .single, accounts: shown)]
         }
-        let shown = ManualOrder.displayOrder(Account.live(accounts))
+        let shown = ManualOrder.displayOrder(Account.live(accounts), sort: sort)
             .filter { inScope($0, scope) && matches($0, query: query) }
         guard scope == .all else {
             return shown.isEmpty ? [] : [VaultSection(kind: .single, accounts: shown)]
@@ -171,12 +172,21 @@ enum VaultList {
         return [VaultSection(kind: .pinned, accounts: pinned), VaultSection(kind: .others, accounts: others)]
     }
 
-    static func visible(_ accounts: [Account], scope: VaultScope, query: String) -> [Account] {
-        sections(accounts, scope: scope, query: query).flatMap(\.accounts)
+    static func visible(_ accounts: [Account], scope: VaultScope, query: String,
+                        sort: ListSort = .standard) -> [Account] {
+        sections(accounts, scope: scope, query: query, sort: sort).flatMap(\.accounts)
     }
 
-    static func isReorderable(scope: VaultScope, query: String) -> Bool {
-        scope == .all && query.trimmingCharacters(in: .whitespaces).isEmpty
+    static func isReorderable(scope: VaultScope, query: String, sort: ListSort = .standard) -> Bool {
+        sort.allowsReorder && scope == .all && query.trimmingCharacters(in: .whitespaces).isEmpty
+    }
+
+    /// The scope and search that show every one of `ids`: the current ones
+    /// when they already do, otherwise every account with no search.
+    static func revealing(_ ids: [String], in accounts: [Account], scope: VaultScope, query: String,
+                          sort: ListSort = .standard) -> (scope: VaultScope, query: String) {
+        let shown = Set(visible(accounts, scope: scope, query: query, sort: sort).map(\.id))
+        return ids.allSatisfy(shown.contains) ? (scope, query) : (.all, "")
     }
 
     static func counts(_ accounts: [Account]) -> VaultCounts {
@@ -282,6 +292,17 @@ struct VaultSelection: Equatable {
         ids = [id]
         cursor = id
         anchor = id
+    }
+
+    /// Selects the ones among `picked` that `order` shows, with the cursor on
+    /// the first of them. Changes nothing when `order` shows none.
+    mutating func select(_ picked: [String], in order: [String]) {
+        let wanted = Set(picked)
+        let shown = order.filter(wanted.contains)
+        guard let first = shown.first else { return }
+        ids = Set(shown)
+        cursor = first
+        anchor = first
     }
 
     mutating func toggle(_ id: String, in order: [String]) {

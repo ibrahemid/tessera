@@ -79,6 +79,14 @@ extension Screenshots {
                  setUp: addUnknownTypes, view: vault(VaultPreset())),
             Shot(screen: "vault", variant: "unknownseveralnarrow", size: narrowSize, chrome: .window, compact: true,
                  setUp: addUnknownTypes, view: vault(VaultPreset())),
+            Shot(screen: "vault", variant: "sortdateadded", size: mainSize, chrome: .window, listSort: .dateAdded,
+                 setUp: stampDates, view: vault(VaultPreset())),
+            Shot(screen: "vault", variant: "sortdateaddedcompact", size: compactSize, chrome: .window, compact: true,
+                 listSort: .dateAdded, setUp: stampDates, view: vault(VaultPreset())),
+            Shot(screen: "vault", variant: "addedone", size: mainSize, chrome: .window,
+                 setUp: addOneAccount, view: vault(VaultPreset(query: "aws"))),
+            Shot(screen: "vault", variant: "addedonecompact", size: compactSize, chrome: .window, compact: true,
+                 setUp: addOneAccount, view: vault(VaultPreset(scope: .pinned))),
             Shot(screen: "notice", variant: "longscrolled", size: mainSize, chrome: .window,
                  setUp: { m in
                      addAccounts(m)
@@ -121,6 +129,34 @@ extension Screenshots {
         for i in model.vaultAccounts.indices {
             model.vaultAccounts[i].order = positions[model.vaultAccounts[i].id] ?? 0
         }
+    }
+
+    private static func stampDates(_ model: AppModel) {
+        let added: [String: Int64] = ["1": 1_700_000_000, "2": 1_790_000_000, "3": 1_760_000_000,
+                                      "4": 1_795_000_000, "5": 1_760_000_000, "7": 1_780_000_000]
+        for i in model.vaultAccounts.indices {
+            model.vaultAccounts[i].createdAt = added[model.vaultAccounts[i].id] ?? 0
+        }
+    }
+
+    private static func addOneAccount(_ model: AppModel) {
+        let extra = [("x1", "Dropbox", "you@example.com"), ("x2", "Fastmail", "you@example.com"),
+                     ("x3", "Linear", "demo"), ("x4", "Notion", "you@example.com"), ("x5", "Slack", "demo-team"),
+                     ("x6", "Stripe", "billing@example.com")]
+        var accounts = model.vaultAccounts
+        for (id, issuer, name) in extra {
+            accounts.append(Account(id: id, type: .totp, issuer: issuer, account: name,
+                                    secret: Data("demosecret\(id)00000000000".utf8)))
+        }
+        let added = Account(id: "x7", type: .totp, issuer: "Vercel", account: "you@example.com",
+                            secret: Data("vercelsecret00000000".utf8), createdAt: 1_800_000_000)
+        accounts.append(added)
+        _ = Handles.assign(&accounts)
+        model.vaultAccounts = accounts
+        var report = ImportSummary(added: 1, duplicates: 0, failures: [])
+        report.addedName = UserMessage.accountLabel(added)
+        model.present(.info(report.line))
+        model.reveal([added.id])
     }
 
     private static func addUnknownTypes(_ model: AppModel) {

@@ -4,6 +4,29 @@ import TesseraCore
 extension UserMessage {
     static let importStopped = "Import stopped. Nothing was added."
 
+    /// Names an account by issuer and account name, as `GitHub (name@example.com)`,
+    /// or by whichever of the two it has. Nil when it has neither.
+    static func accountLabel(_ account: Account) -> String? {
+        let issuer = account.issuer.trimmingCharacters(in: .whitespaces)
+        let name = account.account.trimmingCharacters(in: .whitespaces)
+        switch (issuer.isEmpty, name.isEmpty) {
+        case (false, false): return "\(issuer) (\(name))"
+        case (false, true): return issuer
+        case (true, false): return name
+        case (true, true): return nil
+        }
+    }
+
+    static func added(_ account: Account) -> String {
+        "Added \(accountLabel(account) ?? "1 account")"
+    }
+
+    static func alreadyInVault(named label: String) -> String { "\(label) is already in your vault" }
+
+    static func alreadyInVault(_ account: Account) -> String {
+        accountLabel(account).map { alreadyInVault(named: $0) } ?? text(for: AccountEntryError.duplicate, context: .add)
+    }
+
     /// An import that would bring in more accounts than one import may hold. It
     /// adds none of them.
     static var tooManyAccounts: String {
@@ -78,8 +101,13 @@ extension UserMessage {
 extension ImportSummary {
     var addedText: String? {
         let skipped = Self.count(duplicates, "duplicate")
-        guard added > 0 else { return duplicates > 0 ? "Skipped \(skipped)" : nil }
-        let addedPart = "Added \(Self.count(added, "account"))"
+        guard added > 0 else {
+            guard duplicates > 0 else { return nil }
+            if duplicates == 1, let duplicateName { return UserMessage.alreadyInVault(named: duplicateName) }
+            return "Skipped \(skipped)"
+        }
+        let addedPart = added == 1 ? addedName.map { "Added \($0)" } ?? "Added 1 account"
+                                   : "Added \(Self.count(added, "account"))"
         return duplicates > 0 ? "\(addedPart) and skipped \(skipped)" : addedPart
     }
 

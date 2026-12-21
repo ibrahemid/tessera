@@ -36,6 +36,7 @@ enum Screenshots {
         var size: CGSize?
         var chrome: Chrome = .panel
         var compact = false
+        var listSort = ListSort.standard
         var scrollToBottom = false
         var state: AppModel.DemoState = .populated
         var highContrast = false
@@ -193,7 +194,8 @@ enum Screenshots {
     }
 
     private static func capture(_ shot: Shot, dark: Bool, to url: URL) async throws {
-        UserDefaults.standard.register(defaults: [AppModel.compactPrefKey: shot.compact])
+        UserDefaults.standard.register(defaults: [AppModel.compactPrefKey: shot.compact,
+                                                  AppModel.listSortPrefKey: shot.listSort.rawValue])
         let model = model(for: shot)
         let restoreContrast = shot.highContrast ? try forceIncreasedContrast() : nil
         defer { restoreContrast?() }

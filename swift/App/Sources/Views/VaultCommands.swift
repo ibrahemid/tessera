@@ -234,6 +234,7 @@ struct VaultCommands: Commands {
     @FocusedValue(\.vaultMenu) private var menu
     @AppStorage(AppModel.compactPrefKey) private var compact = false
     @AppStorage(AppModel.hideCodesPrefKey) private var hideCodes = false
+    @AppStorage(AppModel.listSortPrefKey) private var listSort: ListSort = .standard
 
     static let helpURL = URL(string: "https://tessera.ibrahemid.com/support")
 
@@ -277,8 +278,13 @@ struct VaultCommands: Commands {
             Toggle("Hide Codes", isOn: $hideCodes)
                 .keyboardShortcut("h", modifiers: [.command, .shift])
             Divider()
+            Picker("Sort By", selection: $listSort) {
+                ForEach(ListSort.allCases, id: \.self) { sort in
+                    Text(sort.title(hasManualOrder: model.hasManualOrder)).tag(sort)
+                }
+            }
             Button("Sort Automatically") { menu?.perform(.sortAutomatically) }
-                .disabled(!(menu?.hasManualOrder ?? false))
+                .disabled(!(menu?.hasManualOrder ?? false) || !listSort.allowsReorder)
             Divider()
         }
         CommandMenu("Account") {

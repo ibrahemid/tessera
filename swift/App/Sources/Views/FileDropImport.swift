@@ -81,9 +81,6 @@ struct FileDropImport: ViewModifier {
             reviewing = true
             return
         }
-        if let report = model.importReport, report.added == 0 {
-            model.present(.info(report.line))
-        }
         if let backup = result.backup { restoreFile = backup }
     }
 }
