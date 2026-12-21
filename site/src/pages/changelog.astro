@@ -8,6 +8,25 @@ const appStore = "https://apps.apple.com/app/tessera-2fa-authenticator/id6788814
 
 const entries = [
   {
+    v: "1.2.1",
+    date: "CLI 2026-12-21",
+    items: [
+      "tess 1.2.1 is a CLI release; the Mac app stays at 1.1.0.",
+      "Backups: after tess vault passwd or tess vault rekey, tess deletes only this vault's backups that open with the old key. 1.2.0 deleted every backup in $TESSERA_BACKUP_DIR. Retention counts and deletes only this vault's files.",
+      "Backups: a same-day file that is the vault itself, another vault's backup or a name that differs only in case is no longer replaced; tess warns and writes nothing. A backup that cannot be read stays, and tess vault status shows the cleanup still owed.",
+      "Backups under another key, after the key changed elsewhere or another vault file took the path, stay until tess vault backup --delete-old-key or --keep-old-key. tess vault status lists them, and its JSON gains old_key_backups.",
+      "Commands that only read, such as tess code, tess list and tess vault status, no longer write a backup.",
+      "Import: a report lists the first 100 problems and counts the rest (unlisted in JSON), and one input yields at most 100,000 accounts. Time and memory stay in proportion to the input, including 2FAS, Aegis, Bitwarden, Stratum and 1Password files with a very large shared name.",
+      "tess order, tess dedupe, tess trash empty, commands on several accounts and watch tags run in linear time on large vaults.",
+      "tess refuses a write that would make the vault file larger than 64 MiB, and changes nothing.",
+      "Exports, setup links and QR codes leave out accounts of a type this version does not support and name them; tess show --secret refuses such an account.",
+      "Linux: reading a remembered passphrase retries when gnome-keyring is not ready for a new connection.",
+      "Windows: passphrase variable names match without regard to case. macOS: a debugger cannot attach to tess.",
+      "Built with Go 1.27.5.",
+    ],
+    links: [[`${repo}/releases/tag/v1.2.1`, "v1.2.1 release"], [`${repo}/blob/main/docs/CLI-JSON.md`, "JSON output"]],
+  },
+  {
     v: "1.2.0",
     date: "CLI 2026-11-20",
     items: [
