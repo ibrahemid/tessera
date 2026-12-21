@@ -66,6 +66,8 @@ enum Screenshots {
             Shot(screen: "locked", variant: "error", size: mainSize, chrome: .window, state: .locked,
                  setUp: { $0.errorMessage = UserMessage.text(for: KeyItemError.interactionNotAllowed, context: .unlock) },
                  view: root),
+            Shot(screen: "locked", variant: "launch", size: mainSize, chrome: .window, state: .locked,
+                 setUp: { m in m.isOpening = true; m.deferLaunchOpen() }, view: root),
             Shot(screen: "passphrase", variant: "cli", size: mainSize, chrome: .window, state: .locked,
                  setUp: { $0.needsPassphrase = true }, view: root),
             Shot(screen: "passphrase", variant: "error", size: mainSize, chrome: .window, state: .locked,

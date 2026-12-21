@@ -17,6 +17,8 @@ final class AppModel: ObservableObject {
         }
     }
     @Published var isOpening = true
+    /// Opens running or queued.
+    var runningOpens = 0
     @Published var needsReset = false        // vault on disk but no way to decrypt it here
     @Published var needsPassphrase = false   // vault openable with its passphrase (e.g. CLI-created)
     @Published var needsRecovery = false     // Secure Enclave key is gone and there is no passphrase wrap

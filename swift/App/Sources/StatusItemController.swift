@@ -9,13 +9,17 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
     private let clock = QuickAccessClock()
     private let popover = NSPopover()
     private let showMainWindow: @MainActor () -> Void
+    private let onPanelChange: @MainActor (_ isOpened: Bool) -> Void
     private var item: NSStatusItem?
     private var isTemporary = false
     private var subscription: AnyCancellable?
 
-    init(model: AppModel, settings: QuickAccessSettings, showMainWindow: @escaping @MainActor () -> Void) {
+    init(model: AppModel, settings: QuickAccessSettings,
+         onPanelChange: @escaping @MainActor (_ isOpened: Bool) -> Void,
+         showMainWindow: @escaping @MainActor () -> Void) {
         self.model = model
         self.settings = settings
+        self.onPanelChange = onPanelChange
         self.showMainWindow = showMainWindow
         super.init()
         popover.behavior = .transient
@@ -93,12 +97,14 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
         NSApp.activate()
         popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
         popover.contentViewController?.view.window?.makeKey()
+        onPanelChange(true)
     }
 
     func popoverDidClose(_ notification: Notification) {
         clock.stop()
         popover.contentViewController = nil
         if isTemporary { removeItem() }
+        onPanelChange(false)
     }
 
     private static let icon: NSImage = {

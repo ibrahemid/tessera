@@ -29,14 +29,34 @@ extension AppModel {
 
     /// Called once when the window appears: create the vault on first run, or open
     /// the existing one. Silent unless Touch ID or the owner check is required.
-    func openOnLaunch(arguments: [String] = CommandLine.arguments) async {
-        guard !isDemo, AppSession.isEnabled(arguments: arguments) else { return }
+    /// While the owner can't see Tessera, the open waits for `autoUnlock` to
+    /// start it.
+    func openOnLaunch(arguments: [String] = CommandLine.arguments,
+                      autoUnlock: AutoUnlockController? = AppSession.shared?.autoUnlock) async {
+        guard !isDemo, AppSession.isEnabled(arguments: arguments), runningOpens == 0 else { return }
+        if let autoUnlock {
+            guard autoUnlock.isOwnerPresent else {
+                deferLaunchOpen()
+                autoUnlock.presenceChanged()
+                return
+            }
+            autoUnlock.launchOpenStarted()
+        }
         await open()
+    }
+
+    /// Leaves the launch open to the owner: the window shows the Unlock button.
+    func deferLaunchOpen() {
+        isOpening = false
     }
 
     /// Re-open after a lock.
     func unlock() {
-        Task { await open() }
+        runningOpens += 1
+        Task {
+            await open()
+            runningOpens -= 1
+        }
     }
 
     /// Leave a recovery route and try this Mac's key again. The routing is a
@@ -56,6 +76,8 @@ extension AppModel {
     /// that asks for no Touch ID opens only once the Mac's owner confirms,
     /// unless `isOwnerConfirmed`.
     func open(reason: String = AppModel.unlockReason, isOwnerConfirmed: Bool = false) async {
+        runningOpens += 1
+        defer { runningOpens -= 1 }
         guard isLocked, !needsReset, !needsPassphrase, !needsRecovery, !vaultUnreachable else {
             isOpening = false
             return
