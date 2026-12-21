@@ -142,6 +142,13 @@ of a type this version of `tess` does not know, written by a newer version, and
 names it on stderr. Naming that account alone, in `tess export` or in
 `tess show --secret`, `--uri` or `--qr`, fails instead.
 
+A copy written by `--file` and used as a vault of its own needs its own
+automatic backup folder (`$TESSERA_BACKUP_DIR`, or the folder chosen in the
+app's settings). The copy carries the same passphrase wraps, so copies sharing
+a folder replace each other's daily backups, and after a passphrase or key
+change in one copy, the backups of the others in that folder are deleted as
+backups that open with the old key.
+
 ### Files and overwrites
 
 Every file an export writes is readable and writable by you only (mode 0600),

@@ -20,6 +20,19 @@ extension UserMessage {
     }
 
     static func text(for e: AutoBackupError, folder: String) -> String {
+        text(for: e, folder: folder, inSettings: false)
+    }
+
+    static func settingsText(for e: AutoBackupError, folder: String) -> String {
+        text(for: e, folder: folder, inSettings: true)
+    }
+
+    static func oldKeyBackupsDeleted(_ count: Int, folder: String) -> String {
+        let files = count == 1 ? "1 older backup" : "\(count) older backups"
+        return "Deleted \(files) in \(folder) that opened with the old key."
+    }
+
+    private static func text(for e: AutoBackupError, folder: String, inSettings: Bool) -> String {
         switch e {
         case .folderUnavailable:
             return "Couldn’t save the automatic backup: can’t reach \(folder). "
@@ -34,7 +47,7 @@ extension UserMessage {
             return "Couldn’t save the automatic backup to \(folder): it would be larger than Tessera can open. "
                 + "Empty the Trash to make the vault smaller."
         case .dayFile(let name, let reason):
-            return dayFileRefusal(name, reason: reason, folder: folder)
+            return dayFileRefusal(name, reason: reason, folder: folder, inSettings: inSettings)
         case .prune(let failed):
             if failed.isEmpty {
                 return "Saved the automatic backup, but couldn’t read \(folder) to delete older ones. "
@@ -45,18 +58,34 @@ extension UserMessage {
             }
             return "Saved the automatic backup, but couldn’t delete \(failed.count) older backups in \(folder). "
                 + "Delete them in Finder."
-        case .cleanup(let failed):
-            if failed.isEmpty {
+        case .cleanup(let failed, let unread):
+            if failed.isEmpty, unread.isEmpty {
                 return "Couldn’t read \(folder) to delete backups that open with a passphrase this vault no longer "
                     + "uses. Tessera tries again after the next change."
             }
-            if failed.count == 1 {
-                return "Couldn’t delete \(failed[0]) in \(folder). It opens with a passphrase this vault no longer "
-                    + "uses. Delete it in Finder."
-            }
-            return "Couldn’t delete \(failed.count) backups in \(folder). They open with a passphrase this vault no "
-                + "longer uses. Delete them in Finder."
+            guard !unread.isEmpty else { return cleanupDeleteFailure(failed, folder: folder) }
+            let unreadText = cleanupReadFailure(unread, folder: folder)
+            return failed.isEmpty ? unreadText : cleanupDeleteFailure(failed, folder: folder) + " " + unreadText
         }
+    }
+
+    private static func cleanupDeleteFailure(_ failed: [String], folder: String) -> String {
+        if failed.count == 1 {
+            return "Couldn’t delete \(failed[0]) in \(folder). It opens with a passphrase this vault no longer "
+                + "uses. Delete it in Finder."
+        }
+        return "Couldn’t delete \(failed.count) backups in \(folder). They open with a passphrase this vault no "
+            + "longer uses. Delete them in Finder."
+    }
+
+    private static func cleanupReadFailure(_ unread: [String], folder: String) -> String {
+        if unread.count == 1 {
+            return "Couldn’t read \(unread[0]) in \(folder) to check whether it opens with a passphrase this vault no "
+                + "longer uses. Make it readable or delete it in Finder. Tessera tries again after the next change."
+        }
+        return "Couldn’t read \(unread.count) backups in \(folder) to check whether they open with a passphrase this "
+            + "vault no longer uses. Make them readable or delete them in Finder. Tessera tries again after the next "
+            + "change."
     }
 
     static func text(for status: BackupStatus) -> String {
@@ -146,7 +175,8 @@ extension UserMessage {
         }
     }
 
-    private static func dayFileRefusal(_ name: String, reason: DayFileRefusal, folder: String) -> String {
+    private static func dayFileRefusal(_ name: String, reason: DayFileRefusal, folder: String,
+                                       inSettings: Bool) -> String {
         switch reason {
         case .isVault:
             return "Didn’t save today’s backup: \(name) in \(folder) is the vault Tessera has open. "
@@ -160,7 +190,7 @@ extension UserMessage {
             return "Didn’t save today’s backup: \(name) in \(folder) is a backup of another vault. Move or rename it."
         case .undecided:
             return "Didn’t save today’s backup: \(name) in \(folder) opens with a key this vault doesn’t use. "
-                + "Delete those backups in Settings > Backup, or move or rename the file."
+                + "Delete those backups \(inSettings ? "below" : "in Settings > Backup"), or move or rename the file."
         }
     }
 

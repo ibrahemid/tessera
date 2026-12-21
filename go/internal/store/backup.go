@@ -125,22 +125,36 @@ func (e *BackupWriteError) Error() string {
 func (e *BackupWriteError) Unwrap() error { return e.Err }
 
 // BackupCleanupError reports a cleanup pass that left backups opening with a
-// retired wrap. Paths are the files not deleted; Err is the folder listing
+// retired wrap. Paths are the files not deleted; Unread are the backup files
+// that could not be opened or read to check them; Err is the folder listing
 // error.
 type BackupCleanupError struct {
-	Dir   string
-	Paths []string
-	Err   error
+	Dir    string
+	Paths  []string
+	Unread []string
+	Err    error
 }
 
 func (e *BackupCleanupError) Error() string {
 	if e.Err != nil {
 		return fmt.Sprintf("store: could not read %s to delete backups that open with a passphrase this vault no longer uses (%v); check the folder", e.Dir, e.Err)
 	}
-	if len(e.Paths) == 1 {
-		return fmt.Sprintf("store: could not delete 1 backup in %s that opens with a passphrase this vault no longer uses: %s; delete it, or tess tries again at the next change", e.Dir, e.Paths[0])
+	var parts []string
+	switch len(e.Paths) {
+	case 0:
+	case 1:
+		parts = append(parts, fmt.Sprintf("could not delete 1 backup in %s that opens with a passphrase this vault no longer uses: %s; delete it, or tess tries again at the next change", e.Dir, e.Paths[0]))
+	default:
+		parts = append(parts, fmt.Sprintf("could not delete %d backups in %s that open with a passphrase this vault no longer uses: %s; delete them, or tess tries again at the next change", len(e.Paths), e.Dir, strings.Join(e.Paths, ", ")))
 	}
-	return fmt.Sprintf("store: could not delete %d backups in %s that open with a passphrase this vault no longer uses: %s; delete them, or tess tries again at the next change", len(e.Paths), e.Dir, strings.Join(e.Paths, ", "))
+	switch len(e.Unread) {
+	case 0:
+	case 1:
+		parts = append(parts, fmt.Sprintf("could not read 1 backup in %s to check whether it opens with a passphrase this vault no longer uses: %s; make it readable or delete it, or tess tries again at the next change", e.Dir, e.Unread[0]))
+	default:
+		parts = append(parts, fmt.Sprintf("could not read %d backups in %s to check whether they open with a passphrase this vault no longer uses: %s; make them readable or delete them, or tess tries again at the next change", len(e.Unread), e.Dir, strings.Join(e.Unread, ", ")))
+	}
+	return "store: " + strings.Join(parts, ". ")
 }
 
 func (e *BackupCleanupError) Unwrap() error { return e.Err }
@@ -165,6 +179,46 @@ type notRegularError struct {
 
 func (e *notRegularError) Error() string {
 	return fmt.Sprintf("store: %s is not a regular file", e.path)
+}
+
+// isUnreadable reports a backup read that failed in the file system, as
+// opposed to a file that is gone, is not a regular file, is over the size
+// limit or is not a vault.
+func isUnreadable(err error) bool {
+	var pathErr *fs.PathError
+	var notRegular *notRegularError
+	return errors.As(err, &pathErr) && !errors.Is(err, fs.ErrNotExist) && !errors.As(err, &notRegular)
+}
+
+type unlinkOutcome int
+
+const (
+	unlinkRemoved unlinkOutcome = iota
+	unlinkAbsent
+	unlinkChanged
+	unlinkFailed
+)
+
+// removeIfUnchanged deletes path only while the name still refers to the
+// regular file read describes: the same device and inode, size and
+// modification time.
+func removeIfUnchanged(path string, read os.FileInfo) (unlinkOutcome, error) {
+	now, err := os.Lstat(path)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return unlinkAbsent, nil
+	case err != nil:
+		return unlinkFailed, err
+	case !now.Mode().IsRegular() || !os.SameFile(now, read) || now.Size() != read.Size() || !now.ModTime().Equal(read.ModTime()):
+		return unlinkChanged, nil
+	}
+	if err := removeFile(path); err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return unlinkAbsent, nil
+		}
+		return unlinkFailed, err
+	}
+	return unlinkRemoved, nil
 }
 
 // BackupRequest describes one backup pass over Dir for the vault at VaultPath.
@@ -497,7 +551,11 @@ func (p *backupPass) retain(names []string) {
 			continue
 		}
 		path := filepath.Join(p.req.Dir, name)
-		if err := removeFile(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		outcome, err := removeIfUnchanged(path, r.info)
+		switch outcome {
+		case unlinkChanged:
+			continue
+		case unlinkFailed:
 			failed = append(failed, path)
 			if firstErr == nil {
 				firstErr = err
@@ -539,27 +597,36 @@ func (p *backupPass) clean(names []string, listErr error) {
 		p.errs = append(p.errs, &BackupCleanupError{Dir: p.req.Dir, Err: listErr})
 		return
 	}
-	var failed []string
+	var failed, unread []string
+	changed := false
 	for _, name := range names {
 		if p.gone[name] {
 			continue
 		}
 		r := p.read(name)
+		path := filepath.Join(p.req.Dir, name)
+		if isUnreadable(r.err) {
+			unread = append(unread, path)
+			continue
+		}
 		if r.err != nil || isSameFile(r.info, p.vaultInfo) || !p.req.Record.IsCleanupTarget(r.wraps, p.current) {
 			continue
 		}
-		path := filepath.Join(p.req.Dir, name)
-		if err := removeFile(path); err != nil {
-			if !errors.Is(err, fs.ErrNotExist) {
-				failed = append(failed, path)
-			}
-			continue
+		switch outcome, _ := removeIfUnchanged(path, r.info); outcome {
+		case unlinkRemoved:
+			p.gone[name] = true
+			p.res.Cleaned = append(p.res.Cleaned, path)
+		case unlinkChanged:
+			changed = true
+		case unlinkFailed:
+			failed = append(failed, path)
 		}
-		p.gone[name] = true
-		p.res.Cleaned = append(p.res.Cleaned, path)
 	}
-	if len(failed) > 0 {
-		p.errs = append(p.errs, &BackupCleanupError{Dir: p.req.Dir, Paths: failed})
+	if len(failed) > 0 || len(unread) > 0 {
+		p.errs = append(p.errs, &BackupCleanupError{Dir: p.req.Dir, Paths: failed, Unread: unread})
+		return
+	}
+	if changed {
 		return
 	}
 	p.res.CleanupCovered = append([]string{}, p.req.Record.Retired...)

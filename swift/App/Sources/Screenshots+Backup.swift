@@ -10,8 +10,9 @@ extension Screenshots {
         let saved = BackupResult(at: at, fileName: BackupRotation.fileName(for: at), failure: nil)
         var unconfirmed = saved
         unconfirmed.notDurable = true
+        let shownFolder = "~/Documents/Tessera Backups"
         func failure(_ error: AutoBackupError) -> BackupResult {
-            BackupSettings.result(of: .failure(error), at: at, folder: "~/Documents/Tessera Backups")
+            BackupSettings.result(of: .failure(error), at: at, folder: shownFolder)
         }
         let day = BackupRotation.fileName(for: at)
         func backups(_ folder: BackupFolder, _ last: BackupResult?, path: String? = nil,
@@ -34,7 +35,11 @@ extension Screenshots {
             shot("backup-refused", backups(folder, failure(.dayFile(name: day, reason: .notThisVault)))),
             shot("backup-prune", backups(folder, failure(.prune(failed: [day])))),
             shot("backup-cleanup", backups(folder, failure(.cleanup(failed: ["a", "b"])))),
+            shot("backup-cleanup-unread", backups(folder, failure(.cleanup(failed: [], unread: [day])))),
             shot("backup-undecided", backups(folder, failure(.dayFile(name: day, reason: .undecided)), undecided: 2)),
+            Shot(screen: "notice", variant: "backup-old-key-deleted", size: mainSize, chrome: .window,
+                 setUp: { $0.present(.info(UserMessage.oldKeyBackupsDeleted(3, folder: shownFolder))) },
+                 view: { AnyView(RootView()) }),
         ]
     }
 

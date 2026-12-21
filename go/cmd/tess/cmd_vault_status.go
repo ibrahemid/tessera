@@ -33,6 +33,7 @@ type vaultStatus struct {
 	BackupDirError string       `json:"backup_dir_error,omitempty"`
 	NewestBackup   string       `json:"newest_backup,omitempty"`
 	OldKeyBackups  int          `json:"old_key_backups,omitempty"`
+	CleanupOwed    bool         `json:"cleanup_owed,omitempty"`
 	RememberedIn   []string     `json:"remembered_in"`
 	LockedIn       []string     `json:"locked_in"`
 
@@ -72,9 +73,11 @@ func readVaultStatus(path string) *vaultStatus {
 	if store.HasBackup(path) {
 		st.Previous = store.BackupPath(path)
 	}
-	if rec, _ := store.LoadBackupRecord(path); len(rec.Undecided) > 0 {
+	rec, _ := store.LoadBackupRecord(path)
+	if len(rec.Undecided) > 0 {
 		st.OldKeyBackups = rec.UndecidedFiles
 	}
+	st.CleanupOwed = rec.CleanupOwed
 	st.BackupDir = os.Getenv(backupDirEnv)
 	if st.BackupDir == "" {
 		return st
@@ -150,6 +153,13 @@ func (st *vaultStatus) lines() []string {
 			count = fmt.Sprintf("%d backups", st.OldKeyBackups)
 		}
 		lines = append(lines, "Old key:  "+count+where+" (tess vault backup --delete-old-key or --keep-old-key)")
+	}
+	if st.CleanupOwed {
+		if st.BackupDir != "" {
+			lines = append(lines, "Cleanup:  backups in "+st.BackupDir+" that open with the old key are not all deleted yet; tess vault backup tries again")
+		} else {
+			lines = append(lines, "Cleanup:  backups that open with the old key are not all deleted yet; tess tries again once $"+backupDirEnv+" is set")
+		}
 	}
 	for i := range lines {
 		lines[i] = ui.Sanitize(lines[i])

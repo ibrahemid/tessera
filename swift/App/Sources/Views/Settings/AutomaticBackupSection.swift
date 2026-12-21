@@ -95,7 +95,8 @@ struct AutomaticBackupSection: View {
             ErrorLine(UserMessage.undecidedBackupsRow(count, folder: folderName))
                 .fixedSize(horizontal: false, vertical: true)
             HStack(spacing: 8) {
-                Button(UserMessage.deleteUndecidedButton(count)) { confirmingDelete = true }
+                Button(UserMessage.deleteUndecidedButton(count), role: .destructive) { confirmingDelete = true }
+                    .foregroundStyle(Palette.warning)
                 Button(UserMessage.keepUndecidedButton(count)) { model.keepOldKeyBackups() }
             }
         }

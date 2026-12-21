@@ -135,3 +135,17 @@ func TestSweepRemovesOnlyBackupTemps(t *testing.T) {
 		t.Errorf("no backup written: %v", names)
 	}
 }
+
+func TestSweepSparesTempsOfAnotherUser(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, ".tessera-backup-Ab12.tmp")
+	staleFile(0o600, 25*time.Hour)(t, path)
+	uid := currentUID
+	currentUID = func() int { return uid() + 1 }
+	t.Cleanup(func() { currentUID = uid })
+
+	removeStaleBackupTemps(dir, time.Now())
+	if _, err := os.Lstat(path); err != nil {
+		t.Errorf("a temp file owned by another user was removed: %v", err)
+	}
+}

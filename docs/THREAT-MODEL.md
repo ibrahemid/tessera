@@ -390,6 +390,10 @@ Known limits:
 - **Windows.** No process hardening; `install.sh` supports macOS and Linux only.
 - **Backups.** Copies a sync provider keeps in its version history stay out of
   reach of the rotation cleanup (`spec/vault-format.md` § Automatic backups).
+  Each copy of a vault needs its own backup folder: a copy carries the same
+  wraps, so copies sharing a folder replace each other's day files, and after a
+  passphrase or key change in one copy, the backups of the others in that
+  folder are deleted as old-key backups.
   The app's automatic backups keep its app key wrap, so the app key opens them
   as well as the recovery passphrase. The app keeps no wrap record: it
   keeps the 30 newest backup-named files in the folder, and after a DEK

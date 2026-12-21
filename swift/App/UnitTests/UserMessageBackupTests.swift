@@ -16,7 +16,9 @@ final class UserMessageBackupTests: XCTestCase {
          .dayFile(name: "tessera-backup-20261120.json", reason: .notThisVault),
          .dayFile(name: "tessera-backup-20261120.json", reason: .undecided),
          .prune(failed: []), .prune(failed: ["a"]), .prune(failed: ["a", "b"]),
-         .cleanup(failed: []), .cleanup(failed: ["a"]), .cleanup(failed: ["a", "b"])]
+         .cleanup(failed: []), .cleanup(failed: ["a"]), .cleanup(failed: ["a", "b"]),
+         .cleanup(failed: [], unread: ["a"]), .cleanup(failed: [], unread: ["a", "b"]),
+         .cleanup(failed: ["a"], unread: ["b"])]
     }
 
     func testEveryFailureNamesTheFolderAndANextStep() {
@@ -31,6 +33,37 @@ final class UserMessageBackupTests: XCTestCase {
         }
         XCTAssertEqual(UserMessage.text(for: .write(errno: EPERM), folder: folder),
                        UserMessage.text(for: .write(errno: EACCES), folder: folder))
+    }
+
+    func testSettingsTextPointsBelowForUndecidedBackups() {
+        let refused = AutoBackupError.dayFile(name: "tessera-backup-20261120.json", reason: .undecided)
+        XCTAssertEqual(UserMessage.settingsText(for: refused, folder: folder),
+                       "Didn’t save today’s backup: tessera-backup-20261120.json in ~/Backups opens with a key this "
+                        + "vault doesn’t use. Delete those backups below, or move or rename the file.")
+        XCTAssertTrue(UserMessage.text(for: refused, folder: folder)
+            .hasSuffix("Delete those backups in Settings > Backup, or move or rename the file."))
+        for failure in failures where failure != refused {
+            XCTAssertEqual(UserMessage.settingsText(for: failure, folder: folder),
+                           UserMessage.text(for: failure, folder: folder))
+        }
+    }
+
+    func testCleanupTextNamesUnreadBackups() {
+        XCTAssertEqual(UserMessage.text(for: .cleanup(failed: [], unread: ["tessera-backup-20261119.json"]),
+                                        folder: folder),
+                       "Couldn’t read tessera-backup-20261119.json in ~/Backups to check whether it opens with a "
+                        + "passphrase this vault no longer uses. Make it readable or delete it in Finder. Tessera "
+                        + "tries again after the next change.")
+        let both = UserMessage.text(for: .cleanup(failed: ["a"], unread: ["b", "c"]), folder: folder)
+        XCTAssertTrue(both.hasPrefix("Couldn’t delete a in ~/Backups."), both)
+        XCTAssertTrue(both.contains(" Couldn’t read 2 backups in ~/Backups"), both)
+    }
+
+    func testOldKeyDeletionCountsTheFiles() {
+        XCTAssertEqual(UserMessage.oldKeyBackupsDeleted(1, folder: folder),
+                       "Deleted 1 older backup in ~/Backups that opened with the old key.")
+        XCTAssertEqual(UserMessage.oldKeyBackupsDeleted(3, folder: folder),
+                       "Deleted 3 older backups in ~/Backups that opened with the old key.")
     }
 
     func testWithoutAFolderNameTheTextSaysTheBackupFolder() {

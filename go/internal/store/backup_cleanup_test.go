@@ -8,6 +8,8 @@ import (
 	"runtime"
 	"slices"
 	"testing"
+
+	"github.com/ibrahemid/tessera/go/internal/vault"
 )
 
 func owing(retired []string) BackupRecord {
@@ -191,6 +193,14 @@ func TestCleanupErrorNamesTheFilesAndTheFolder(t *testing.T) {
 	if got, want := two.Error(), "store: could not delete 2 backups in /b that open with a passphrase this vault no longer uses: /b/x, /b/y; delete them, or tess tries again at the next change"; got != want {
 		t.Errorf("Error() = %q, want %q", got, want)
 	}
+	unread := &BackupCleanupError{Dir: "/b", Unread: []string{"/b/z"}}
+	if got, want := unread.Error(), "store: could not read 1 backup in /b to check whether it opens with a passphrase this vault no longer uses: /b/z; make it readable or delete it, or tess tries again at the next change"; got != want {
+		t.Errorf("Error() = %q, want %q", got, want)
+	}
+	both := &BackupCleanupError{Dir: "/b", Paths: []string{"/b/x"}, Unread: []string{"/b/y", "/b/z"}}
+	if got, want := both.Error(), "store: could not delete 1 backup in /b that opens with a passphrase this vault no longer uses: /b/x; delete it, or tess tries again at the next change. could not read 2 backups in /b to check whether they open with a passphrase this vault no longer uses: /b/y, /b/z; make them readable or delete them, or tess tries again at the next change"; got != want {
+		t.Errorf("Error() = %q, want %q", got, want)
+	}
 	listing := &BackupCleanupError{Dir: "/b", Err: fs.ErrPermission}
 	if !errors.Is(listing, fs.ErrPermission) {
 		t.Errorf("listing error does not unwrap: %v", listing)
@@ -279,7 +289,7 @@ func TestCleanupAfterFolderReturns(t *testing.T) {
 	}
 }
 
-func TestCleanupSkipsUnreadableFiles(t *testing.T) {
+func TestCleanupSkipsFilesThatAreNotVaults(t *testing.T) {
 	lowerArgon2(t)
 	dir := t.TempDir()
 	old := sealOne(t, "old")
@@ -311,7 +321,173 @@ func TestCleanupSkipsUnreadableFiles(t *testing.T) {
 		assertExists(t, link)
 	}
 	if res.CleanupCovered == nil {
-		t.Error("skipped unreadable files kept the cleanup owed")
+		t.Error("files that are not vaults kept the cleanup owed")
+	}
+}
+
+func TestCleanupRetriesUnreadableFiles(t *testing.T) {
+	lowerArgon2(t)
+	old := sealOne(t, "old")
+	cur := sealOne(t, "cur")
+	check := func(t *testing.T, dir, stuck, other string, restore func()) {
+		t.Helper()
+		rec := owing(fingerprints(old))
+		res, err := WriteBackup(BackupRequest{Dir: dir, Env: cur, At: passDay, Record: rec, Configured: true})
+		var cleanErr *BackupCleanupError
+		if !errors.As(err, &cleanErr) || !slices.Equal(cleanErr.Unread, []string{stuck}) || len(cleanErr.Paths) != 0 {
+			t.Fatalf("WriteBackup = %v, want a *BackupCleanupError naming %s as unread", err, stuck)
+		}
+		if res.CleanupCovered != nil {
+			t.Errorf("CleanupCovered = %v with a file left unread", res.CleanupCovered)
+		}
+		rec.Cleaned(res.CleanupCovered)
+		if !rec.CleanupOwed {
+			t.Fatal("an unread file cleared the debt")
+		}
+		assertExists(t, stuck)
+		assertGone(t, other)
+
+		restore()
+		res, err = CleanBackups(BackupRequest{Dir: dir, Env: cur, At: passDay, Record: rec, Configured: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		assertGone(t, stuck)
+		rec.Cleaned(res.CleanupCovered)
+		if rec.CleanupOwed {
+			t.Error("the cleanup is still owed after the file could be read")
+		}
+	}
+
+	t.Run("read fails", func(t *testing.T) {
+		dir := t.TempDir()
+		stuck := plantBackup(t, dir, dayBefore(1), old)
+		other := plantBackup(t, dir, dayBefore(2), old)
+		failing := true
+		read := readBackupFile
+		readBackupFile = func(path string) (*vault.Envelope, os.FileInfo, error) {
+			if failing && path == stuck {
+				return nil, nil, &fs.PathError{Op: "read", Path: path, Err: errors.New("input/output error")}
+			}
+			return read(path)
+		}
+		t.Cleanup(func() { readBackupFile = read })
+		check(t, dir, stuck, other, func() { failing = false })
+	})
+
+	t.Run("no read permission", func(t *testing.T) {
+		if runtime.GOOS == "windows" || os.Getuid() == 0 {
+			t.Skip("needs a file the user cannot open")
+		}
+		dir := t.TempDir()
+		stuck := plantBackup(t, dir, dayBefore(1), old)
+		other := plantBackup(t, dir, dayBefore(2), old)
+		if err := os.Chmod(stuck, 0); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { os.Chmod(stuck, 0o600) })
+		check(t, dir, stuck, other, func() {
+			if err := os.Chmod(stuck, 0o600); err != nil {
+				t.Fatal(err)
+			}
+		})
+	})
+}
+
+// swapAfterRead renames the file at swapIn onto path right after the pass
+// first reads path.
+func swapAfterRead(t *testing.T, path, swapIn string) {
+	t.Helper()
+	swapped := false
+	read := readBackupFile
+	readBackupFile = func(p string) (*vault.Envelope, os.FileInfo, error) {
+		env, info, err := read(p)
+		if p == path && !swapped {
+			swapped = true
+			if rerr := os.Rename(swapIn, path); rerr != nil {
+				t.Error(rerr)
+			}
+		}
+		return env, info, err
+	}
+	t.Cleanup(func() { readBackupFile = read })
+}
+
+func TestDeletionKeepsAFileSwappedInAfterTheRead(t *testing.T) {
+	lowerArgon2(t)
+	old := sealOne(t, "old")
+	cur := sealOne(t, "cur")
+
+	t.Run("cleanup", func(t *testing.T) {
+		dir := t.TempDir()
+		target := plantBackup(t, dir, dayBefore(1), old)
+		swapAfterRead(t, target, plantBackup(t, dir, "swap.json", cur))
+
+		res, err := CleanBackups(BackupRequest{Dir: dir, Env: cur, At: passDay, Record: owing(fingerprints(old)), Configured: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := openIssuer(t, target); got != "cur" {
+			t.Errorf("%s holds %q, want the file swapped in", target, got)
+		}
+		if len(res.Cleaned) != 0 || res.CleanupCovered != nil {
+			t.Errorf("cleaned %v, covered %v; want nothing cleaned and the cleanup still owed", res.Cleaned, res.CleanupCovered)
+		}
+	})
+
+	t.Run("retention", func(t *testing.T) {
+		dir := t.TempDir()
+		for i := 1; i < BackupRetention; i++ {
+			plantBackup(t, dir, dayBefore(i), cur)
+		}
+		target := plantBackup(t, dir, dayBefore(BackupRetention+5), cur)
+		swapAfterRead(t, target, plantBackup(t, dir, "swap.json", sealOne(t, "foreign")))
+
+		res, err := WriteBackup(BackupRequest{Dir: dir, Env: cur, At: passDay, Configured: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := openIssuer(t, target); got != "foreign" {
+			t.Errorf("%s holds %q, want the file swapped in", target, got)
+		}
+		if slices.Contains(res.Removed, target) {
+			t.Errorf("removed %v, want %s kept", res.Removed, target)
+		}
+	})
+}
+
+func TestCleanupSkipsNamesRetentionRemoved(t *testing.T) {
+	lowerArgon2(t)
+	dir := t.TempDir()
+	old := sealOne(t, "old")
+	cur := sealOne(t, "cur")
+	for i := 1; i < BackupRetention; i++ {
+		plantBackup(t, dir, dayBefore(i), cur)
+	}
+	pruned := plantBackup(t, dir, dayBefore(BackupRetention+5), old)
+	remove := removeFile
+	removeFile = func(path string) error {
+		err := remove(path)
+		if err == nil && path == pruned {
+			if werr := os.WriteFile(path, []byte("reappeared"), 0o600); werr != nil {
+				t.Error(werr)
+			}
+		}
+		return err
+	}
+	t.Cleanup(func() { removeFile = remove })
+
+	rec := owing(fingerprints(old))
+	res, err := WriteBackup(BackupRequest{Dir: dir, Env: cur, At: passDay, Record: rec, Configured: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(res.RemovedRetired, []string{pruned}) {
+		t.Errorf("retention removed %v, want %s", res.RemovedRetired, pruned)
+	}
+	assertExists(t, pruned)
+	if !slices.Equal(res.CleanupCovered, rec.Retired) {
+		t.Errorf("CleanupCovered = %v, want %v", res.CleanupCovered, rec.Retired)
 	}
 }
 

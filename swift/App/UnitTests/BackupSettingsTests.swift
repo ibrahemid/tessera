@@ -490,5 +490,8 @@ final class BackupSettingsTests: XCTestCase {
                        BackupResult(at: at, fileName: nil, failure: UserMessage.backupNeedsPassphrase))
         XCTAssertTrue(try XCTUnwrap(BackupSettings.result(of: .failure(.encode), at: at, folder: folderName).failure)
             .contains(folderName))
+        let refused = AutoBackupError.dayFile(name: "tessera-backup-20261120.json", reason: .undecided)
+        XCTAssertEqual(BackupSettings.result(of: .failure(refused), at: at, folder: folderName).failure,
+                       UserMessage.settingsText(for: refused, folder: folderName))
     }
 }

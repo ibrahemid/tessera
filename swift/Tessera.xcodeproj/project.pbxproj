@@ -89,6 +89,7 @@
 		50262C7FBE612258A5FDD371 /* QuickAccessSettingsSection.swift in Sources */ = {isa = PBXBuildFile; fileRef = F7ABA0B40FE0ED871940664E /* QuickAccessSettingsSection.swift */; };
 		50DEEDEB073700D241C56817 /* KeyItemStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = B666C25C47B9AA1972F2BDCB /* KeyItemStore.swift */; };
 		50FDCB3CE1E5130C7C4EE7DD /* WriteOrderTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2E8821B3C1C2908EA17E6917 /* WriteOrderTests.swift */; };
+		51A6B15A19C7DEA8813A2D3E /* AutoBackupRead.swift in Sources */ = {isa = PBXBuildFile; fileRef = B52F5CB7F883E0414A3A44DD /* AutoBackupRead.swift */; };
 		51F15E9711C62EFD8BD226A5 /* IdleTimeSource.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0D75B8FEF81ABA9DAE0DA3BE /* IdleTimeSource.swift */; };
 		5273A63774C4C33E37A90269 /* HotKeys.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6B15B29930E7AE1799FAB7D7 /* HotKeys.swift */; };
 		5600A9A88D6B5AC57CE4EFF3 /* SheetsLaunchAtLoginTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F9D8077A61230BE44385872E /* SheetsLaunchAtLoginTests.swift */; };
@@ -447,6 +448,7 @@
 		AE4F2005AE6658CA2805DD48 /* VaultLocationSection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VaultLocationSection.swift; sourceTree = "<group>"; };
 		AE6C90150C7EB12004095454 /* UserMessage+Clipboard.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "UserMessage+Clipboard.swift"; sourceTree = "<group>"; };
 		B0E3E5686F4545C2B90EE18A /* AppModel+Settings.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "AppModel+Settings.swift"; sourceTree = "<group>"; };
+		B52F5CB7F883E0414A3A44DD /* AutoBackupRead.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AutoBackupRead.swift; sourceTree = "<group>"; };
 		B58A9C0A636514A9721B0212 /* QuickAccessSettings.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QuickAccessSettings.swift; sourceTree = "<group>"; };
 		B6050D46BCCD7A94C1EB4C05 /* SharedViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SharedViews.swift; sourceTree = "<group>"; };
 		B615B6A37C6EDC46F75A6293 /* ImportReasonTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ImportReasonTests.swift; sourceTree = "<group>"; };
@@ -831,6 +833,7 @@
 		A7A46B57CFFC6F863E4691DA /* Vault */ = {
 			isa = PBXGroup;
 			children = (
+				B52F5CB7F883E0414A3A44DD /* AutoBackupRead.swift */,
 				403DE1A4080348157C239F1F /* AutoBackupWriter.swift */,
 				03BD1D8EF616362B7B86397E /* BackupObservingTransaction.swift */,
 				A7B274E0E8ABDD58C00C6E9F /* DamagedVaultRestore.swift */,
@@ -1138,6 +1141,7 @@
 				31E8D58015CCD1EE89D9E89D /* AppModel+VaultFile.swift in Sources */,
 				973315627DB4D1D418DCCBEA /* AppModel.swift in Sources */,
 				E15FC5517A899709B01BE1E9 /* AppSession.swift in Sources */,
+				51A6B15A19C7DEA8813A2D3E /* AutoBackupRead.swift in Sources */,
 				C9B9E72EDBCFF95F59B64B89 /* AutoBackupWriter.swift in Sources */,
 				28D38BFC8800AFB875AA690E /* AutoLock.swift in Sources */,
 				7259B5B9290461E0D2CAA791 /* AutoLockSection.swift in Sources */,

@@ -286,6 +286,11 @@ extension AppModel {
             let reports = fresh.needsReport && key == settings.boundKey && !isLocked
             if reports { fresh.markReported() }
             settings.saveWrapRecord(fresh, forVault: key, epoch: job.epoch)
+            let deleted = pass.cleaned.count + pass.removedRetired.count
+            if isOwnRotation, deleted > 0, key == settings.boundKey {
+                let shown = UserMessage.backupFolderName(settings.folderPath(forVault: key) ?? target.path)
+                present(.info(UserMessage.oldKeyBackupsDeleted(deleted, folder: shown)), source: .background)
+            }
             if let failure = pass.failures.first {
                 recordBackupResult(.failure(failure), job: job, written: pass.written)
             } else if let written = pass.written {
@@ -360,13 +365,13 @@ extension AppModel {
         let key = job.context.vaultKey
         let isBound = key == settings.boundKey
         let previous = isBound ? settings.lastResult : nil
-        let path = settings.folderPath(forVault: key) ?? job.folderPath
-        var result = BackupSettings.result(of: outcome, at: job.at, folder: UserMessage.backupFolderName(path))
+        let folder = UserMessage.backupFolderName(settings.folderPath(forVault: key) ?? job.folderPath)
+        var result = BackupSettings.result(of: outcome, at: job.at, folder: folder)
         if let written, written.notDurable { result.notDurable = true }
         settings.recordResult(result, forVault: key, epoch: job.epoch)
         guard isBound, settings.lastResult == result, BackupStatus.isFirstFailure(result, after: previous),
-              let text = result.failure else { return }
-        present(.failure(text), source: .background)
+              case .failure(let error) = outcome else { return }
+        present(.failure(UserMessage.text(for: error, folder: folder)), source: .background)
     }
 
     private nonisolated static func writeBackup(_ job: AutoBackupJob,

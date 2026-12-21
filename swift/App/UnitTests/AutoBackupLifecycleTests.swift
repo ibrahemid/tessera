@@ -86,6 +86,14 @@ final class AutoBackupLifecycleTests: XCTestCase {
         return (watch, { texts })
     }
 
+    private func infoNotices(_ model: AppModel) -> (AnyCancellable, () -> [String]) {
+        var texts: [String] = []
+        let watch = model.$notice.dropFirst().sink { notice in
+            if case .info(let text) = notice { texts.append(text) }
+        }
+        return (watch, { texts })
+    }
+
     private func dayName(_ daysAgo: Int) -> String {
         BackupDates.name(BackupDates.adding(days: -daysAgo, to: Date()))
     }
@@ -411,6 +419,8 @@ final class AutoBackupLifecycleTests: XCTestCase {
         try plant(own, in: folder, daysAgo: 40)
         let foreign = try plant(foreignCopy(rig, passphrase: Self.p3).0, in: folder, daysAgo: 3)
         let unparsable = try plant(Data("{}".utf8), in: folder, daysAgo: 4)
+        let (watch, infos) = infoNotices(model)
+        defer { watch.cancel() }
 
         try await rig.saveRecovery(Self.p2, in: model)
         await settle(model)
@@ -418,6 +428,37 @@ final class AutoBackupLifecycleTests: XCTestCase {
         XCTAssertEqual(Set(backups(in: folder)), [foreign, unparsable, dayName(0)])
         XCTAssertTrue(opens(folder.appendingPathComponent(dayName(0)), with: Self.p2))
         XCTAssertFalse(record(model).cleanupOwed)
+        let shown = UserMessage.backupFolderName(model.backupSettings.folderPath)
+        XCTAssertEqual(infos().filter { $0 == UserMessage.oldKeyBackupsDeleted(2, folder: shown) }.count, 1)
+    }
+
+    func testOwnRotationKeepsCleanupOwedForAnUnreadableBackup() async throws {
+        let rig = try makeModelRig()
+        let folder = try makeScratchDirectory()
+        let model = try await backedUpModel(rig, folder: folder)
+        let unreadable = try plant(try ownCopy(rig), in: folder, daysAgo: 2)
+        let path = folder.appendingPathComponent(unreadable).path
+        XCTAssertEqual(chmod(path, 0o000), 0)
+        addTeardownBlock { chmod(path, 0o600) }
+        let (watch, failures) = failureNotices(model)
+        defer { watch.cancel() }
+
+        try await rig.saveRecovery(Self.p2, in: model)
+        await settle(model)
+
+        let shown = UserMessage.backupFolderName(model.backupSettings.folderPath)
+        let error = AutoBackupError.cleanup(failed: [], unread: [unreadable])
+        XCTAssertTrue(record(model).cleanupOwed)
+        XCTAssertEqual(Set(backups(in: folder)), [unreadable, dayName(0)])
+        XCTAssertEqual(model.backupSettings.lastResult?.failure, UserMessage.settingsText(for: error, folder: shown))
+        XCTAssertEqual(failures().filter { $0 == UserMessage.text(for: error, folder: shown) }.count, 1)
+
+        XCTAssertEqual(chmod(path, 0o600), 0)
+        XCTAssertTrue(model.mutate(addAccount("GitHub")))
+        await settle(model)
+
+        XCTAssertFalse(record(model).cleanupOwed)
+        XCTAssertEqual(backups(in: folder), [dayName(0)])
     }
 
     func testFirstRotationWithoutRecordDeletesOldKeyFiles() async throws {
@@ -677,8 +718,9 @@ final class AutoBackupLifecycleTests: XCTestCase {
         XCTAssertTrue(opens(folder.appendingPathComponent(older), with: Self.p1))
         let notice = UserMessage.undecidedBackupsNotice(2, folder: shown)
         XCTAssertEqual(failures().filter { $0 == notice }.count, 1)
-        XCTAssertEqual(model.backupSettings.lastResult?.failure,
-                       UserMessage.text(for: .dayFile(name: dayName(0), reason: .undecided), folder: shown))
+        let refused = AutoBackupError.dayFile(name: dayName(0), reason: .undecided)
+        XCTAssertEqual(model.backupSettings.lastResult?.failure, UserMessage.settingsText(for: refused, folder: shown))
+        XCTAssertEqual(failures().filter { $0 == UserMessage.text(for: refused, folder: shown) }.count, 1)
     }
 
     func testReplacedVaultDeletesNothing() async throws {

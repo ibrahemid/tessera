@@ -34,6 +34,25 @@ private final class ReadLog: Sendable {
     }
 }
 
+private final class SwapAfterRead: Sendable {
+    static let swapped = Data(#"{"swapped":true}"#.utf8)
+    private let pending: OSAllocatedUnfairLock<Set<String>>
+
+    init(_ names: Set<String>) { pending = OSAllocatedUnfairLock(initialState: names) }
+
+    var reader: AutoBackupWriter.Read {
+        { url in
+            let result = AutoBackupWriter.systemRead(url)
+            let name = url.lastPathComponent
+            guard self.pending.withLock({ $0.remove(name) != nil }) else { return result }
+            let staged = url.deletingLastPathComponent().appendingPathComponent(".swap-\(name)")
+            try? VaultFiles.write(Self.swapped, to: staged, mode: 0o600)
+            _ = rename(staged.path, url.path)
+            return result
+        }
+    }
+}
+
 final class AutoBackupWriterTests: XCTestCase {
     private let passphrase = "pw"
 
@@ -740,7 +759,7 @@ final class AutoBackupWriterTests: XCTestCase {
         XCTAssertEqual(names(in: folder), [BackupDates.name(at)])
     }
 
-    func testCleanupSkipsUnreadableFiles() throws {
+    func testCleanupSkipsFilesThatAreNotVaults() throws {
         let dir = try makeScratchDirectory()
         let elsewhere = try makeScratchDirectory()
         let at = BackupDates.at(2026, 11, 20, 12)
@@ -762,6 +781,123 @@ final class AutoBackupWriterTests: XCTestCase {
         XCTAssertEqual(outcome.cleanupCovered, record.retired)
         for i in 2...4 { XCTAssertTrue(VaultFiles.exists(dir.appendingPathComponent(day(-i, from: at))), "day -\(i)") }
         XCTAssertEqual(try Data(contentsOf: target), stale)
+    }
+
+    func testCleanupRetriesUnreadableFiles() throws {
+        let dir = try makeScratchDirectory()
+        let at = BackupDates.at(2026, 11, 20, 12)
+        let old = try seal("old")
+        let mine = try seal("new")
+        let stale = [day(-1, from: at), day(-2, from: at)]
+        for name in stale { try put(try backupBytes(old), name, in: dir) }
+        let locked = dir.appendingPathComponent(stale[0]).path
+        XCTAssertEqual(chmod(locked, 0o000), 0)
+        defer { chmod(locked, 0o600) }
+        var record = retiring(old)
+
+        let outcome = AutoBackupWriter().write(job(mine, folder: dir, at: at, record: record))
+
+        XCTAssertEqual(outcome.failures, [.cleanup(failed: [], unread: [stale[0]])])
+        XCTAssertEqual(outcome.cleaned, [stale[1]])
+        XCTAssertNil(outcome.cleanupCovered)
+        XCTAssertTrue(VaultFiles.exists(URL(fileURLWithPath: locked)))
+
+        let failing: AutoBackupWriter.Read = { url in
+            url.path == locked ? .unreadable(errno: EIO) : AutoBackupWriter.systemRead(url)
+        }
+        XCTAssertEqual(chmod(locked, 0o600), 0)
+        let hooked = AutoBackupWriter(read: failing).write(job(mine, folder: dir, at: at, record: record))
+
+        XCTAssertEqual(hooked.failures, [.cleanup(failed: [], unread: [stale[0]])])
+        XCTAssertNil(hooked.cleanupCovered)
+
+        let retried = AutoBackupWriter().write(job(mine, folder: dir, at: at, record: record))
+
+        XCTAssertEqual(retried.failures, [])
+        XCTAssertEqual(retried.cleaned, [stale[0]])
+        XCTAssertEqual(retried.cleanupCovered, record.retired)
+        if let covering = retried.cleanupCovered { record.cleaned(covering: covering) }
+        XCTAssertFalse(record.cleanupOwed)
+        XCTAssertEqual(names(in: dir), [day(0, from: at)])
+    }
+
+    func testCleanupKeepsAFileSwappedInAfterTheRead() throws {
+        let dir = try makeScratchDirectory()
+        let at = BackupDates.at(2026, 11, 20, 12)
+        let old = try seal("old")
+        let mine = try seal("new")
+        let swappedName = day(-1, from: at)
+        try put(try backupBytes(old), swappedName, in: dir)
+        try put(try backupBytes(old), day(-2, from: at), in: dir)
+        let log = RemovalLog()
+        let record = retiring(old)
+
+        let outcome = AutoBackupWriter(remove: log.remover(), read: SwapAfterRead([swappedName]).reader)
+            .write(job(mine, folder: dir, at: at, record: record))
+
+        XCTAssertEqual(outcome.failures, [])
+        XCTAssertEqual(outcome.cleaned, [day(-2, from: at)])
+        XCTAssertNil(outcome.cleanupCovered)
+        XCTAssertEqual(try Data(contentsOf: dir.appendingPathComponent(swappedName)), SwapAfterRead.swapped)
+        XCTAssertFalse(log.paths.contains(dir.appendingPathComponent(swappedName).path))
+    }
+
+    func testRetentionKeepsAFileSwappedInAfterTheRead() throws {
+        let dir = try makeScratchDirectory()
+        let at = BackupDates.at(2026, 11, 20, 12)
+        let mine = try seal("mine")
+        for i in 1...31 { try put(try backupBytes(mine), day(-i, from: at), in: dir) }
+        let swappedName = day(-31, from: at)
+
+        let outcome = AutoBackupWriter(read: SwapAfterRead([swappedName]).reader).write(job(mine, folder: dir, at: at))
+
+        XCTAssertEqual(outcome.failures, [])
+        XCTAssertEqual(outcome.removed, [day(-30, from: at)])
+        XCTAssertEqual(try Data(contentsOf: dir.appendingPathComponent(swappedName)), SwapAfterRead.swapped)
+    }
+
+    func testRetentionReportsRetiredRemovals() throws {
+        let dir = try makeScratchDirectory()
+        let at = BackupDates.at(2026, 11, 20, 12)
+        let mine = try seal("mine")
+        let old = try seal("old")
+        let replaced = try seal("replaced")
+        for i in 1...29 { try put(try backupBytes(mine), day(-i, from: at), in: dir) }
+        try put(try backupBytes(replaced), day(-30, from: at), in: dir)
+        try put(try backupBytes(old), day(-31, from: at), in: dir)
+        var record = retiring(old)
+        record.superseded = prints(replaced)
+
+        let outcome = AutoBackupWriter().write(job(mine, folder: dir, at: at, record: record))
+
+        XCTAssertEqual(outcome.failures, [])
+        XCTAssertEqual(outcome.removed, [day(-30, from: at), day(-31, from: at)])
+        XCTAssertEqual(outcome.removedRetired, [day(-31, from: at)])
+        XCTAssertEqual(outcome.cleaned, [])
+        XCTAssertEqual(outcome.cleanupCovered, record.retired)
+    }
+
+    func testSweepWithoutCleanupOwedKeepsRetiredFiles() throws {
+        let dir = try makeScratchDirectory()
+        let at = BackupDates.at(2026, 11, 20, 12)
+        let old = try seal("old")
+        let held = try seal("held")
+        let mine = try seal("mine")
+        try put(try backupBytes(old), day(-1, from: at), in: dir)
+        try put(try backupBytes(held), day(-2, from: at), in: dir)
+        var record = BackupWrapRecord()
+        record.retired = prints(old)
+        record.undecided = prints(held)
+        let log = RemovalLog()
+
+        let outcome = AutoBackupWriter(remove: log.remover()).write(job(mine, folder: dir, at: at, record: record))
+
+        XCTAssertEqual(outcome.failures, [])
+        XCTAssertEqual(outcome.cleaned, [])
+        XCTAssertNil(outcome.cleanupCovered)
+        XCTAssertEqual(outcome.undecidedFiles, 1)
+        XCTAssertEqual(log.paths, [])
+        XCTAssertEqual(names(in: dir), [day(-2, from: at), day(-1, from: at), day(0, from: at)])
     }
 
     func testNoRecordDeletesNothing() throws {

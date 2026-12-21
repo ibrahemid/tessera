@@ -12,7 +12,7 @@ enum AutoBackupError: Error, Equatable, Sendable, LocalizedError {
     case tooLarge(size: Int, limit: Int)
     case dayFile(name: String, reason: DayFileRefusal)
     case prune(failed: [String])
-    case cleanup(failed: [String])
+    case cleanup(failed: [String], unread: [String] = [])
 
     var errorDescription: String? { UserMessage.text(for: self) }
 }
@@ -60,25 +60,24 @@ struct AutoBackupOutcome: Sendable, Equatable {
     var writtenFingerprints: [String]
     var vaultDigest: String
     var removed: [String]
+    var removedRetired: [String]
     var cleaned: [String]
     var cleanupCovered: [String]?
     var undecidedFiles: Int?
 
     static let empty = AutoBackupOutcome(written: nil, failures: [], writtenFingerprints: [], vaultDigest: "",
-                                         removed: [], cleaned: [], cleanupCovered: nil, undecidedFiles: nil)
+                                         removed: [], removedRetired: [], cleaned: [], cleanupCovered: nil,
+                                         undecidedFiles: nil)
 }
 
 struct AutoBackupWriter: Sendable {
     typealias Remove = @Sendable (String) -> Int32
-    typealias Read = @Sendable (URL) -> Envelope?
+    typealias Read = @Sendable (URL) -> BackupFileRead
     typealias SyncDirectory = @Sendable (URL) -> Int32
 
     static let systemRemove: Remove = { path in unlink(path) == 0 ? 0 : errno }
 
-    static let systemRead: Read = { url in
-        guard let data = try? DurableFile.read(url, followingLinks: false) else { return nil }
-        return try? Envelope.decode(data)
-    }
+    static let systemRead: Read = { url in readBackupFile(url) }
 
     private static let passphraseType = "passphrase"
 
@@ -114,7 +113,7 @@ struct AutoBackupWriter: Sendable {
         let vaultID = Self.fileID(vault.path, followingLinks: true)
         for name in BackupRotation.exactNamesNewestFirst(names) {
             let url = folder.appendingPathComponent(name, isDirectory: false)
-            guard !Self.isVault(url.path, vaultID), let envelope = read(url) else { continue }
+            guard !Self.isVault(url.path, vaultID), let envelope = read(url).envelope else { continue }
             if envelope.passphraseWrapFingerprints().contains(where: wanted.contains) {
                 return .file(name: name, envelope: envelope)
             }
@@ -221,7 +220,7 @@ struct AutoBackupWriter: Sendable {
         if Self.isVault(path, vault) { return .isVault }
         guard info.st_mode & S_IFMT == S_IFREG else { return .notRegular }
         guard Self.hasEntry(named: name, in: names) else { return .otherName }
-        guard let existing = read(URL(fileURLWithPath: path, isDirectory: false)) else { return .notThisVault }
+        guard let existing = read(URL(fileURLWithPath: path, isDirectory: false)).envelope else { return .notThisVault }
         let wraps = existing.passphraseWrapFingerprints()
         if job.record.belongs(fileWraps: wraps, current: current) { return nil }
         if job.record.isUndecided(fileWraps: wraps, current: current) { return .undecided }
@@ -255,12 +254,21 @@ struct AutoBackupWriter: Sendable {
         var failed: [String] = []
         for name in BackupRotation.retentionCandidates(names, keep: keep, today: job.at) {
             let url = job.folder.appendingPathComponent(name, isDirectory: false)
-            guard Self.isRegularFile(url.path), !Self.isVault(url.path, vault), let envelope = read(url),
-                  job.record.belongs(fileWraps: envelope.passphraseWrapFingerprints(), current: current) else {
+            guard Self.isRegularFile(url.path), !Self.isVault(url.path, vault),
+                  case .vault(let envelope, let stamp) = read(url) else { continue }
+            let wraps = envelope.passphraseWrapFingerprints()
+            guard job.record.belongs(fileWraps: wraps, current: current) else { continue }
+            switch removeIfUnchanged(url.path, read: stamp) {
+            case .changed:
                 continue
+            case .failed:
+                failed.append(name)
+            case .removed, .absent:
+                outcome.removed.append(name)
+                if job.record.isCleanupTarget(fileWraps: wraps, current: current) {
+                    outcome.removedRetired.append(name)
+                }
             }
-            let code = remove(url.path)
-            if code == 0 || code == ENOENT { outcome.removed.append(name) } else { failed.append(name) }
         }
         if !failed.isEmpty { outcome.failures.append(.prune(failed: failed)) }
     }
@@ -274,25 +282,54 @@ struct AutoBackupWriter: Sendable {
             return
         }
         var failed: [String] = []
+        var unread: [String] = []
+        var changed = false
         var undecided = 0
         for name in BackupRotation.exactNamesNewestFirst(names) {
             let url = job.folder.appendingPathComponent(name, isDirectory: false)
-            guard !Self.isVault(url.path, vault), let envelope = read(url) else { continue }
+            guard !Self.isVault(url.path, vault) else { continue }
+            let envelope: Envelope
+            let stamp: BackupFileStamp
+            switch read(url) {
+            case .skipped:
+                continue
+            case .unreadable:
+                if record.cleanupOwed { unread.append(name) }
+                continue
+            case .vault(let found, let foundStamp):
+                envelope = found
+                stamp = foundStamp
+            }
             let wraps = envelope.passphraseWrapFingerprints()
             if record.cleanupOwed, record.isCleanupTarget(fileWraps: wraps, current: current) {
-                let code = remove(url.path)
-                if code == 0 || code == ENOENT { outcome.cleaned.append(name) } else { failed.append(name) }
+                switch removeIfUnchanged(url.path, read: stamp) {
+                case .removed, .absent: outcome.cleaned.append(name)
+                case .changed: changed = true
+                case .failed: failed.append(name)
+                }
             } else if counting, record.isUndecided(fileWraps: wraps, current: current) {
                 undecided += 1
             }
         }
         if counting { outcome.undecidedFiles = undecided }
         guard record.cleanupOwed else { return }
-        if failed.isEmpty {
+        if !failed.isEmpty || !unread.isEmpty {
+            outcome.failures.append(.cleanup(failed: failed, unread: unread))
+        } else if !changed {
             outcome.cleanupCovered = record.retired
-        } else {
-            outcome.failures.append(.cleanup(failed: failed))
         }
+    }
+
+    private func removeIfUnchanged(_ path: String, read stamp: BackupFileStamp) -> BackupFileRemoval {
+        var info = stat()
+        guard lstat(path, &info) == 0 else {
+            let code = errno
+            return code == ENOENT ? .absent : .failed(errno: code)
+        }
+        guard info.st_mode & S_IFMT == S_IFREG, BackupFileStamp(info) == stamp else { return .changed }
+        let code = remove(path)
+        if code == 0 { return .removed }
+        return code == ENOENT ? .absent : .failed(errno: code)
     }
 
     private static func isKept(_ wrap: VaultWrap, stripSalt: String?) -> Bool {

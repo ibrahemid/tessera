@@ -9,6 +9,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -565,4 +566,81 @@ func TestRotationCountsCleanupDeletions(t *testing.T) {
 		t.Errorf("stdout lacks %q:\n%s", want, stdout)
 	}
 	assertFiles(t, dir, dayFile(dir, backupDay1))
+}
+
+func TestRotationKeepsCleanupOwedForAnUnreadableBackup(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Getuid() == 0 {
+		t.Skip("needs a file the user cannot open")
+	}
+	path, dir := withBackups(t)
+	initVault(t)
+	stuck := copyVault(t, path, dir, "tessera-backup-20260301.json")
+	copyVault(t, path, dir, "tessera-backup-20260302.json")
+	if err := os.Chmod(stuck, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(stuck, 0o600) })
+
+	stdout, stderr := changePassphrase(t, "brand-new-pass")
+	if want := "Deleted 1 older backup in " + dir + " that opened with the old key"; !strings.Contains(stdout, want) {
+		t.Errorf("stdout lacks %q:\n%s", want, stdout)
+	}
+	if want := "could not read 1 backup in " + dir + " to check whether it opens with a passphrase this vault no longer uses: " + stuck; !strings.Contains(stderr, want) {
+		t.Errorf("stderr lacks %q:\n%s", want, stderr)
+	}
+	if !backupRecord(t, path).CleanupOwed {
+		t.Fatal("an unread backup cleared the cleanup")
+	}
+	want := "Cleanup:  backups in " + dir + " that open with the old key are not all deleted yet; tess vault backup tries again"
+	if lines := statusLines(t); !slices.Contains(lines, want) {
+		t.Errorf("status lacks %q:\n%s", want, strings.Join(lines, "\n"))
+	}
+	if !statusCleanupOwed(t) {
+		t.Error("status --json cleanup_owed = false")
+	}
+
+	if err := os.Chmod(stuck, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, stderr, err := runRootStreams(t, "vault", "backup"); err != nil {
+		t.Fatalf("vault backup: %v\n%s", err, stderr)
+	}
+	assertFiles(t, dir, dayFile(dir, backupDay1))
+	if backupRecord(t, path).CleanupOwed {
+		t.Error("the cleanup is still owed after the backup could be read")
+	}
+	if statusCleanupOwed(t) {
+		t.Error("status --json cleanup_owed = true after the cleanup")
+	}
+}
+
+func TestStatusShowsCleanupOwedWithBackupsOff(t *testing.T) {
+	path, _ := withBackups(t)
+	initVault(t)
+	t.Setenv(backupDirEnv, "")
+	if _, err := store.UpdateBackupRecord(path, true, func(r *store.BackupRecord) {
+		r.Retired = []string{"0000"}
+		r.CleanupOwed = true
+	}); err != nil {
+		t.Fatal(err)
+	}
+	want := "Cleanup:  backups that open with the old key are not all deleted yet; tess tries again once $" + backupDirEnv + " is set"
+	if lines := statusLines(t); !slices.Contains(lines, want) {
+		t.Errorf("status lacks %q:\n%s", want, strings.Join(lines, "\n"))
+	}
+}
+
+func statusCleanupOwed(t *testing.T) bool {
+	t.Helper()
+	stdout, err := runRoot(t, "vault", "status", "--json")
+	if err != nil {
+		t.Fatalf("status --json: %v", err)
+	}
+	var st struct {
+		CleanupOwed bool `json:"cleanup_owed"`
+	}
+	if err := json.Unmarshal([]byte(stdout), &st); err != nil {
+		t.Fatalf("status --json: %v\n%s", err, stdout)
+	}
+	return st.CleanupOwed
 }

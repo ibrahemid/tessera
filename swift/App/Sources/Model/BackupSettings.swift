@@ -173,7 +173,7 @@ final class BackupSettings: ObservableObject {
         case .success(let result):
             return result
         case .failure(let error):
-            let text = UserMessage.text(for: error, folder: folder)
+            let text = UserMessage.settingsText(for: error, folder: folder)
             if case .prune = error {
                 return BackupResult(at: at, fileName: BackupRotation.fileName(for: at), failure: text)
             }
