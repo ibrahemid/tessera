@@ -52,7 +52,21 @@ extension UserMessage {
     static let resetAndRestoreAction = "Reset and Restore"
     static let resetAndRestoreIntro =
         "Choose a Tessera backup and enter its password. Tessera opens it before anything is reset."
-    static let backupClosedByLock = "Tessera locked while the backup was open. Enter its password again."
+    static func backupClosed(by why: ResetInterruption) -> String {
+        "Tessera \(interruption(why)) while the backup was open. Enter its password again."
+    }
+
+    static func resetInterrupted(by why: ResetInterruption) -> String {
+        "Tessera \(interruption(why)) before the reset ran. Nothing was reset."
+    }
+
+    private static func interruption(_ why: ResetInterruption) -> String {
+        switch why {
+        case .locked: "locked"
+        case .unlocked: "unlocked"
+        case .switchedVault: "switched to another vault"
+        }
+    }
     static let backupHasNoAccounts = "This backup has no accounts to restore."
 
     static func resetAndRestoreSummary(fileName: String, accounts n: Int) -> String {
@@ -60,6 +74,13 @@ extension UserMessage {
     }
 
     static let resetAndRestoreAfter = "Then Tessera starts a new vault with the accounts from this backup."
+
+    static func backupNotRestored(fileName: String) -> String {
+        "The accounts from \(fileName) weren’t added, and the file is unchanged. Once the vault is open, use Restore… in Settings > Backup."
+    }
+
+    static let resetAndRestoreIntoBuiltIn =
+        "Then Tessera goes back to its own vault and adds the accounts from this backup that aren’t in it yet."
 
     static func restoreDamagedBody(source: VaultCopy, vaultName: String) -> String {
         let copy = source == .backup ? "the previous version" : "the copy from before the key change"

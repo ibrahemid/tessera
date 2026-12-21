@@ -14,6 +14,8 @@ enum BackupRestoreOutcome: Equatable {
     /// Every account in the backup is already in the vault.
     case nothingNew(Int)
     case failed(String)
+    /// The backup no longer applies; it opens again with its password.
+    case closed(String)
 
     /// Result line for the screen that started the restore.
     var line: String? {
@@ -23,7 +25,7 @@ enum BackupRestoreOutcome: Equatable {
         case .nothingNew(let n):
             return n == 1 ? "The account in this backup is already in your vault."
                           : "All \(n) accounts in this backup are already in your vault."
-        case .failed: return nil
+        case .failed, .closed: return nil
         }
     }
 }
@@ -33,8 +35,9 @@ struct OpenedBackup: Equatable {
     let file: URL
     /// The backup's accounts outside the Trash.
     let accounts: [Account]
-    /// The lock generation when it opened; a lock since then discards it.
-    let generation: UInt64
+    /// The vault and lock state when it opened; a reset for any other
+    /// discards it.
+    let target: ResetTarget
 }
 
 enum BackupOpenOutcome: Equatable {
@@ -159,7 +162,7 @@ extension AppModel {
     /// Decrypt the Tessera encrypted backup at `url` with its password
     /// (argon2 off the main thread). Changes nothing.
     func openBackup(at url: URL, password: String) async -> BackupOpenOutcome {
-        let generation = lockGeneration
+        let target = resetTarget
         let data: Data
         do {
             data = try BackupFile.read(url)
@@ -172,7 +175,7 @@ extension AppModel {
             let imported = try await Task.detached(priority: .userInitiated) { () -> [Account] in
                 try Envelope.decode(data).open(passphrase: password, argon2: a)
             }.value
-            return .opened(OpenedBackup(file: url, accounts: Account.live(imported), generation: generation))
+            return .opened(OpenedBackup(file: url, accounts: Account.live(imported), target: target))
         } catch {
             return .failed(UserMessage.text(for: error, context: .restore))
         }

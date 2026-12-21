@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -106,6 +107,34 @@ func TestBackupRefusesForeignDayFile(t *testing.T) {
 		t.Errorf("message = %q", msg)
 	}
 	assertNoTempFiles(t, dir)
+}
+
+func TestBackupReportsAnUnreadableDayFile(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Getuid() == 0 {
+		t.Skip("file modes do not block reads here")
+	}
+	lowerArgon2(t)
+	dir := t.TempDir()
+	env := sealOne(t, "cur")
+	path := plantBackup(t, dir, BackupName(passDay), env)
+	before := readBytes(t, path)
+	if err := os.Chmod(path, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(path, 0o600) })
+
+	res, err := WriteBackup(BackupRequest{Dir: dir, Env: env, At: passDay})
+	assertDayFileRefused(t, res, err, path, DayFileUnreadable)
+	if !errors.Is(err, fs.ErrPermission) {
+		t.Errorf("WriteBackup = %v, want the read failure", err)
+	}
+	if msg := err.Error(); !strings.Contains(msg, "could not read "+path+" (permission denied); make it readable, or move or rename it") {
+		t.Errorf("message = %q", msg)
+	}
+	if err := os.Chmod(path, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	assertUnchanged(t, path, before)
 }
 
 func TestBackupRefusesUndecidedDayFile(t *testing.T) {

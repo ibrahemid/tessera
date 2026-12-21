@@ -15,6 +15,7 @@ final class UserMessageBackupTests: XCTestCase {
          .dayFile(name: "tessera-backup-20261120.json", reason: .otherName),
          .dayFile(name: "tessera-backup-20261120.json", reason: .notThisVault),
          .dayFile(name: "tessera-backup-20261120.json", reason: .undecided),
+         .dayFileUnreadable(name: "tessera-backup-20261120.json", errno: EACCES),
          .prune(failed: []), .prune(failed: ["a"]), .prune(failed: ["a", "b"]),
          .cleanup(failed: []), .cleanup(failed: ["a"]), .cleanup(failed: ["a", "b"]),
          .cleanup(failed: [], unread: ["a"]), .cleanup(failed: [], unread: ["a", "b"]),

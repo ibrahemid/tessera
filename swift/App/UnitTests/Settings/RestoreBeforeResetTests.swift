@@ -119,9 +119,207 @@ final class RestoreBeforeResetTests: XCTestCase {
 
         let outcome = await model.resetAndRestore(backup)
 
-        XCTAssertEqual(outcome, .failed(UserMessage.backupClosedByLock))
+        XCTAssertEqual(outcome, .closed(UserMessage.backupClosed(by: .locked)))
+        XCTAssertTrue(rig.authenticator.reasons.isEmpty)
         XCTAssertTrue(rig.trash.moved.isEmpty)
         XCTAssertEqual(try rig.fileBytes(), before)
+    }
+
+    func testAnUnlockAfterTheBackupOpensDiscardsItAndResetsNothing() async throws {
+        let rig = try makeModelRig()
+        let model = try await rig.openedModel()
+        let before = try rig.fileBytes()
+        let key = try rig.thisMacKey(rig.fileEnvelope())
+        let url = try backupFile([account("GitHub")])
+        model.lock()
+        guard case .opened(let backup) = await model.openBackup(at: url, password: Self.password) else {
+            return XCTFail("backup didn't open")
+        }
+        await model.open()
+        XCTAssertFalse(model.isLocked)
+
+        let outcome = await model.resetAndRestore(backup)
+
+        XCTAssertEqual(outcome, .closed(UserMessage.backupClosed(by: .unlocked)))
+        XCTAssertTrue(rig.trash.moved.isEmpty)
+        XCTAssertEqual(try rig.fileBytes(), before)
+        XCTAssertTrue(rig.hasItem(key.id))
+    }
+
+    func testALockWhileTheResetReadsTheVaultResetsNothing() async throws {
+        let rig = try makeModelRig()
+        let model = try await rig.openedModel()
+        let before = try rig.fileBytes()
+        let key = try rig.thisMacKey(rig.fileEnvelope())
+        let url = try backupFile([account("GitHub")])
+        guard case .opened(let backup) = await model.openBackup(at: url, password: Self.password) else {
+            return XCTFail("backup didn't open")
+        }
+        rig.hold.hold(.read)
+
+        let reset = Task { await model.resetAndRestore(backup) }
+        await waitUntil { rig.hold.waiting(.read) == 1 }
+        model.lock()
+        rig.hold.release(.read)
+        let outcome = await reset.value
+
+        XCTAssertEqual(outcome, .closed(UserMessage.backupClosed(by: .locked)))
+        XCTAssertTrue(rig.trash.moved.isEmpty)
+        XCTAssertEqual(try rig.fileBytes(), before)
+        XCTAssertTrue(rig.hasItem(key.id))
+        XCTAssertEqual(rig.registry.ids(for: rig.vaultPath), [key.id])
+    }
+
+    func testSwitchingToTheBuiltInVaultDuringTheOwnerCheckResetsNeitherVault() async throws {
+        let rig = try makeModelRig()
+        let builtIn = try await rig.openedModel()
+        builtIn.lock()
+        let builtInBytes = try rig.fileBytes()
+        let key = try rig.thisMacKey(rig.fileEnvelope())
+        let external = try sharedVault(rig)
+        let externalBytes = try Data(contentsOf: external)
+        let model = rig.makeModel()
+        XCTAssertTrue(model.store.setExternal(external))
+        model.lock()
+        let url = try backupFile([account("GitHub")])
+        guard case .opened(let backup) = await model.openBackup(at: url, password: Self.password) else {
+            return XCTFail("backup didn't open")
+        }
+        rig.hold.hold(.ownerCheck)
+
+        let reset = Task { await model.resetAndRestore(backup) }
+        await waitUntil { rig.hold.waiting(.ownerCheck) == 1 }
+        model.useBuiltInVault()
+        rig.hold.release(.ownerCheck)
+        let outcome = await reset.value
+        await model.settlePendingCommits()
+
+        XCTAssertEqual(outcome, .closed(UserMessage.backupClosed(by: .switchedVault)))
+        XCTAssertTrue(rig.trash.moved.isEmpty)
+        XCTAssertEqual(try rig.fileBytes(), builtInBytes)
+        XCTAssertEqual(try Data(contentsOf: external), externalBytes)
+        XCTAssertTrue(rig.hasItem(key.id))
+    }
+
+    func testRestoringWithAResetOfASharedVaultAddsTheAccountsToTheBuiltInVault() async throws {
+        let rig = try makeModelRig()
+        let builtIn = try await rig.openedModel()
+        builtIn.addAccount(VaultFixture.account("", issuer: "Keep", account: "me"))
+        await builtIn.settlePendingCommits()
+        builtIn.lock()
+        let external = try sharedVault(rig)
+        let externalBytes = try Data(contentsOf: external)
+        let model = rig.makeModel()
+        XCTAssertTrue(model.store.setExternal(external))
+        let url = try backupFile([account("GitHub"), account("GitLab")])
+        guard case .opened(let backup) = await model.openBackup(at: url, password: Self.password) else {
+            return XCTFail("backup didn't open")
+        }
+        XCTAssertEqual(model.resetAndRestoreAfter, UserMessage.resetAndRestoreIntoBuiltIn)
+
+        let outcome = await model.resetAndRestore(backup)
+        await model.settlePendingCommits()
+
+        XCTAssertEqual(outcome, .restored(2))
+        XCTAssertFalse(model.store.isExternal)
+        XCTAssertTrue(rig.trash.moved.isEmpty)
+        XCTAssertEqual(try Data(contentsOf: external), externalBytes)
+        XCTAssertEqual(model.vaultAccounts.map(\.issuer).sorted(), ["GitHub", "GitLab", "Keep"])
+    }
+
+    func testRestoringWithAResetOfASharedVaultWithoutABuiltInVaultStartsOne() throws {
+        let rig = try makeModelRig()
+        let model = rig.makeModel()
+        XCTAssertTrue(model.store.setExternal(try sharedVault(rig)))
+
+        XCTAssertEqual(model.resetAndRestoreAfter, UserMessage.resetAndRestoreAfter)
+    }
+
+    func testRestoringWithAResetOfTheBuiltInVaultStartsANewOne() async throws {
+        let rig = try makeModelRig()
+        let model = try await rig.openedModel()
+
+        XCTAssertEqual(model.resetAndRestoreAfter, UserMessage.resetAndRestoreAfter)
+    }
+
+    func testAResetOfASharedVaultIntoALockedBuiltInVaultSaysTheBackupWasNotAdded() async throws {
+        let rig = try makeModelRig()
+        let builtIn = try Envelope.create(accounts: KeyFixture.accounts, passphrase: "built-in-passphrase-1",
+                                          argon2: rig.argon2)
+        try rig.writeBytes(try builtIn.encoded(), to: rig.vaultURL)
+        let builtInBytes = try rig.fileBytes()
+        let model = rig.makeModel()
+        XCTAssertTrue(model.store.setExternal(try sharedVault(rig)))
+        let url = try backupFile([account("GitHub")])
+        let backupBytes = try Data(contentsOf: url)
+        guard case .opened(let backup) = await model.openBackup(at: url, password: Self.password) else {
+            return XCTFail("backup didn't open")
+        }
+
+        let outcome = await model.resetAndRestore(backup)
+        await model.settlePendingCommits()
+
+        XCTAssertNil(outcome)
+        XCTAssertFalse(model.store.isExternal)
+        XCTAssertTrue(model.isLocked)
+        XCTAssertTrue(model.needsPassphrase)
+        XCTAssertEqual(model.errorMessage, UserMessage.backupNotRestored(fileName: "tessera-backup.json"))
+        XCTAssertEqual(try Data(contentsOf: url), backupBytes)
+        XCTAssertEqual(try rig.fileBytes(), builtInBytes)
+    }
+
+    func testAResetOfTheBuiltInVaultThatEndsLockedSaysTheBackupWasNotAdded() async throws {
+        let rig = try makeModelRig()
+        let (model, _) = try await recoveringModel(rig)
+        let url = try backupFile([account("GitHub")])
+        let backupBytes = try Data(contentsOf: url)
+        guard case .opened(let backup) = await model.openBackup(at: url, password: Self.password) else {
+            return XCTFail("backup didn't open")
+        }
+        rig.hold.hold(.read)
+
+        let reset = Task { await model.resetAndRestore(backup) }
+        await lockWhileTheNewVaultOpens(rig, model)
+        let outcome = await reset.value
+        await model.settlePendingCommits()
+
+        XCTAssertNil(outcome)
+        XCTAssertTrue(model.isLocked)
+        XCTAssertFalse(rig.trash.moved.isEmpty)
+        XCTAssertEqual(model.errorMessage, UserMessage.backupNotRestored(fileName: "tessera-backup.json"))
+        XCTAssertEqual(try Data(contentsOf: url), backupBytes)
+    }
+
+    func testAResetWithoutABackupThatEndsLockedAddsNoBackupMessage() async throws {
+        let rig = try makeModelRig()
+        let (model, _) = try await recoveringModel(rig)
+        rig.hold.hold(.read)
+
+        let reset = Task { await model.resetVault() }
+        await lockWhileTheNewVaultOpens(rig, model)
+        await reset.value
+        await model.settlePendingCommits()
+
+        XCTAssertTrue(model.isLocked)
+        XCTAssertFalse(rig.trash.moved.isEmpty)
+        XCTAssertNil(model.errorMessage)
+    }
+
+    private func lockWhileTheNewVaultOpens(_ rig: ModelRig, _ model: AppModel) async {
+        await waitUntil { rig.hold.waiting(.read) == 1 }
+        rig.hold.release(.read)
+        rig.hold.hold(.read)
+        await waitUntil { rig.hold.waiting(.read) == 1 }
+        model.lock()
+        rig.hold.release(.read)
+    }
+
+    private func sharedVault(_ rig: ModelRig) throws -> URL {
+        let external = rig.directory.appendingPathComponent("shared.json")
+        let envelope = try Envelope.create(accounts: KeyFixture.accounts, passphrase: "cli-passphrase-1",
+                                           argon2: rig.argon2)
+        try rig.writeBytes(try envelope.encoded(), to: external)
+        return external
     }
 
     func testACancelledOwnerCheckRestoresNothing() async throws {

@@ -168,7 +168,7 @@ extension AppModel {
                 next.wraps.append(wrap)
                 return VaultCommit(envelope: next, accounts: fresh.accounts, dek: dek, backupPolicy: .copyCurrent)
             }
-            guard !isLocked, lockSignal.isCurrent(generation) else { return .failed(Self.vaultClosedText) }
+            guard !isLocked, lockSignal.isCurrent(generation) else { return .saved }
             adopt(committed)
             return .saved
         } catch {
@@ -190,7 +190,7 @@ extension AppModel {
                 try await lifecycle.rotate(opened: vault, heldDEK: dek, newPassphrase: passphrase, appKey: appKeyWrap,
                                            requireBiometrics: gated, context: context)
             }
-            guard !isLocked, lockSignal.isCurrent(generation) else { return .failed(Self.vaultClosedText) }
+            guard !isLocked, lockSignal.isCurrent(generation) else { return .saved }
             applyMigration(outcome, generation: generation)
             return .saved
         } catch {
@@ -213,7 +213,7 @@ extension AppModel {
                                                             appKey: appKeyWrap, requireBiometrics: gated,
                                                             context: context)
             }
-            guard !isLocked, lockSignal.isCurrent(generation) else { return Self.vaultClosedText }
+            guard !isLocked, lockSignal.isCurrent(generation) else { return nil }
             applyMigration(outcome, generation: generation)
             return nil
         } catch {

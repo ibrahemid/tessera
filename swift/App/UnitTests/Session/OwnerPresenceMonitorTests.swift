@@ -13,9 +13,10 @@ final class OwnerPresenceMonitorTests: XCTestCase {
     private let distributed = NotificationCenter()
     private let counter = ChangeCounter()
 
-    private func makeMonitor() -> OwnerPresenceMonitor {
+    private func makeMonitor(_ initialState: OwnerSessionState = .unlockedOnConsole) -> OwnerPresenceMonitor {
         let counter = counter
-        let monitor = OwnerPresenceMonitor(app: app, workspace: workspace, distributed: distributed) {
+        let monitor = OwnerPresenceMonitor(app: app, workspace: workspace, distributed: distributed,
+                                           initialState: initialState) {
             counter.changes += 1
         }
         addTeardownBlock { @MainActor in monitor.stop() }
@@ -30,6 +31,31 @@ final class OwnerPresenceMonitorTests: XCTestCase {
         distributed.post(name: OwnerPresenceMonitor.screenIsUnlocked, object: nil)
         XCTAssertFalse(monitor.isScreenLocked)
         XCTAssertEqual(counter.changes, 2)
+    }
+
+    func testStartsFromALockedScreen() {
+        let monitor = makeMonitor(OwnerSessionState(isScreenLocked: true, isSessionActive: true))
+        XCTAssertTrue(monitor.isScreenLocked)
+        XCTAssertTrue(monitor.isSessionActive)
+        distributed.post(name: OwnerPresenceMonitor.screenIsUnlocked, object: nil)
+        XCTAssertFalse(monitor.isScreenLocked)
+    }
+
+    func testStartsFromASessionOffTheConsole() {
+        let monitor = makeMonitor(OwnerSessionState(isScreenLocked: false, isSessionActive: false))
+        XCTAssertFalse(monitor.isSessionActive)
+        XCTAssertFalse(monitor.isScreenLocked)
+        workspace.post(name: NSWorkspace.sessionDidBecomeActiveNotification, object: nil)
+        XCTAssertTrue(monitor.isSessionActive)
+    }
+
+    func testReadsTheSessionDictionary() {
+        XCTAssertEqual(OwnerSessionState(session: ["CGSSessionScreenIsLocked": true, "kCGSSessionOnConsoleKey": true]),
+                       OwnerSessionState(isScreenLocked: true, isSessionActive: true))
+        XCTAssertEqual(OwnerSessionState(session: ["kCGSSessionOnConsoleKey": false]),
+                       OwnerSessionState(isScreenLocked: false, isSessionActive: false))
+        XCTAssertEqual(OwnerSessionState(session: [:]), .unlockedOnConsole)
+        XCTAssertNil(OwnerSessionState(session: nil))
     }
 
     func testTracksTheLoginSession() {

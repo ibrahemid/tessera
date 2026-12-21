@@ -611,6 +611,24 @@ func TestForeignDayFileWarnsWithFile(t *testing.T) {
 	}
 }
 
+func TestUnreadableDayFileWarnsWithCause(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Getuid() == 0 {
+		t.Skip("file modes do not block reads here")
+	}
+	_, dir := withBackups(t)
+	initVault(t)
+	day := dayFile(dir, backupDay1)
+	if err := os.Chmod(day, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(day, 0o600) })
+
+	want := "warning: no backup written: could not read " + day + " (permission denied); make it readable, or move or rename it\n"
+	if got := addAccount(t, "Alpha"); got != want {
+		t.Errorf("warnings = %q, want %q", got, want)
+	}
+}
+
 func TestUndecidedDayFileWarnsWithChoice(t *testing.T) {
 	path, dir := withBackups(t)
 	initVault(t)

@@ -48,6 +48,10 @@ extension UserMessage {
                 + "Empty the Trash to make the vault smaller."
         case .dayFile(let name, let reason):
             return dayFileRefusal(name, reason: reason, folder: folder, inSettings: inSettings)
+        case .dayFileUnreadable(let name, let code):
+            let reason = sentenceCase(String(cString: strerror(code)))
+            return "Didn’t save today’s backup: couldn’t read \(name) in \(folder) (\(reason)). "
+                + "Move or rename it, or make it readable."
         case .prune(let failed):
             if failed.isEmpty {
                 return "Saved the automatic backup, but couldn’t read \(folder) to delete older ones. "

@@ -12,7 +12,10 @@ extension Screenshots {
         let leftoverDetail = UserMessage.resetLeftoverDetail(ResetLeftovers(keptCopies: [.rollback],
                                                                             deletedCopies: [.backup], keptKeys: 1))
         let backupFile = RealHome.url().appendingPathComponent("Documents/Tessera Backups/tessera-backup.json")
-        let opened = OpenedBackup(file: backupFile, accounts: accounts, generation: 0)
+        let opened = OpenedBackup(file: backupFile, accounts: accounts,
+                                  target: ResetTarget(generation: 0, isLocked: true, vaultKey: "", isExternal: false))
+        let externalVault = [VaultStore.environmentKey: damagedInfo(copies: false).vault.path]
+        let joining = UserMessage.resetAndRestoreIntoBuiltIn
         let wrongPassword = UserMessage.text(for: VaultError.wrongPassphrase, context: .restore)
         let resetting: (AppModel) -> Void = { m in
             m.needsReset = true
@@ -66,6 +69,17 @@ extension Screenshots {
                      m.damagedVault = damagedInfo(copies: false)
                      m.errorMessage = leftovers
                  }, view: root),
+            Shot(screen: "reset", variant: "interrupted", size: mainSize, chrome: .window, state: .locked,
+                 setUp: { m in
+                     m.needsReset = true
+                     m.damagedVault = damagedInfo(copies: false)
+                     m.errorMessage = UserMessage.resetInterrupted(by: .unlocked)
+                 }, view: root),
+            Shot(screen: "passphrase", variant: "backup-not-restored", size: mainSize, chrome: .window, state: .locked,
+                 setUp: { m in
+                     m.needsPassphrase = true
+                     m.errorMessage = UserMessage.backupNotRestored(fileName: backupFile.lastPathComponent)
+                 }, view: root),
             Shot(screen: "notice", variant: "resetleftovers", size: mainSize, chrome: .window,
                  setUp: { $0.present(.failureDetail(leftovers, detail: leftoverDetail)) }, view: root),
             Shot(screen: "restorereset", variant: "choose") { AnyView(RestoreBeforeResetView(file: nil)) },
@@ -83,10 +97,20 @@ extension Screenshots {
                                                error: UserMessage.backupHasNoAccounts))
             },
             Shot(screen: "restorereset", variant: "locked") {
-                AnyView(RestoreBeforeResetView(file: backupFile, error: UserMessage.backupClosedByLock))
+                AnyView(RestoreBeforeResetView(file: backupFile, error: UserMessage.backupClosed(by: .locked)))
+            },
+            Shot(screen: "restorereset", variant: "unlocked") {
+                AnyView(RestoreBeforeResetView(file: backupFile, error: UserMessage.backupClosed(by: .unlocked)))
+            },
+            Shot(screen: "restorereset", variant: "switched") {
+                AnyView(RestoreBeforeResetView(file: backupFile, error: UserMessage.backupClosed(by: .switchedVault)))
             },
             Shot(screen: "restorereset", variant: "confirm", state: .locked, setUp: resetting) {
                 AnyView(RestoreBeforeResetView(file: backupFile, opened: opened))
+            },
+            Shot(screen: "restorereset", variant: "confirm-external", state: .locked,
+                 environment: externalVault, setUp: resetting) {
+                AnyView(RestoreBeforeResetView(file: backupFile, opened: opened, after: joining))
             },
             Shot(screen: "restorereset", variant: "resetting", state: .locked, setUp: resetting) {
                 AnyView(RestoreBeforeResetView(file: backupFile, opened: opened, busy: true))
@@ -109,8 +133,7 @@ extension Screenshots {
                      m.needsRecovery = true
                      m.errorMessage = UserMessage.notAVault
                  }, view: root),
-            Shot(screen: "settings", variant: "vault-external",
-                 environment: [VaultStore.environmentKey: damagedInfo(copies: false).vault.path]) {
+            Shot(screen: "settings", variant: "vault-external", environment: externalVault) {
                 AnyView(SettingsView(tab: .vault))
             },
         ]

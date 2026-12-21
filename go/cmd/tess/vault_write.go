@@ -328,6 +328,8 @@ func dayFileWarning(e *store.BackupDayFileError) string {
 		return fmt.Sprintf("no backup written: %s differs from %s only in letter case; move or rename it", e.Path, filepath.Join(filepath.Dir(e.Path), e.Name))
 	case store.DayFileUndecided:
 		return fmt.Sprintf("no backup written: %s opens with a key this vault does not use; tess vault backup --delete-old-key deletes it, or move or rename it", e.Path)
+	case store.DayFileUnreadable:
+		return fmt.Sprintf("no backup written: could not read %s (%v); make it readable, or move or rename it", e.Path, store.ReadFailure(e.Err))
 	}
 	return fmt.Sprintf("no backup written: %s is a backup of another vault; move or rename it", e.Path)
 }

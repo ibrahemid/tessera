@@ -88,14 +88,17 @@ const (
 	DayFileOtherName
 	DayFileNotThisVault
 	DayFileUndecided
+	DayFileUnreadable
 )
 
 // BackupDayFileError reports a file at the day file name that a backup pass
-// left as it was. Path is the file found; Name is the day file name.
+// left as it was. Path is the file found; Name is the day file name; Err is
+// the read failure when Reason is DayFileUnreadable.
 type BackupDayFileError struct {
 	Path   string
 	Name   string
 	Reason DayFileReason
+	Err    error
 }
 
 func (e *BackupDayFileError) Error() string {
@@ -108,8 +111,21 @@ func (e *BackupDayFileError) Error() string {
 		return fmt.Sprintf("store: %s differs from %s only in letter case; move or rename it", e.Path, e.Name)
 	case DayFileUndecided:
 		return fmt.Sprintf("store: %s opens with a key this vault does not use; move or rename it", e.Path)
+	case DayFileUnreadable:
+		return fmt.Sprintf("store: could not read %s (%v); make it readable, or move or rename it", e.Path, ReadFailure(e.Err))
 	}
 	return fmt.Sprintf("store: %s is a backup of another vault; move or rename it", e.Path)
+}
+
+func (e *BackupDayFileError) Unwrap() error { return e.Err }
+
+// ReadFailure is the cause of a failed file read without the path it names.
+func ReadFailure(err error) error {
+	var pathErr *fs.PathError
+	if errors.As(err, &pathErr) {
+		return pathErr.Err
+	}
+	return err
 }
 
 // BackupWriteError reports a day file that could not be checked or written.
@@ -513,6 +529,8 @@ func (p *backupPass) checkDayFile(name string, entries []os.DirEntry, listErr er
 	}
 	r := p.read(name)
 	switch {
+	case isUnreadable(r.err):
+		return false, &BackupDayFileError{Path: path, Name: name, Reason: DayFileUnreadable, Err: r.err}
 	case r.err != nil:
 		return false, refuse(path, DayFileNotThisVault)
 	case p.req.Record.Belongs(r.wraps, p.current):

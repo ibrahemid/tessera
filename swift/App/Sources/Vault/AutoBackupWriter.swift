@@ -11,6 +11,7 @@ enum AutoBackupError: Error, Equatable, Sendable, LocalizedError {
     case write(errno: Int32)
     case tooLarge(size: Int, limit: Int)
     case dayFile(name: String, reason: DayFileRefusal)
+    case dayFileUnreadable(name: String, errno: Int32)
     case prune(failed: [String])
     case cleanup(failed: [String], unread: [String] = [])
 
@@ -208,7 +209,7 @@ struct AutoBackupWriter: Sendable {
             }
             if let refusal = refusal(at: path, info: info, name: name, names: names, job: job, current: current,
                                      vault: vault) {
-                return .failure(.dayFile(name: name, reason: refusal))
+                return .failure(refusal)
             }
             return store(data, named: name, in: job.folder, replacing: true)
         }
@@ -216,15 +217,20 @@ struct AutoBackupWriter: Sendable {
     }
 
     private func refusal(at path: String, info: stat, name: String, names: [String], job: AutoBackupJob,
-                         current: [String], vault: FileID?) -> DayFileRefusal? {
-        if Self.isVault(path, vault) { return .isVault }
-        guard info.st_mode & S_IFMT == S_IFREG else { return .notRegular }
-        guard Self.hasEntry(named: name, in: names) else { return .otherName }
-        guard let existing = read(URL(fileURLWithPath: path, isDirectory: false)).envelope else { return .notThisVault }
+                         current: [String], vault: FileID?) -> AutoBackupError? {
+        if Self.isVault(path, vault) { return .dayFile(name: name, reason: .isVault) }
+        guard info.st_mode & S_IFMT == S_IFREG else { return .dayFile(name: name, reason: .notRegular) }
+        guard Self.hasEntry(named: name, in: names) else { return .dayFile(name: name, reason: .otherName) }
+        let existing: Envelope
+        switch read(URL(fileURLWithPath: path, isDirectory: false)) {
+        case .vault(let envelope, _): existing = envelope
+        case .unreadable(let code): return .dayFileUnreadable(name: name, errno: code)
+        case .skipped: return .dayFile(name: name, reason: .notThisVault)
+        }
         let wraps = existing.passphraseWrapFingerprints()
         if job.record.belongs(fileWraps: wraps, current: current) { return nil }
-        if job.record.isUndecided(fileWraps: wraps, current: current) { return .undecided }
-        return .notThisVault
+        if job.record.isUndecided(fileWraps: wraps, current: current) { return .dayFile(name: name, reason: .undecided) }
+        return .dayFile(name: name, reason: .notThisVault)
     }
 
     private func store(_ data: Data, named name: String, in folder: URL,
@@ -320,7 +326,7 @@ struct AutoBackupWriter: Sendable {
         }
     }
 
-    private func removeIfUnchanged(_ path: String, read stamp: BackupFileStamp) -> BackupFileRemoval {
+    func removeIfUnchanged(_ path: String, read stamp: BackupFileStamp) -> BackupFileRemoval {
         var info = stat()
         guard lstat(path, &info) == 0 else {
             let code = errno

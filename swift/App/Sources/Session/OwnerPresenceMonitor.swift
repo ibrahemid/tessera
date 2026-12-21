@@ -1,13 +1,39 @@
 import AppKit
 
+/// Whether the screen is locked and the login session is on the console.
+struct OwnerSessionState: Equatable, Sendable {
+    static let unlockedOnConsole = OwnerSessionState(isScreenLocked: false, isSessionActive: true)
+
+    let isScreenLocked: Bool
+    let isSessionActive: Bool
+
+    /// Reads a `CGSessionCopyCurrentDictionary` dictionary; nil without one.
+    init?(session: [String: Any]?) {
+        guard let session else { return nil }
+        isScreenLocked = (session["CGSSessionScreenIsLocked"] as? Bool) ?? false
+        isSessionActive = (session["kCGSSessionOnConsoleKey"] as? Bool) ?? true
+    }
+
+    init(isScreenLocked: Bool, isSessionActive: Bool) {
+        self.isScreenLocked = isScreenLocked
+        self.isSessionActive = isSessionActive
+    }
+
+    /// This login session's state now, or unlocked on the console when the
+    /// window server reports no session.
+    static func current() -> OwnerSessionState {
+        OwnerSessionState(session: CGSessionCopyCurrentDictionary() as? [String: Any]) ?? .unlockedOnConsole
+    }
+}
+
 /// Tracks the screen lock, the login session and sleep, and reports every
 /// change to the app, its windows or those states.
 @MainActor
 final class OwnerPresenceMonitor {
     static let screenIsUnlocked = Notification.Name("com.apple.screenIsUnlocked")
 
-    private(set) var isScreenLocked = false
-    private(set) var isSessionActive = true
+    private(set) var isScreenLocked: Bool
+    private(set) var isSessionActive: Bool
     private var isSystemAsleep = false
     private var areScreensAsleep = false
     private let onChange: @MainActor () -> Void
@@ -18,7 +44,10 @@ final class OwnerPresenceMonitor {
     init(app: NotificationCenter = .default,
          workspace: NotificationCenter = NSWorkspace.shared.notificationCenter,
          distributed: NotificationCenter = DistributedNotificationCenter.default(),
+         initialState: OwnerSessionState = .current(),
          onChange: @escaping @MainActor () -> Void) {
+        isScreenLocked = initialState.isScreenLocked
+        isSessionActive = initialState.isSessionActive
         self.onChange = onChange
         track(distributed, LockPolicy.screenIsLocked) { $0.isScreenLocked = true }
         track(distributed, Self.screenIsUnlocked) { $0.isScreenLocked = false }

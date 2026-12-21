@@ -10,12 +10,15 @@ struct RestoreBeforeResetView: View {
     @State private var opened: OpenedBackup?
     @State private var busy = false
     @State private var error: String?
+    private var after: String?
     @FocusState private var passwordFocused: Bool
 
     init() {}
 
     #if DEBUG
-    init(file: URL?, password: String = "", opened: OpenedBackup? = nil, busy: Bool = false, error: String? = nil) {
+    init(file: URL?, password: String = "", opened: OpenedBackup? = nil, busy: Bool = false, error: String? = nil,
+         after: String? = nil) {
+        self.after = after
         _file = State(initialValue: file)
         _password = State(initialValue: password)
         _opened = State(initialValue: opened)
@@ -81,7 +84,7 @@ struct RestoreBeforeResetView: View {
                                                     accounts: backup.accounts.count))
                 .font(Typo.label(13)).foregroundStyle(Palette.textPrimary)
                 .fixedSize(horizontal: false, vertical: true)
-            Text(model.resetConfirmation().removal + " " + UserMessage.resetAndRestoreAfter)
+            Text(model.resetConfirmation().removal + " " + (after ?? model.resetAndRestoreAfter))
                 .font(Typo.label(12)).foregroundStyle(Palette.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)
         }
@@ -149,7 +152,7 @@ struct RestoreBeforeResetView: View {
                 } else {
                     dismiss()
                 }
-            case .failed(let text) where text == UserMessage.backupClosedByLock:
+            case .closed(let text)?:
                 opened = nil
                 error = text
                 passwordFocused = true

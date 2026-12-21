@@ -53,23 +53,33 @@ enum DurableFile {
         let temp = try writeTemp(data, in: dir, target: url, fileProtection: fileProtection)
         let code = rename(temp.path, url.path)
         guard code == 0 else {
-            unlink(temp.path)
+            removeTemp(temp)
             throw .io(operation: "rename", url: url, errno: code)
         }
         try syncDirectory(dir, target: url, ignoreAccessDenied: false)
     }
 
+    typealias Link = @Sendable (_ from: String, _ to: String) -> Int32
+
+    static let systemLink: Link = { from, to in Darwin.link(from, to) == 0 ? 0 : errno }
+
     static func create(_ data: Data, at url: URL, hasDirectoryAccess: Bool,
                        fileProtection: Bool = false) throws(VaultWriteError) {
+        try create(data, at: url, hasDirectoryAccess: hasDirectoryAccess, fileProtection: fileProtection,
+                   link: systemLink)
+    }
+
+    static func create(_ data: Data, at url: URL, hasDirectoryAccess: Bool, fileProtection: Bool,
+                       link: Link) throws(VaultWriteError) {
         try checkVaultSize(data, at: url)
         let dir = url.deletingLastPathComponent()
         var staging: URL?
         if !hasDirectoryAccess { staging = try stagingDirectory(for: url) }
         defer { if let staging { try? FileManager.default.removeItem(at: staging) } }
         let temp = try writeTemp(data, in: staging ?? dir, target: url, fileProtection: fileProtection)
-        defer { unlink(temp.path) }
-        if link(temp.path, url.path) != 0 {
-            let code = errno
+        defer { removeTemp(temp) }
+        let code = link(temp.path, url.path)
+        if code != 0 {
             if code == EEXIST { throw .alreadyExists(url) }
             guard code == EPERM || code == ENOSYS || isUnsupported(code) else {
                 throw .io(operation: "create", url: url, errno: code)
@@ -159,7 +169,7 @@ enum DurableFile {
                 throw .io(operation: "rename", url: url, errno: code)
             }
             do {
-                _ = try FileManager.default.replaceItemAt(url, withItemAt: temp, backupItemName: nil,
+                _ = try FileManager.default.replaceItemAt(url, withItemAt: temp.url, backupItemName: nil,
                                                           options: [.usingNewMetadataOnly])
             } catch {
                 throw .io(operation: "replace", url: url, errno: posixCode(of: error))
@@ -180,17 +190,17 @@ enum DurableFile {
             if code != 0 { throw .io(operation: "flush", url: target, errno: code) }
         } catch {
             close(fd)
-            unlink(temp.path)
+            removeTemp(temp)
             throw error
         }
         if close(fd) != 0 {
             let code = errno
-            unlink(temp.path)
+            removeTemp(temp)
             throw .io(operation: "close", url: target, errno: code)
         }
         let code = systemSwap(temp.path, target.path, !replacing)
         guard code == 0 else {
-            unlink(temp.path)
+            removeTemp(temp)
             throw .io(operation: "rename", url: target, errno: code)
         }
         return DurableWrite(notDurable: syncDirectory(folder) != 0)
@@ -322,7 +332,7 @@ enum DurableFile {
             throw .io(operation: "rename", url: url, errno: code)
         }
         do {
-            _ = try FileManager.default.replaceItemAt(url, withItemAt: temp, backupItemName: nil,
+            _ = try FileManager.default.replaceItemAt(url, withItemAt: temp.url, backupItemName: nil,
                                                       options: [.usingNewMetadataOnly])
         } catch {
             throw .io(operation: "replace", url: url, errno: posixCode(of: error))
@@ -341,7 +351,7 @@ enum DurableFile {
     }
 
     private static func writeTemp(_ data: Data, in dir: URL, target: URL,
-                                  fileProtection: Bool) throws(VaultWriteError) -> URL {
+                                  fileProtection: Bool) throws(VaultWriteError) -> TempFile {
         let (fd, temp) = try createTemp(in: dir, target: target)
         do throws(VaultWriteError) {
             if fileProtection, fcntl(fd, F_SETPROTECTIONCLASS, completeProtectionClass) == -1 {
@@ -356,12 +366,12 @@ enum DurableFile {
             if code != 0 { throw .io(operation: "flush", url: target, errno: code) }
         } catch {
             close(fd)
-            unlink(temp.path)
+            removeTemp(temp)
             throw error
         }
         if close(fd) != 0 {
             let code = errno
-            unlink(temp.path)
+            removeTemp(temp)
             throw .io(operation: "close", url: target, errno: code)
         }
         return temp
@@ -385,15 +395,22 @@ enum DurableFile {
     }
 
     private static func createTemp(in dir: URL, target: URL,
-                                   name: () -> String = tempName) throws(VaultWriteError) -> (Int32, URL) {
+                                   name: () -> String = tempName) throws(VaultWriteError) -> (Int32, TempFile) {
         for _ in 0..<10_000 {
-            let temp = dir.appendingPathComponent(name())
-            let fd = open(temp.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
+            let url = dir.appendingPathComponent(name())
+            let fd = open(url.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
             if fd >= 0 {
+                var info = stat()
+                guard fstat(fd, &info) == 0 else {
+                    let code = errno
+                    close(fd)
+                    throw .io(operation: "create temp", url: target, errno: code)
+                }
+                let temp = TempFile(url: url, device: info.st_dev, inode: info.st_ino)
                 guard fchmod(fd, 0o600) == 0 else {
                     let code = errno
                     close(fd)
-                    unlink(temp.path)
+                    removeTemp(temp)
                     throw .io(operation: "create temp", url: target, errno: code)
                 }
                 return (fd, temp)
@@ -402,6 +419,24 @@ enum DurableFile {
             if code != EEXIST { throw .io(operation: "create temp", url: target, errno: code) }
         }
         throw .io(operation: "create temp", url: target, errno: EEXIST)
+    }
+
+    /// A temp file this process created, and the file it was when created.
+    struct TempFile {
+        let url: URL
+        let device: dev_t
+        let inode: ino_t
+
+        var path: String { url.path }
+    }
+
+    /// Removes `temp` unless its name now holds a file other than the one
+    /// this process created.
+    static func removeTemp(_ temp: TempFile) {
+        var info = stat()
+        guard lstat(temp.path, &info) == 0, info.st_mode & S_IFMT == S_IFREG,
+              info.st_dev == temp.device, info.st_ino == temp.inode else { return }
+        unlink(temp.path)
     }
 
     private static func tempName() -> String {

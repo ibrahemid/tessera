@@ -51,6 +51,60 @@ final class DurableFileTests: XCTestCase {
         XCTAssertEqual(VaultFiles.tempNames(in: dir), [])
     }
 
+    func testAFailedRenameKeepsAFileSwappedInUnderTheTempName() throws {
+        let dir = try makeScratchDirectory()
+        let target = dir.appendingPathComponent("vault.json")
+        try VaultFiles.write(old, to: target, mode: 0o600)
+        let swapped = Data("not the temp".utf8)
+
+        assertWriteError(.io(operation: "rename", url: target, errno: EIO)) {
+            try DurableFile.replace(new, at: target, hasDirectoryAccess: true, fileProtection: false,
+                                    rename: { from, _ in Self.swapIn(swapped, at: from) })
+        }
+
+        XCTAssertEqual(try Data(contentsOf: target), old)
+        let temps = VaultFiles.tempNames(in: dir)
+        XCTAssertEqual(temps.count, 1)
+        XCTAssertEqual(try Data(contentsOf: dir.appendingPathComponent(try XCTUnwrap(temps.first))), swapped)
+    }
+
+    func testCreateRemovesItsTemp() throws {
+        let dir = try makeScratchDirectory()
+        let target = dir.appendingPathComponent("vault.json")
+
+        try DurableFile.create(new, at: target, hasDirectoryAccess: true)
+
+        XCTAssertEqual(try Data(contentsOf: target), new)
+        XCTAssertEqual(VaultFiles.tempNames(in: dir), [])
+    }
+
+    func testCreateKeepsAFileSwappedInUnderTheTempName() throws {
+        let dir = try makeScratchDirectory()
+        let target = dir.appendingPathComponent("vault.json")
+        let swapped = Data("not the temp".utf8)
+
+        try DurableFile.create(new, at: target, hasDirectoryAccess: true, fileProtection: false,
+                               link: { from, to in
+                                   guard Darwin.link(from, to) == 0 else { return errno }
+                                   return Self.swapIn(swapped, at: from) == EIO ? 0 : EIO
+                               })
+
+        XCTAssertEqual(try Data(contentsOf: target), new)
+        let temps = VaultFiles.tempNames(in: dir)
+        XCTAssertEqual(temps.count, 1)
+        XCTAssertEqual(try Data(contentsOf: dir.appendingPathComponent(try XCTUnwrap(temps.first))), swapped)
+    }
+
+    /// Puts another file under `path`, the way a process sharing the folder
+    /// could, and answers EIO once it is there.
+    private static func swapIn(_ data: Data, at path: String) -> Int32 {
+        let aside = URL(fileURLWithPath: path).deletingLastPathComponent().appendingPathComponent("aside").path
+        guard Darwin.rename(path, aside) == 0,
+              FileManager.default.createFile(atPath: path, contents: data, attributes: [.posixPermissions: 0o600])
+        else { return EPERM }
+        return EIO
+    }
+
     func testFileOnlyReplaceWritesThroughStaging() throws {
         let dir = try makeScratchDirectory()
         let target = dir.appendingPathComponent("vault.json")

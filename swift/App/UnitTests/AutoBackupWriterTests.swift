@@ -188,6 +188,26 @@ final class AutoBackupWriterTests: XCTestCase {
         try assertDayFileRefused(.notThisVault) { _ in BackupWrapRecord() }
     }
 
+    func testBackupReportsAnUnreadableDayFile() throws {
+        let dir = try makeScratchDirectory()
+        let at = BackupDates.at(2026, 11, 20, 9)
+        let name = BackupDates.name(at)
+        let mine = try seal("mine")
+        let bytes = try backupBytes(mine)
+        try put(bytes, name, in: dir)
+        let path = dir.appendingPathComponent(name).path
+        XCTAssertEqual(chmod(path, 0o000), 0)
+        defer { chmod(path, 0o600) }
+
+        let outcome = AutoBackupWriter().write(job(mine, folder: dir, at: at))
+
+        XCTAssertEqual(outcome.failures, [.dayFileUnreadable(name: name, errno: EACCES)])
+        XCTAssertNil(outcome.written)
+        XCTAssertEqual(chmod(path, 0o600), 0)
+        XCTAssertEqual(try Data(contentsOf: dir.appendingPathComponent(name)), bytes)
+        XCTAssertEqual(names(in: dir), [name])
+    }
+
     func testBackupRefusesUndecidedDayFile() throws {
         try assertDayFileRefused(.undecided) { other in
             var record = BackupWrapRecord()

@@ -155,6 +155,60 @@ final class RecoveryPassphraseTests: XCTestCase {
         XCTAssertTrue(rig.authenticator.reasons.isEmpty)
     }
 
+    func testALockWhileTheFirstPassphraseCommitsReportsItSaved() async throws {
+        let rig = try makeModelRig()
+        let model = try await rig.openedModel()
+        let dek = try XCTUnwrap(model.dek)
+
+        let result = await lockingDuringTheCommit(rig, model) { await model.saveRecoveryPassphrase(Self.first) }
+
+        XCTAssertEqual(result, .saved)
+        XCTAssertTrue(model.isLocked)
+        XCTAssertEqual(try rig.fileEnvelope().recoverDEK(passphrase: Self.first, argon2: rig.argon2), dek)
+    }
+
+    func testALockWhileAChangedPassphraseCommitsReportsItSaved() async throws {
+        let rig = try makeModelRig()
+        let model = try await rig.openedModel()
+        try await rig.saveRecovery(Self.first, in: model)
+
+        let result = await lockingDuringTheCommit(rig, model) { await model.setRecoveryPassphrase(Self.second) }
+
+        XCTAssertNil(result)
+        XCTAssertTrue(model.isLocked)
+        let envelope = try rig.fileEnvelope()
+        XCTAssertEqual(try envelope.recoverDEK(passphrase: Self.second, argon2: rig.argon2), try rig.thisMacDEK(envelope))
+        XCTAssertThrowsError(try envelope.recoverDEK(passphrase: Self.first, argon2: rig.argon2))
+    }
+
+    func testALockWhileAPendingKeyChangeFinishesReportsItFinished() async throws {
+        let rig = try makeModelRig()
+        let legacyDEK = try await rig.writeLegacyVault(passphrase: Self.first)
+        let model = try await rig.openedModel()
+        XCTAssertTrue(model.isRotationPending)
+
+        let failure = await lockingDuringTheCommit(rig, model) {
+            await model.finishPendingRotation(passphrase: Self.first)
+        }
+
+        XCTAssertNil(failure)
+        XCTAssertTrue(model.isLocked)
+        let envelope = try rig.fileEnvelope()
+        let dek = try rig.thisMacDEK(envelope)
+        XCTAssertNotEqual(dek, legacyDEK)
+        XCTAssertEqual(try envelope.recoverDEK(passphrase: Self.first, argon2: rig.argon2), dek)
+    }
+
+    private func lockingDuringTheCommit<T: Sendable>(_ rig: ModelRig, _ model: AppModel,
+                                                     _ change: @escaping @MainActor () async -> T) async -> T {
+        rig.hold.hold(.commit)
+        let running = Task { await change() }
+        await waitUntil { rig.hold.waiting(.commit) == 1 }
+        model.lock()
+        rig.hold.release(.commit)
+        return await running.value
+    }
+
     func testMacWithoutASecureEnclaveKeepsItsKeychainKeyAcrossAChange() async throws {
         let rig = try makeModelRig(isEnclaveAvailable: false)
         let model = try await rig.openedModel()

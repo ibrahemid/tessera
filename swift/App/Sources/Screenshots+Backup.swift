@@ -33,6 +33,7 @@ extension Screenshots {
             shot("backup-denied", backups(folder, failure(.write(errno: EACCES)))),
             shot("backup-io", backups(folder, failure(.write(errno: EIO)))),
             shot("backup-refused", backups(folder, failure(.dayFile(name: day, reason: .notThisVault)))),
+            shot("backup-day-unreadable", backups(folder, failure(.dayFileUnreadable(name: day, errno: EACCES)))),
             shot("backup-prune", backups(folder, failure(.prune(failed: [day])))),
             shot("backup-cleanup", backups(folder, failure(.cleanup(failed: ["a", "b"])))),
             shot("backup-cleanup-unread", backups(folder, failure(.cleanup(failed: [], unread: [day])))),
