@@ -4,7 +4,7 @@
 
 | Tool | Version | Where it is set |
 |------|---------|-----------------|
-| Go | 1.27.4 | `go/go.mod` (CI's setup-go reads it) |
+| Go | 1.27.5 | `go/go.mod` (CI's setup-go reads it) |
 | Go in the Linux containers | `golang:1.27` image | `test/linux/run.sh` |
 | staticcheck | 2026.2.2 | `.github/workflows/ci.yml` |
 | govulncheck | v1.10.0 | `.github/workflows/ci.yml` |

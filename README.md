@@ -80,7 +80,7 @@ Download `tess_<version>_windows_amd64.zip` or `tess_<version>_windows_arm64.zip
 
 ### Archives and source
 
-The release also has `tess_<version>_<os>_<arch>.tar.gz` for `darwin` and `linux`: unpack it and put `tess` on your `PATH`. From source, with Go 1.27.4 or later:
+The release also has `tess_<version>_<os>_<arch>.tar.gz` for `darwin` and `linux`: unpack it and put `tess` on your `PATH`. From source, with Go 1.27.5 or later:
 
 ```sh
 go install github.com/ibrahemid/tessera/go/cmd/tess@latest
