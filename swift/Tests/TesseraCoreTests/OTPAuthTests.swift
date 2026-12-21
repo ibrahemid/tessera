@@ -135,7 +135,7 @@ final class OTPAuthTests: XCTestCase {
         for c in cases {
             let name = c["name"] as! String
             XCTAssertThrowsError(try OTPAuth.parse(c["uri"] as! String), name) { error in
-                guard case AccountError.invalid(let m) = error else {
+                guard case AccountError.invalid(_, let m) = error else {
                     XCTFail("\(name): \(error) is not AccountError.invalid")
                     return
                 }
@@ -187,7 +187,7 @@ final class OTPAuthTests: XCTestCase {
             do {
                 _ = try OTPAuth.parse(uri)
                 XCTAssertEqual(want, "", "\(uri): accepted")
-            } catch AccountError.invalid(let m) {
+            } catch AccountError.invalid(_, let m) {
                 XCTAssertEqual(m, want, uri)
             } catch {
                 XCTFail("\(uri): \(error) is not AccountError.invalid")

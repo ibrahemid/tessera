@@ -222,7 +222,7 @@ final class InputDetectTests: XCTestCase {
         XCTAssertEqual(errors.first?.line, 2)
         XCTAssertEqual(errors.first?.display, "otpauth (40 characters)")
         XCTAssertEqual(errors.first?.reason.hasPrefix("otpauth:"), true)
-        XCTAssertEqual(errors.first?.kind, .invalidLink)
+        XCTAssertEqual(errors.first?.kind, .invalidLink(.missingCounter))
     }
 
     func testParseTextNamesEachItemErrorKind() {

@@ -389,7 +389,7 @@ final class ImportersTests: XCTestCase {
             XCTAssertEqual(error as? Importers.ImporterError, .malformed(.missingSecret, "outer: inner"))
         }
         XCTAssertThrowsError(try Importers.wrapping("outer: ") {
-            throw AccountError.invalid("inner")
+            throw AccountError.invalid(.invalidLink, "inner")
         }) { error in
             XCTAssertEqual(error as? Importers.ImporterError, .malformed(.invalidEntry, "outer: inner"))
         }

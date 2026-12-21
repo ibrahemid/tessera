@@ -12,7 +12,8 @@ final class ImportReasonTests: XCTestCase {
 
     private static var itemKinds: [InputDetect.ItemError.Kind] {
         let kinds: [InputDetect.ItemError.Kind] = [.noInput, .tooLarge, .unrecognizedExport, .invalidMigrationLink,
-                                                   .invalidLink, .unrecognizedInput, .tooManyAccounts]
+                                                   .unrecognizedInput, .tooManyAccounts]
+            + InputDetect.ItemError.LinkCause.allCases.map { .invalidLink($0) }
             + Importers.EncryptedSource.allCases.map { .encryptedExport($0) }
             + Importers.MalformedKind.allCases.map { .malformedExport($0) }
         XCTAssertTrue(kinds.allSatisfy(isListed))
@@ -103,8 +104,59 @@ final class ImportReasonTests: XCTestCase {
                 XCTAssertEqual(failure.reason, UserMessage.importReason(for: e.kind))
             }
         }
-        XCTAssertEqual(seen, [.noInput, .unrecognizedInput, .invalidLink, .invalidMigrationLink, .unrecognizedExport,
+        XCTAssertEqual(seen, [.noInput, .unrecognizedInput, .invalidLink(.invalidSetupKey), .invalidMigrationLink,
+                              .unrecognizedExport,
                               .encryptedExport(.aegis), .malformedExport(.noEntries)])
+    }
+
+    func testEveryAccountErrorKindHasAppWording() {
+        let contexts: [UserMessage.Context] = [.unlock, .restore, .add, .scan, .settings, .save, .export]
+        for kind in AccountError.Kind.allCases {
+            let error = AccountError.invalid(kind, Self.coreText)
+            let text = UserMessage.text(for: error)
+            XCTAssertFalse(text.localizedCaseInsensitiveContains(Self.coreText), "\(kind)")
+            assertFollowsCopyRules(text, "\(kind)")
+            for context in contexts {
+                let shown = UserMessage.text(for: error, context: context)
+                XCTAssertFalse(shown.localizedCaseInsensitiveContains(Self.coreText), "\(kind) \(context)")
+                assertFollowsCopyRules(shown, "\(kind) \(context)")
+            }
+        }
+    }
+
+    func testEachLinkCauseHasItsOwnSentence() {
+        let causes = InputDetect.ItemError.LinkCause.allCases
+        let texts = causes.map { UserMessage.importReason(for: .invalidLink($0)) }
+        XCTAssertEqual(Set(texts).count, causes.count)
+        for (cause, text) in zip(causes, texts) where cause != .malformed {
+            XCTAssertNotEqual(text, UserMessage.importReason(for: .invalidLink(.malformed)), "\(cause)")
+        }
+    }
+
+    func testRealLinkErrorsShowNoCoreText() {
+        let key = "JBSWY3DPEHPK3PXP"
+        let links: [(String, InputDetect.ItemError.LinkCause)] = [
+            ("otpauth://totp/%zz:A?secret=\(key)", .malformed),
+            ("otpauth://totp/A", .missingSetupKey),
+            ("otpauth://totp/A?secret=1", .invalidSetupKey),
+            ("otpauth://yandex/A?secret=\(key)", .unsupportedType),
+            ("otpauth://totp/A?secret=\(key)&algorithm=MD5", .unsupportedAlgorithm),
+            ("otpauth://totp/A?secret=\(key)&digits=9", .unsupportedDigits),
+            ("otpauth://totp/A?secret=\(key)&period=0", .unsupportedPeriod),
+            ("otpauth://hotp/A?secret=\(key)&counter=-1", .unsupportedCounter),
+            ("otpauth://hotp/A?secret=\(key)", .missingCounter),
+            ("otpauth://totp/X:A?secret=\(key)&issuer=Y", .issuerMismatch),
+        ]
+        XCTAssertEqual(Set(links.map(\.1)), Set(InputDetect.ItemError.LinkCause.allCases))
+        for (link, cause) in links {
+            let errors = InputDetect.parseTextReport(link).errors
+            XCTAssertEqual(errors.map(\.kind), [.invalidLink(cause)], link)
+            for e in errors {
+                let failure = ImportItemFailure(source: "Line \(e.line)", item: e)
+                XCTAssertFalse(failure.reason.localizedCaseInsensitiveContains(e.reason), "\(cause): \(e.reason)")
+                XCTAssertEqual(failure.reason, UserMessage.importReason(for: e.kind))
+            }
+        }
     }
 
     func testTheAccountCapHasOneSentence() {

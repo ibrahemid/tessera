@@ -75,8 +75,8 @@ public enum InputDetect {
             case unrecognizedExport
             /// An `otpauth-migration://` link that does not parse.
             case invalidMigrationLink
-            /// An `otpauth://` link that does not parse.
-            case invalidLink
+            /// An `otpauth://` link that does not parse, and why.
+            case invalidLink(LinkCause)
             /// A line that is none of the supported inputs.
             case unrecognizedInput
             /// The input yields more than `Account.maxPerInput` accounts.
@@ -87,6 +87,51 @@ public enum InputDetect {
                 case .encrypted(let source, _): self = .encryptedExport(source)
                 case .malformed(.tooManyAccounts, _): self = .tooManyAccounts
                 case .malformed(let kind, _): self = .malformedExport(kind)
+                }
+            }
+        }
+
+        /// Why an `otpauth://` link does not parse.
+        public enum LinkCause: Sendable, Equatable, CaseIterable {
+            /// Not a well-formed link: its URI, scheme, label or query encoding.
+            case malformed
+            /// No `secret` parameter.
+            case missingSetupKey
+            /// A `secret` that is not valid base32.
+            case invalidSetupKey
+            /// A link type other than totp, hotp or steam.
+            case unsupportedType
+            /// An `algorithm` other than SHA1, SHA256 or SHA512.
+            case unsupportedAlgorithm
+            /// A `digits` value outside the type's range.
+            case unsupportedDigits
+            /// A `period` that is not a positive integer.
+            case unsupportedPeriod
+            /// A `counter` that is not an integer in the vault's range.
+            case unsupportedCounter
+            /// An HOTP link without a `counter`.
+            case missingCounter
+            /// A label issuer and an `issuer` parameter that differ.
+            case issuerMismatch
+
+            init(_ error: Error) {
+                guard let e = error as? AccountError else {
+                    self = .malformed
+                    return
+                }
+                switch e.kind {
+                case .missingSecret: self = .missingSetupKey
+                case .invalidSecret: self = .invalidSetupKey
+                case .unsupportedType, .unknownType: self = .unsupportedType
+                case .unsupportedAlgorithm: self = .unsupportedAlgorithm
+                case .unsupportedDigits: self = .unsupportedDigits
+                case .unsupportedPeriod: self = .unsupportedPeriod
+                case .unsupportedCounter: self = .unsupportedCounter
+                case .missingCounter: self = .missingCounter
+                case .issuerMismatch: self = .issuerMismatch
+                case .invalidLink, .invalidMigrationLink, .emptyID, .invalidHandle, .duplicateHandle,
+                     .negativeDeletedAt, .negativeOrder:
+                    self = .malformed
                 }
             }
         }
@@ -157,8 +202,10 @@ public enum InputDetect {
     }
 
     /// `parseTextReport` for a text that may yield at most `limit` accounts,
-    /// for a caller that already holds accounts from the same input.
-    static func parseTextReport(_ input: String, limit: Int)
+    /// for a caller that already holds accounts from the same input or run.
+    /// Past `limit` it reports as past `Account.maxPerInput`: no accounts and
+    /// one `tooManyAccounts` error.
+    public static func parseTextReport(_ input: String, limit: Int)
         -> (accounts: [Account], errors: [ItemError], omittedErrors: Int) {
         if input.utf8.count > Importers.maxInputBytes {
             return ([], [ItemError(line: 1, display: "", reason: Importers.inputTooLarge, kind: .tooLarge)], 0)
@@ -232,7 +279,7 @@ public enum InputDetect {
                 do { parsed = try OTPAuth.parse(line) }
                 catch {
                     failed.add(ItemError(line: lineNo, display: redact(kind, line), reason: Importers.message(error),
-                                         kind: .invalidLink))
+                                         kind: .invalidLink(ItemError.LinkCause(error))))
                     continue
                 }
                 if remaining < 1 { return tooMany(lineNo, kind, line) }

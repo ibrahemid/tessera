@@ -29,7 +29,7 @@ private func invalidMessage(_ body: () throws -> Void) -> String? {
     do {
         try body()
         return nil
-    } catch AccountError.invalid(let m) {
+    } catch AccountError.invalid(_, let m) {
         return m
     } catch {
         return ""

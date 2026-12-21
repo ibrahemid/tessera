@@ -30,11 +30,13 @@ final class UnknownTypeGuardTests: XCTestCase {
     }
 
     func testOtherAccountErrorsKeepTheirOwnText() {
-        let empty = AccountError.invalid("account \"u\": empty secret")
+        let empty = AccountError.invalid(.missingSecret, "account \"u\": empty secret")
         XCTAssertNil(UserMessage.unknownTypeText(for: empty))
-        XCTAssertEqual(UserMessage.text(for: empty, context: .save), "Empty secret.")
-        XCTAssertNil(UserMessage.unknownTypeText(for: AccountError.invalid("account \"u\" invalid type \"push\"")))
-        XCTAssertNil(UserMessage.unknownTypeText(for: AccountError.invalid("account \"u\\\"")))
+        XCTAssertEqual(UserMessage.text(for: empty, context: .save), UserMessage.text(for: empty))
+        for kind in AccountError.Kind.allCases where kind != .unknownType {
+            XCTAssertNil(UserMessage.unknownTypeText(for: AccountError.invalid(kind, "account \"u\": invalid type \"push\"")))
+        }
+        XCTAssertNil(UserMessage.unknownTypeText(for: AccountError.invalid(.unsupportedType, "otpauth: unsupported type \"push\"")))
     }
 
     func testBlockedChangesAndMissingCodesHaveTheirSentences() {

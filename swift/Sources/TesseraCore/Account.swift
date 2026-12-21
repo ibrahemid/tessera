@@ -242,10 +242,47 @@ public struct TooManyAccountsError: Error, Equatable, Sendable, CustomStringConv
     public var errorDescription: String? { description }
 }
 
+/// An account, setup link or code input that fails a check. `description`
+/// is the Go core's text; `kind` names the cause.
 public enum AccountError: Error, CustomStringConvertible {
-    case invalid(String)
+    case invalid(Kind, String)
+
+    /// The cause of an `AccountError`.
+    public enum Kind: Sendable, Equatable, CaseIterable {
+        /// The account's type is not one this build knows.
+        case unknownType
+        case emptyID
+        /// The secret is empty, or a setup link has no `secret` parameter.
+        case missingSecret
+        /// The secret does not decode: base32 in a setup link, base64 for Steam.
+        case invalidSecret
+        case unsupportedAlgorithm
+        case unsupportedDigits
+        case unsupportedPeriod
+        case unsupportedCounter
+        /// An HOTP setup link without a `counter` parameter.
+        case missingCounter
+        /// A setup link whose label and `issuer` parameter name different issuers.
+        case issuerMismatch
+        case invalidHandle
+        /// Two accounts share one handle.
+        case duplicateHandle
+        case negativeDeletedAt
+        case negativeOrder
+        /// A setup link whose type is not totp, hotp or steam.
+        case unsupportedType
+        /// Not a well-formed setup link: its URI, scheme, label or query encoding.
+        case invalidLink
+        /// An `otpauth-migration://` link that does not parse.
+        case invalidMigrationLink
+    }
+
+    public var kind: Kind {
+        switch self { case .invalid(let k, _): return k }
+    }
+
     public var description: String {
-        switch self { case .invalid(let m): return m }
+        switch self { case .invalid(_, let m): return m }
     }
 }
 
@@ -255,29 +292,33 @@ public extension Account {
     func validate() throws {
         let q = GoQuote.quote(id)
         if !type.isRecognized {
-            throw AccountError.invalid("account \(q): invalid type \(GoQuote.quote(type.rawValue))")
+            throw AccountError.invalid(.unknownType, "account \(q): invalid type \(GoQuote.quote(type.rawValue))")
         }
-        if id.isEmpty { throw AccountError.invalid("account: empty id") }
-        if secret.isEmpty { throw AccountError.invalid("account \(q): empty secret") }
+        if id.isEmpty { throw AccountError.invalid(.emptyID, "account: empty id") }
+        if secret.isEmpty { throw AccountError.invalid(.missingSecret, "account \(q): empty secret") }
         switch algorithm { case "SHA1", "SHA256", "SHA512": break
-        default: throw AccountError.invalid("account \(q): invalid algorithm \(GoQuote.quote(algorithm))") }
+        default:
+            throw AccountError.invalid(.unsupportedAlgorithm,
+                                       "account \(q): invalid algorithm \(GoQuote.quote(algorithm))") }
         if type != .steam && (digits < 6 || digits > 8) {
-            throw AccountError.invalid("account \(q): digits must be 6-8, got \(digits)")
+            throw AccountError.invalid(.unsupportedDigits, "account \(q): digits must be 6-8, got \(digits)")
         }
         if type != .hotp && period <= 0 {
-            throw AccountError.invalid("account \(q): period must be positive, got \(period)")
+            throw AccountError.invalid(.unsupportedPeriod, "account \(q): period must be positive, got \(period)")
         }
         if counter < 0 || counter > Account.maxCounter {
-            throw AccountError.invalid("account \(q): counter outside 0..\(Account.maxCounter), got \(counter)")
+            throw AccountError.invalid(.unsupportedCounter,
+                                       "account \(q): counter outside 0..\(Account.maxCounter), got \(counter)")
         }
         if !handle.isEmpty && !Handles.isValid(handle) {
-            throw AccountError.invalid("account \(q): invalid handle \(GoQuote.quote(handle))")
+            throw AccountError.invalid(.invalidHandle, "account \(q): invalid handle \(GoQuote.quote(handle))")
         }
         if deletedAt < 0 {
-            throw AccountError.invalid("account \(q): deleted_at must not be negative, got \(deletedAt)")
+            throw AccountError.invalid(.negativeDeletedAt,
+                                       "account \(q): deleted_at must not be negative, got \(deletedAt)")
         }
         if order < 0 {
-            throw AccountError.invalid("account \(q): order must not be negative, got \(order)")
+            throw AccountError.invalid(.negativeOrder, "account \(q): order must not be negative, got \(order)")
         }
     }
 }

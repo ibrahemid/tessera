@@ -34,29 +34,31 @@ public enum Migration {
     static func parse(_ uri: String, limit: Int) throws -> [Account] {
         let u: GoURL
         do { u = try GoURL.parse(GoText.trimSpace(uri)) } catch {
-            throw AccountError.invalid("migration: invalid URI")
+            throw AccountError.invalid(.invalidMigrationLink, "migration: invalid URI")
         }
         guard u.scheme == "otpauth-migration" else {
             throw AccountError.invalid(
+                .invalidMigrationLink,
                 "migration: not an otpauth-migration uri (scheme \(GoText.quoteValue(u.scheme)))")
         }
         guard GoText.equalFold(GoText.string(u.host), ascii: "offline") else {
             throw AccountError.invalid(
+                .invalidMigrationLink,
                 "migration: unexpected host; the link must start with otpauth-migration://offline?")
         }
         guard let data = rawQueryValue(u.rawQuery, "data") else {
-            throw AccountError.invalid("migration: missing data query parameter")
+            throw AccountError.invalid(.invalidMigrationLink, "migration: missing data query parameter")
         }
-        if data.isEmpty { throw AccountError.invalid("migration: empty data query parameter") }
+        if data.isEmpty { throw AccountError.invalid(.invalidMigrationLink, "migration: empty data query parameter") }
 
         let raw: [UInt8]
         do { raw = try decodeBase64(data) } catch let e as Base64Error {
-            throw AccountError.invalid("migration: base64-decode data: \(e.message)")
+            throw AccountError.invalid(.invalidMigrationLink, "migration: base64-decode data: \(e.message)")
         }
         var count = 0
         try decodePayload(raw[...]) { _ in count += 1 }
         if count == 0 {
-            throw AccountError.invalid("migration: payload contained no otp parameters")
+            throw AccountError.invalid(.invalidMigrationLink, "migration: payload contained no otp parameters")
         }
         let keep = count <= limit
         var accounts: [Account] = []
@@ -65,7 +67,7 @@ public enum Migration {
         try decodePayload(raw[...]) { p in
             let a: Account
             do { a = try p.toAccount() } catch let ParamError.invalid(m) {
-                throw AccountError.invalid("migration: otp parameter \(converted): \(m)")
+                throw AccountError.invalid(.invalidMigrationLink, "migration: otp parameter \(converted): \(m)")
             }
             if converted >= limit { throw TooManyAccountsError() }
             converted += 1
@@ -246,13 +248,15 @@ public enum Migration {
             switch num {
             case 1:
                 guard typ == Wire.bytesType else {
-                    throw AccountError.invalid("migration: otp_parameters has wire type \(typ), want bytes")
+                    throw AccountError.invalid(.invalidMigrationLink,
+                                               "migration: otp_parameters has wire type \(typ), want bytes")
                 }
                 let sub = try wire(Wire.consumeBytes(&b), "migration: malformed otp_parameters")
                 try body(try decodeOtpParameters(sub))
             case 2, 3, 4, 5:
                 guard typ == Wire.varintType else {
-                    throw AccountError.invalid("migration: payload field \(num) has wire type \(typ), want varint")
+                    throw AccountError.invalid(.invalidMigrationLink,
+                                               "migration: payload field \(num) has wire type \(typ), want varint")
                 }
                 _ = try wire(Wire.consumeVarint(&b), "migration: malformed payload field \(num)")
             default:
@@ -266,13 +270,13 @@ public enum Migration {
         var p = OtpParams()
         func bytesField(_ name: String, _ typ: Int) throws -> ArraySlice<UInt8> {
             guard typ == Wire.bytesType else {
-                throw AccountError.invalid("migration: \(name) has wire type \(typ), want bytes")
+                throw AccountError.invalid(.invalidMigrationLink, "migration: \(name) has wire type \(typ), want bytes")
             }
             return try wire(Wire.consumeBytes(&b), "migration: malformed \(name)")
         }
         func varintField(_ name: String, _ typ: Int) throws -> UInt64 {
             guard typ == Wire.varintType else {
-                throw AccountError.invalid("migration: \(name) has wire type \(typ), want varint")
+                throw AccountError.invalid(.invalidMigrationLink, "migration: \(name) has wire type \(typ), want varint")
             }
             return try wire(Wire.consumeVarint(&b), "migration: malformed \(name)")
         }
@@ -288,7 +292,7 @@ public enum Migration {
             case 7:
                 let v = try varintField("counter", typ)
                 guard v <= UInt64(OTPAuth.maxCounter) else {
-                    throw AccountError.invalid("migration: counter \(v) exceeds \(OTPAuth.maxCounter)")
+                    throw AccountError.invalid(.invalidMigrationLink, "migration: counter \(v) exceeds \(OTPAuth.maxCounter)")
                 }
                 p.counter = Int64(v)
             default:
@@ -300,7 +304,7 @@ public enum Migration {
 
     private static func wire<T>(_ body: @autoclosure () throws -> T, _ context: @autoclosure () -> String) throws -> T {
         do { return try body() } catch let e as Wire.ParseError {
-            throw AccountError.invalid("\(context()): \(e.message)")
+            throw AccountError.invalid(.invalidMigrationLink, "\(context()): \(e.message)")
         }
     }
 

@@ -101,10 +101,12 @@ public enum Handles {
         for a in accounts {
             if a.handle.isEmpty { continue }
             if !isValid(a.handle) {
-                throw AccountError.invalid("account \(GoQuote.quote(a.id)): invalid handle \(GoQuote.quote(a.handle))")
+                throw AccountError.invalid(
+                    .invalidHandle, "account \(GoQuote.quote(a.id)): invalid handle \(GoQuote.quote(a.handle))")
             }
             if let other = seen[a.handle] {
                 throw AccountError.invalid(
+                    .duplicateHandle,
                     "duplicate handle \(GoQuote.quote(a.handle)) on accounts \(GoQuote.quote(other)) and \(GoQuote.quote(a.id))")
             }
             seen[a.handle] = a.id

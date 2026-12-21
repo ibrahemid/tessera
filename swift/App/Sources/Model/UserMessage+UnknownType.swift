@@ -19,24 +19,6 @@ extension UserMessage {
     }
 
     static func isInvalidTypeError(_ error: Error) -> Bool {
-        guard case AccountError.invalid(let raw)? = error as? AccountError else { return false }
-        return isInvalidTypeMessage(raw)
-    }
-
-    static func isInvalidTypeMessage(_ raw: String) -> Bool {
-        let prefix = "account \""
-        guard raw.hasPrefix(prefix) else { return false }
-        var i = raw.index(raw.startIndex, offsetBy: prefix.count)
-        while i < raw.endIndex {
-            let c = raw[i]
-            if c == "\\" {
-                i = raw.index(after: i)
-                guard i < raw.endIndex else { return false }
-            } else if c == "\"" {
-                return raw[raw.index(after: i)...].hasPrefix(": invalid type \"")
-            }
-            i = raw.index(after: i)
-        }
-        return false
+        (error as? AccountError)?.kind == .unknownType
     }
 }

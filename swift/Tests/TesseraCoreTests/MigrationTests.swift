@@ -66,7 +66,7 @@ final class MigrationTests: XCTestCase {
         for c in cases {
             let name = c["name"] as! String
             XCTAssertThrowsError(try Migration.parse(c["uri"] as! String), name) { error in
-                guard case AccountError.invalid(let m) = error else {
+                guard case AccountError.invalid(_, let m) = error else {
                     XCTFail("\(name): \(error) is not AccountError.invalid")
                     return
                 }
@@ -104,7 +104,7 @@ final class MigrationTests: XCTestCase {
             do {
                 _ = try Migration.parse(uri)
                 XCTAssertEqual(want, "", "\(uri): accepted")
-            } catch AccountError.invalid(let m) {
+            } catch AccountError.invalid(_, let m) {
                 XCTAssertEqual(m, want, uri)
             } catch {
                 XCTFail("\(uri): \(error) is not AccountError.invalid")
@@ -135,7 +135,7 @@ final class MigrationTests: XCTestCase {
             do {
                 let accounts = try Migration.parse("otpauth-migration://offline?data=" + data)
                 XCTAssertEqual(String(accounts.count), want, data)
-            } catch AccountError.invalid(let m) {
+            } catch AccountError.invalid(_, let m) {
                 XCTAssertEqual(m, want, data)
             } catch {
                 XCTFail("\(data): \(error) is not AccountError.invalid")

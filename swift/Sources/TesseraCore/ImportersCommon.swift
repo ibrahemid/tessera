@@ -155,9 +155,7 @@ extension Importers {
         switch error {
         case let e as ImporterError: return e.description
         case let e as GoJSONTypeError: return e.message
-        case let e as AccountError:
-            if case .invalid(let m) = e { return m }
-            return e.description
+        case let e as AccountError: return e.description
         default: return "\(error)"
         }
     }

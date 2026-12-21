@@ -184,7 +184,7 @@ final class SheetsImportScannerTests: XCTestCase {
         let aegis = try write("aegis.json", Data(#"{"db":"c2VjcmV0"}"#.utf8))
         let scan = ImportScanner.scan([link, aegis])
         XCTAssertEqual(scan.failures.map(\.source), ["links.txt line 1", "aegis.json"])
-        XCTAssertEqual(scan.failures.map(\.reason), [UserMessage.importReason(for: .invalidLink),
+        XCTAssertEqual(scan.failures.map(\.reason), [UserMessage.importReason(for: .invalidLink(.invalidSetupKey)),
                                                       UserMessage.importReason(for: .encryptedExport(.aegis))])
     }
 
@@ -192,7 +192,7 @@ final class SheetsImportScannerTests: XCTestCase {
         let url = try writePNG("two.png", try codesImage(["otpauth://totp/A?secret=1", "otpauth://totp/B?secret=1"]))
         let scan = ImportScanner.scan([url])
         XCTAssertEqual(scan.failures.map(\.source).sorted(), ["two.png (QR 1)", "two.png (QR 2)"])
-        XCTAssertEqual(Set(scan.failures.map(\.reason)), [UserMessage.importReason(for: .invalidLink)])
+        XCTAssertEqual(Set(scan.failures.map(\.reason)), [UserMessage.importReason(for: .invalidLink(.invalidSetupKey))])
     }
 }
 

@@ -123,16 +123,6 @@ enum UserMessage {
             : "This file is damaged or from a newer Tessera. Restore from a backup."
     }
 
-    private static func text(for e: AccountError) -> String {
-        switch e {
-        case .invalid(let raw):
-            var m = Substring(raw)
-            if m.hasPrefix("account "), let r = m.range(of: ": ") { m = m[r.upperBound...] }
-            if m.hasPrefix("base32:") { return invalidSetupKey }
-            return sentence(String(m))
-        }
-    }
-
     private static func text(for e: AppKey.AppKeyError) -> String {
         switch e {
         case .keychain(let s):

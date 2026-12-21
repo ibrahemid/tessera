@@ -105,13 +105,13 @@ enum ImportScanner {
             result.problems.add(ImportItemFailure(source: name, reason: "Not a QR image or a file Tessera can import."))
             return nil
         }
-        let (accounts, errors, omitted) = InputDetect.parseTextReport(text)
+        let (accounts, errors, omitted) = InputDetect.parseTextReport(text, limit: limit - result.accounts.count)
         if errors.contains(where: { $0.kind == .tooManyAccounts }) { return AccountCapHit(source: name) }
         if accounts.isEmpty && errors.allSatisfy({ $0.kind == .noInput }) {
             result.problems.add(ImportItemFailure(source: name, reason: "Nothing to import in this file."))
             return nil
         }
-        if let hit = append(accounts, from: name, limit: limit, into: &result) { return hit }
+        result.accounts.append(contentsOf: accounts)
         result.problems.add(errors, omitted: omitted) { "\(name) line \($0.line)" }
         return nil
     }
@@ -136,9 +136,9 @@ enum ImportScanner {
             return nil
         }
         for (i, payload) in payloads.enumerated() {
-            let (accounts, errors, omitted) = InputDetect.parseTextReport(payload)
+            let (accounts, errors, omitted) = InputDetect.parseTextReport(payload, limit: limit - result.accounts.count)
             if errors.contains(where: { $0.kind == .tooManyAccounts }) { return AccountCapHit(source: name) }
-            if let hit = append(accounts, from: name, limit: limit, into: &result) { return hit }
+            result.accounts.append(contentsOf: accounts)
             let source = payloads.count > 1 ? "\(name) (QR \(i + 1))" : name
             result.problems.add(errors, omitted: omitted) { _ in source }
         }

@@ -8,7 +8,7 @@ final class LinkErrorTextTests: XCTestCase {
         do {
             _ = try OTPAuth.parse(uri)
             return nil
-        } catch AccountError.invalid(let m) {
+        } catch AccountError.invalid(_, let m) {
             return m
         } catch {
             XCTFail("\(error) is not AccountError.invalid", file: file, line: line)
@@ -20,7 +20,7 @@ final class LinkErrorTextTests: XCTestCase {
         do {
             _ = try Migration.parse(uri)
             return nil
-        } catch AccountError.invalid(let m) {
+        } catch AccountError.invalid(_, let m) {
             return m
         } catch {
             XCTFail("\(error) is not AccountError.invalid", file: file, line: line)

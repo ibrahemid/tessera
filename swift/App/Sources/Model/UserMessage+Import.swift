@@ -50,10 +50,55 @@ extension UserMessage {
         case .encryptedExport(let source): encryptedExport(source)
         case .malformedExport(let kind): malformedExport(kind)
         case .unrecognizedExport: "Not an export from an app Tessera imports from."
-        case .invalidMigrationLink: "This Google Authenticator export link isn’t valid. Copy or scan it again."
-        case .invalidLink: "This setup link isn’t valid. Copy or scan it again."
+        case .invalidMigrationLink: invalidMigrationLink
+        case .invalidLink(let cause): importReason(for: cause)
         case .unrecognizedInput: "Not a setup link, an app export or a setup key."
         case .tooManyAccounts: tooManyAccounts
+        }
+    }
+
+    private static let invalidLink = "This setup link isn’t valid. Copy or scan it again."
+    private static let invalidMigrationLink = "This Google Authenticator export link isn’t valid. Copy or scan it again."
+
+    private static func importReason(for cause: InputDetect.ItemError.LinkCause) -> String {
+        switch cause {
+        case .malformed: invalidLink
+        case .missingSetupKey: "This setup link has no setup key."
+        case .invalidSetupKey: "The setup key in this setup link isn’t valid."
+        case .unsupportedType: unsupportedLinkValue("type")
+        case .unsupportedAlgorithm: unsupportedLinkValue("algorithm")
+        case .unsupportedDigits: unsupportedLinkValue("digits")
+        case .unsupportedPeriod: unsupportedLinkValue("period")
+        case .unsupportedCounter: unsupportedLinkValue("counter")
+        case .missingCounter: "This setup link has no counter value."
+        case .issuerMismatch: "This setup link names two different issuers."
+        }
+    }
+
+    private static func unsupportedLinkValue(_ parameter: String) -> String {
+        "This setup link has a \(parameter) value Tessera doesn’t support."
+    }
+
+    /// An account, setup link or code value the core refused.
+    static func text(for error: AccountError) -> String {
+        switch error.kind {
+        case .unknownType: unknownTypeLeftOut
+        case .emptyID: "This account has no ID."
+        case .missingSecret: "The setup key is missing."
+        case .invalidSecret: "The setup key isn’t valid."
+        case .unsupportedAlgorithm: "Tessera supports only the SHA1, SHA256 and SHA512 algorithms."
+        case .unsupportedDigits: "Tessera doesn’t support this number of digits."
+        case .unsupportedPeriod: "The period must be at least 1 second."
+        case .unsupportedCounter: "Tessera doesn’t support this counter value."
+        case .missingCounter: "A counter-based (HOTP) account needs a counter value."
+        case .issuerMismatch: "The setup link names two different issuers."
+        case .invalidHandle: "The alias isn’t valid."
+        case .duplicateHandle: "Two accounts have the same alias."
+        case .negativeDeletedAt: "This account has a deletion time Tessera can’t read."
+        case .negativeOrder: "This account has a list position Tessera can’t read."
+        case .unsupportedType: "Tessera doesn’t support this code type."
+        case .invalidLink: invalidLink
+        case .invalidMigrationLink: invalidMigrationLink
         }
     }
 
