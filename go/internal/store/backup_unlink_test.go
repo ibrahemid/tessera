@@ -17,7 +17,20 @@ func plantStamped(t *testing.T, path string, data []byte, mtime time.Time) os.Fi
 	if err := os.Chtimes(path, mtime, mtime); err != nil {
 		t.Fatal(err)
 	}
-	info, err := os.Lstat(path)
+	return statOpen(t, path)
+}
+
+// statOpen describes path through an open handle, as the backup reader does:
+// on Windows an os.Lstat result looks up its file identity by name only when
+// os.SameFile first compares it.
+func statOpen(t *testing.T, path string) os.FileInfo {
+	t.Helper()
+	f, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	info, err := f.Stat()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -65,10 +78,7 @@ func TestUnlinkKeepsASameSizeFileSwappedIn(t *testing.T) {
 	if err := os.Rename(swap, path); err != nil {
 		t.Fatal(err)
 	}
-	now, err := os.Lstat(path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	now := statOpen(t, path)
 	if os.SameFile(read, now) || now.Size() != read.Size() || !now.ModTime().Equal(read.ModTime()) {
 		t.Fatal("the swapped-in file differs in more than its identity")
 	}
@@ -77,6 +87,32 @@ func TestUnlinkKeepsASameSizeFileSwappedIn(t *testing.T) {
 	if got := string(readBytes(t, path)); got != "other!" {
 		t.Errorf("%s holds %q, want the file swapped in", path, got)
 	}
+}
+
+func TestUnlinkKeepsACopySwappedInAfterTheBackupRead(t *testing.T) {
+	lowerArgon2(t)
+	dir := t.TempDir()
+	env := sealOne(t, "x")
+	path := plantBackup(t, dir, "tessera-backup-20261120.json", env)
+	swap := plantBackup(t, dir, "swap.json", env)
+	for _, p := range []string{path, swap} {
+		if err := os.Chtimes(p, stampTime, stampTime); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_, read, err := readBackupEnvelope(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(swap, path); err != nil {
+		t.Fatal(err)
+	}
+	if now := statOpen(t, path); now.Size() != read.Size() || !now.ModTime().Equal(read.ModTime()) {
+		t.Fatal("the copy differs in more than its identity")
+	}
+
+	assertUnlink(t, path, read, unlinkChanged)
+	assertExists(t, path)
 }
 
 func TestUnlinkKeepsANonRegularFile(t *testing.T) {

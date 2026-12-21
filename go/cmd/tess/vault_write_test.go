@@ -471,7 +471,7 @@ func treeState(t *testing.T, root string) map[string]string {
 		if err != nil {
 			return err
 		}
-		info, err := d.Info()
+		info, err := entryInfo(p, d)
 		if err != nil {
 			return err
 		}
@@ -490,6 +490,21 @@ func treeState(t *testing.T, root string) map[string]string {
 		t.Fatal(err)
 	}
 	return state
+}
+
+// entryInfo stats a folder or file through an open handle: on Windows a
+// directory listing reports the times the parent folder last recorded for an
+// entry, which can trail the entry's own until something opens it.
+func entryInfo(p string, d fs.DirEntry) (fs.FileInfo, error) {
+	if !d.IsDir() && !d.Type().IsRegular() {
+		return d.Info()
+	}
+	f, err := os.Open(p)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	return f.Stat()
 }
 
 // assertFiles fails unless dir holds exactly the named files.

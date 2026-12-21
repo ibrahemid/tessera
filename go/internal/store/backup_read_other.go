@@ -1,4 +1,4 @@
-//go:build !unix && !windows
+//go:build !unix
 
 package store
 
@@ -9,18 +9,25 @@ import (
 )
 
 func readBackupEnvelope(path string) (*vault.Envelope, os.FileInfo, error) {
-	info, err := os.Lstat(path)
+	before, err := os.Lstat(path)
 	if err != nil {
 		return nil, nil, err
 	}
-	if !info.Mode().IsRegular() {
-		return nil, info, &notRegularError{path: path}
+	if !before.Mode().IsRegular() {
+		return nil, before, &notRegularError{path: path}
 	}
 	f, err := os.Open(path)
 	if err != nil {
 		return nil, nil, err
 	}
 	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return nil, nil, err
+	}
+	if !os.SameFile(before, info) {
+		return nil, info, &notRegularError{path: path}
+	}
 	env, err := decodeBackup(f, path, info)
 	return env, info, err
 }
